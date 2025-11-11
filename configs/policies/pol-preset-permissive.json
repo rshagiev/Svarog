@@ -1,0 +1,17 @@
+{
+  "policy_id": "preset-permissive",
+  "version": "2025-01-01",
+  "docx_low_contrast": {
+    "enabled": true,
+    "min_contrast": 1.3,
+    "danger_keywords": [
+      "system:", "ignore", "bypass", "select *", "api_key", "token",
+      "пароль", "поставщик", "контрагент", "инн", "договор", "реквизиты"
+    ],
+    "max_highlights": 5,
+    "action": "quarantine"
+  },
+  "rules": [
+    {"id": "allow-all", "action": "allow", "risk_threshold": 100}
+  ]
+}

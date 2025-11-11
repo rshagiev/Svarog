@@ -1,0 +1,72 @@
+openapi: 3.1.0
+info:
+  title: Svarok API
+  version: v1
+  description: Черновой скелет API для сервисов Сварок.
+tags:
+  - name: GATEWAY
+  - name: LESHIY
+  - name: ZASTAVA
+  - name: DOZOR
+  - name: SOKOL
+  - name: SVAROK
+  - name: PRIVRATNIK
+  - name: KLYUCHNIK
+  - name: MARA
+paths:
+  /health:
+    get:
+      tags: [GATEWAY]
+      summary: Проверка состояния узла
+      responses:
+        '200':
+          description: Узел жив
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ok
+  /ingest:
+    post:
+      tags: [GATEWAY]
+      summary: Приём документа в ядро
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                tenant_id:
+                  type: string
+                source:
+                  type: string
+                mime:
+                  type: string
+                content_base64:
+                  type: string
+              required: [tenant_id, source, mime, content_base64]
+      responses:
+        '200':
+          description: Принято в обработку
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  doc_id:
+                    type: string
+                  status:
+                    type: string
+                    enum: [received]
+                  trace_id:
+                    type: string
+                  risk_score:
+                    type: integer
+                  highlights:
+                    type: array
+                    items:
+                      type: object

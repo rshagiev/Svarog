@@ -1,0 +1,66 @@
+version: "3.9"
+services:
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    ports:
+      - "${POSTGRES_PORT}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  gateway:
+    build:
+      context: ../..
+      dockerfile: services/gateway/Dockerfile
+      args:
+        GIT_SHA: ${GIT_SHA}
+        BUILD_TIME: ${BUILD_TIME}
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      SERVICE_NAME: gateway
+      STAGE: local
+    ports:
+      - "${GATEWAY_PORT:-8000}:80"
+    depends_on:
+      - postgres
+      - leshiy
+
+  leshiy:
+    build:
+      context: ../..
+      dockerfile: services/leshiy/Dockerfile
+      args:
+        GIT_SHA: ${GIT_SHA}
+        BUILD_TIME: ${BUILD_TIME}
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      SERVICE_NAME: leshiy
+      STAGE: local
+    depends_on:
+      - postgres
+
+  svarok:
+    build:
+      context: ../..
+      dockerfile: services/svarok/Dockerfile
+      args:
+        GIT_SHA: ${GIT_SHA}
+        BUILD_TIME: ${BUILD_TIME}
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      SERVICE_NAME: svarok
+      STAGE: local
+    depends_on:
+      - postgres
+
+volumes:
+  postgres-data:

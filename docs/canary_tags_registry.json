@@ -1,0 +1,30 @@
+{
+  "version": "1.1.3",
+  "updated_at": "2025-01-01T00:00:00Z",
+  "tags": [
+    {
+      "tag": "gateway.ingest.latency.p95",
+      "service": "gateway",
+      "stage": "g1",
+      "description": "Время обработки ingest (p95).",
+      "owners": ["team-gateway"],
+      "severity": "high"
+    },
+    {
+      "tag": "leshiy.vet.pending",
+      "service": "leshiy",
+      "stage": "g1",
+      "description": "Количество заявок в статусе pending",
+      "owners": ["team-leshiy"],
+      "severity": "medium"
+    },
+    {
+      "tag": "svarok.policy.sync.age",
+      "service": "svarok",
+      "stage": "g1",
+      "description": "Возраст последней синхронизации политик",
+      "owners": ["team-svarok"],
+      "severity": "low"
+    }
+  ]
+}

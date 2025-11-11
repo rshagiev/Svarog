@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>{% block title %}Svarok G1 Demo{% endblock %}</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="stylesheet" href="{{ url_for('ui_static', path='styles.css') }}">
+</head>
+<body>
+    <header class="layout-header">
+        <div class="header-brand">
+            <span class="brand-title">Svarok</span>
+            <span class="brand-badge">G1</span>
+        </div>
+        <nav class="header-nav">
+            <a href="/" class="nav-link">Дашборд</a>
+            <a href="/ingest" class="nav-link">Загрузить</a>
+        </nav>
+    </header>
+    <main class="layout-main">
+        {% block content %}{% endblock %}
+    </main>
+    <footer class="layout-footer">
+        <span>Investor demo UI</span>
+    </footer>
+</body>
+</html>

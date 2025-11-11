@@ -1,0 +1,408 @@
+from __future__ import annotations
+
+import base64
+import binascii
+import os
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import mimetypes
+import sqlalchemy as sa
+import threading
+import time
+
+mimetypes.add_type(
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".docx",
+    strict=False,
+)
+
+from fastapi import File, FastAPI, Form, HTTPException, Request, UploadFile
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel, Field
+from prometheus_client import Counter, CONTENT_TYPE_LATEST, generate_latest
+from sqlalchemy.orm import Session, sessionmaker
+
+import httpx
+
+from services.lib import get_logger, get_sessionmaker, get_build_info
+from . import models
+from .ingest import MAX_UPLOAD_MB, ensure_supported_mime, ingest_document, limit_highlights
+
+app = FastAPI(title="Svarok Gateway", version="0.1.0")
+logger = get_logger("gateway")
+SessionLocal: sessionmaker[Session] = get_sessionmaker(os.getenv("DATABASE_URL"))
+
+_BASE_DIR = Path(__file__).resolve().parent
+_UI_DIR = _BASE_DIR / "ui"
+templates = Jinja2Templates(directory=str(_UI_DIR / "templates"))
+app.mount("/ui/static", StaticFiles(directory=str(_UI_DIR / "static")), name="ui_static")
+
+_ingest_counter = Counter("ingest_requests_total", "Total ingest requests", ["service"])
+_gateway_counter = _ingest_counter.labels(service="gateway")
+
+
+class TokenBucketLimiter:
+    def __init__(self, rate_per_sec: float, burst: int, ttl_seconds: int = 120) -> None:
+        self.rate = rate_per_sec
+        self.burst = float(burst)
+        self.ttl = ttl_seconds
+        self._buckets: dict[str, dict[str, float]] = {}
+        self._lock = threading.Lock()
+
+    def _prune(self, now: float) -> None:
+        expired = [key for key, data in self._buckets.items() if now - data["updated"] > self.ttl]
+        for key in expired:
+            self._buckets.pop(key, None)
+
+    def allow(self, key: str) -> bool:
+        now = time.monotonic()
+        with self._lock:
+            self._prune(now)
+            bucket = self._buckets.get(key)
+            if not bucket:
+                bucket = {"tokens": self.burst, "updated": now}
+            else:
+                elapsed = max(0.0, now - bucket["updated"])
+                bucket["tokens"] = min(self.burst, bucket["tokens"] + elapsed * self.rate)
+                bucket["updated"] = now
+            if bucket["tokens"] < 1:
+                self._buckets[key] = bucket
+                return False
+            bucket["tokens"] -= 1
+            self._buckets[key] = bucket
+            return True
+
+
+_status_limiter = TokenBucketLimiter(rate_per_sec=5.0, burst=10, ttl_seconds=120)
+
+
+class HealthResponse(BaseModel):
+    status: str = Field(default="ok")
+    service: str = Field(default="gateway")
+    build: dict[str, str] = Field(default_factory=get_build_info)
+
+
+class StatusResponse(BaseModel):
+    generated_at: datetime
+    ingest_1h: int
+    quarantine_1h: int
+    p95_ms: float
+    decided_1h: int
+    errors_1h: int
+
+
+class IngestRequest(BaseModel):
+    tenant_id: str
+    source: str
+    mime: str
+    content_base64: str
+
+
+class IngestResponse(BaseModel):
+    doc_id: str
+    status: str
+    risk_score: int
+    highlights: list[dict[str, Any]]
+    reason_code: str | None
+    explanation: str | None
+    trace_id: str
+
+
+def _detect_mime(upload: UploadFile) -> str:
+    if upload.content_type and upload.content_type != "application/octet-stream":
+        return upload.content_type
+
+    if upload.filename:
+        guessed, _ = mimetypes.guess_type(upload.filename)
+        if guessed:
+            return guessed
+    return "application/octet-stream"
+
+
+def _fetch_dashboard_metrics() -> dict[str, Any] | None:
+    session: Session = SessionLocal()
+    try:
+        row = session.execute(sa.text("SELECT * FROM kpi_realtime")).mappings().first()
+    finally:
+        session.close()
+
+    if not row:
+        return None
+
+    generated_at = row["generated_at"]
+    ts = generated_at.isoformat() if isinstance(generated_at, datetime) else str(generated_at)
+    return {
+        "generated_at": ts,
+        "ingest_1h": row["ingest_1h"],
+        "quarantine_1h": row["quarantine_1h"],
+        "p95_ms": float(row["p95_ms"]),
+        "decided_1h": row["decided_1h"],
+        "errors_1h": row["errors_1h"],
+    }
+
+
+def _fetch_recent_documents(limit: int = 10) -> list[dict[str, Any]]:
+    session: Session = SessionLocal()
+    try:
+        size_subquery = (
+            sa.select(sa.func.octet_length(models.document_blobs.c.content))
+            .where(models.document_blobs.c.doc_id == models.documents.c.id)
+            .scalar_subquery()
+        )
+        rows = (
+            session.execute(
+                sa.select(
+                    models.documents.c.id,
+                    models.documents.c.created_at,
+                    models.documents.c.status,
+                    models.documents.c.reason_code,
+                    models.documents.c.mime,
+                    sa.func.coalesce(size_subquery, 0).label("size"),
+                )
+                .order_by(models.documents.c.created_at.desc())
+                .limit(limit)
+            )
+            .mappings()
+            .all()
+        )
+    finally:
+        session.close()
+
+    documents: list[dict[str, Any]] = []
+    for row in rows:
+        created_at = row["created_at"]
+        documents.append(
+            {
+                "id": str(row["id"]),
+                "created_at": created_at.strftime("%Y-%m-%d %H:%M:%S") if isinstance(created_at, datetime) else str(created_at),
+                "status": row["status"],
+                "reason_code": row["reason_code"],
+                "mime": row["mime"],
+                "size": int(row["size"] or 0),
+            }
+        )
+    return documents
+
+
+def _load_replay_payload(trace_id: str) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    try:
+        doc_uuid = uuid.UUID(trace_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Trace ID имеет неверный формат") from exc
+
+    session: Session = SessionLocal()
+    try:
+        events = (
+            session.execute(
+                sa.select(
+                    models.audit_log.c.action,
+                    models.audit_log.c.actor,
+                    models.audit_log.c.data,
+                    models.audit_log.c.created_at,
+                )
+                .where(models.audit_log.c.obj_id == trace_id)
+                .order_by(models.audit_log.c.created_at.asc())
+            )
+            .mappings()
+            .all()
+        )
+        doc_row = (
+            session.execute(
+                sa.select(
+                    models.documents.c.id,
+                    models.documents.c.status,
+                    models.documents.c.risk_score,
+                    models.documents.c.reason_code,
+                    models.documents.c.explanation,
+                    models.documents.c.highlights,
+                ).where(models.documents.c.id == doc_uuid)
+            )
+            .mappings()
+            .first()
+        )
+    finally:
+        session.close()
+
+    if not events and not doc_row:
+        raise HTTPException(status_code=404, detail=f"Trace {trace_id} не найден")
+
+    doc_payload = None
+    if doc_row:
+        doc_payload = {
+            "id": str(doc_row["id"]),
+            "status": doc_row["status"],
+            "risk_score": doc_row["risk_score"],
+            "reason_code": doc_row["reason_code"],
+            "explanation": doc_row["explanation"],
+            "highlights": limit_highlights(doc_row["highlights"]),
+        }
+
+    event_payload: list[dict[str, Any]] = []
+    for row in events:
+        data = row["data"] or {}
+        event_payload.append(
+            {
+                "action": row["action"],
+                "actor": row["actor"],
+                "created_at": row["created_at"].isoformat(),
+                "data": {
+                    "reason_code": data.get("reason_code"),
+                    "counts": data.get("counts"),
+                    "examples": (data.get("examples") or [])[:5],
+                },
+            }
+        )
+    return doc_payload, event_payload
+
+
+@app.get("/health", response_model=HealthResponse)
+async def health() -> HealthResponse:  # pragma: no cover - trivial
+    return HealthResponse()
+
+
+async def _probe_internal_service(client: httpx.AsyncClient, service: str) -> dict[str, Any]:  # pragma: no cover - diagnostics
+    url = f"http://{service}/health"
+    try:
+        response = await client.get(url, timeout=2.0)
+        response.raise_for_status()
+        data = response.json()
+        if isinstance(data, dict):
+            data.setdefault("service", service)
+            data.setdefault("status", "ok")
+            return data
+        return {"service": service, "status": "ok", "details": data}
+    except Exception as exc:
+        logger.warning("health_probe_failed", service=service, error=str(exc))
+        return {"service": service, "status": "error", "error": str(exc)}
+
+
+@app.get("/health/cluster")
+async def health_cluster() -> dict[str, Any]:  # pragma: no cover - diagnostics endpoint
+    diagnostics: dict[str, Any] = {
+        "gateway": {
+            "status": "ok",
+            "service": "gateway",
+            "build": get_build_info(),
+        }
+    }
+    async with httpx.AsyncClient() as client:
+        diagnostics["leshiy"] = await _probe_internal_service(client, "leshiy")
+        diagnostics["svarok"] = await _probe_internal_service(client, "svarok")
+    return diagnostics
+
+
+@app.get("/metrics")
+def metrics() -> Response:  # pragma: no cover - exercised via Prometheus
+    return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
+
+
+@app.get("/status", response_model=StatusResponse)
+async def status(request: Request):
+    client_ip = request.client.host if request.client else "unknown"
+    if not _status_limiter.allow(client_ip):
+        return JSONResponse(status_code=429, content={"detail": "rate_limited"})
+
+    session: Session = SessionLocal()
+    try:
+        row = session.execute(sa.text("SELECT * FROM kpi_realtime")).mappings().first()
+    finally:
+        session.close()
+
+    if not row:
+        now = datetime.now(timezone.utc)
+        return StatusResponse(**{
+            "generated_at": now,
+            "ingest_1h": 0,
+            "quarantine_1h": 0,
+            "p95_ms": 0.0,
+            "decided_1h": 0,
+            "errors_1h": 0,
+        })
+
+    return StatusResponse(
+        generated_at=row["generated_at"],
+        ingest_1h=row["ingest_1h"],
+        quarantine_1h=row["quarantine_1h"],
+        p95_ms=float(row["p95_ms"]),
+        decided_1h=row["decided_1h"],
+        errors_1h=row["errors_1h"],
+    )
+
+
+@app.get("/", response_class=HTMLResponse)
+async def dashboard(request: Request) -> HTMLResponse:
+    kpi = _fetch_dashboard_metrics()
+    documents = _fetch_recent_documents()
+    return templates.TemplateResponse(request, "dashboard.html", {"kpi": kpi, "documents": documents})
+
+
+@app.get("/ingest", response_class=HTMLResponse)
+async def ingest_form(request: Request) -> HTMLResponse:
+    context = {
+        "defaults": {"tenant_id": "demo", "source": "investor_demo"},
+        "max_upload_mb": MAX_UPLOAD_MB,
+    }
+    return templates.TemplateResponse(request, "ingest.html", context)
+
+
+@app.post("/ingest/upload")
+async def ingest_upload(
+    tenant_id: str = Form("demo"),
+    source: str = Form("investor_demo"),
+    document: UploadFile = File(...),
+):
+    filename = document.filename or "document"
+    content = await document.read()
+    mime = _detect_mime(document)
+    ensure_supported_mime(mime)
+    result = await ingest_document(
+        SessionLocal,
+        tenant_id=tenant_id.strip() or "demo",
+        source=source.strip() or "investor_demo",
+        mime=mime,
+        content=content,
+    )
+    _gateway_counter.inc()
+    logger.info("ui_ingest_uploaded", filename=filename, trace_id=result["trace_id"])
+    return RedirectResponse(url=f"/replay/{result['document']['id']}", status_code=303)
+
+
+@app.post("/ingest", response_model=IngestResponse)
+async def ingest(payload: IngestRequest) -> IngestResponse:
+    try:
+        document_bytes = base64.b64decode(payload.content_base64)
+    except binascii.Error as exc:
+        logger.warning("ingest_invalid_base64")
+        raise HTTPException(status_code=400, detail="invalid_base64") from exc
+
+    result = await ingest_document(
+        SessionLocal,
+        tenant_id=payload.tenant_id,
+        source=payload.source,
+        mime=payload.mime,
+        content=document_bytes,
+    )
+    _gateway_counter.inc()
+    document_snapshot = result["document"]
+
+    return IngestResponse(
+        doc_id=document_snapshot["id"],
+        status=document_snapshot["status"],
+        risk_score=document_snapshot["risk_score"],
+        highlights=document_snapshot["highlights"],
+        reason_code=document_snapshot["reason_code"],
+        explanation=document_snapshot["explanation"],
+        trace_id=result["trace_id"],
+    )
+
+
+@app.get("/replay/{trace_id}", response_class=HTMLResponse, name="ui_replay")
+async def replay_page(trace_id: str, request: Request) -> HTMLResponse:
+    document, events = _load_replay_payload(trace_id)
+    context = {"document": document, "events": events, "trace_id": trace_id}
+    return templates.TemplateResponse(request, "replay.html", context)

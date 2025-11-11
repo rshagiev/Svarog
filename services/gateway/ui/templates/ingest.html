@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}Загрузка · Svarok{% endblock %}
+{% block content %}
+<section class="panel narrow">
+    <h1>Загрузить документ</h1>
+    <p class="muted">TXT · DOCX · PDF (до {{ max_upload_mb }} МБ). MIME определяется автоматически.</p>
+    <form class="form" method="post" action="/ingest/upload" enctype="multipart/form-data">
+        <label>
+            <span>Tenant ID</span>
+            <input type="text" name="tenant_id" value="{{ defaults.tenant_id }}" required>
+        </label>
+        <label>
+            <span>Source</span>
+            <input type="text" name="source" value="{{ defaults.source }}" required>
+        </label>
+        <label>
+            <span>Файл</span>
+            <input type="file" name="document" accept=".txt,.docx,.pdf" required>
+        </label>
+        <div class="form-actions">
+            <a class="btn ghost" href="/">Отмена</a>
+            <button class="btn" type="submit">Отправить</button>
+        </div>
+    </form>
+</section>
+{% endblock %}

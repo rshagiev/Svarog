@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% block title %}Дашборд · Svarok{% endblock %}
+{% block content %}
+<section class="panel">
+    <div class="panel-header">
+        <h1>Онлайн-статус</h1>
+        <div class="panel-actions">
+            <a class="btn" href="/ingest">Загрузить файл</a>
+            <button class="btn ghost" type="button" onclick="window.location.reload()">Обновить</button>
+        </div>
+    </div>
+    {% if kpi %}
+    <div class="stats-grid">
+        <article>
+            <span class="stat-label">Сгенерировано</span>
+            <span class="stat-value">{{ kpi.generated_at }}</span>
+        </article>
+        <article>
+            <span class="stat-label">Ingest / 1h</span>
+            <span class="stat-value">{{ kpi.ingest_1h }}</span>
+        </article>
+        <article>
+            <span class="stat-label">Quarantine / 1h</span>
+            <span class="stat-value">{{ kpi.quarantine_1h }}</span>
+        </article>
+        <article>
+            <span class="stat-label">P95 (мс)</span>
+            <span class="stat-value">{{ '%.0f'| format(kpi.p95_ms) }}</span>
+        </article>
+        <article>
+            <span class="stat-label">Decided / 1h</span>
+            <span class="stat-value">{{ kpi.decided_1h }}</span>
+        </article>
+        <article>
+            <span class="stat-label">Ошибки / 1h</span>
+            <span class="stat-value">{{ kpi.errors_1h }}</span>
+        </article>
+    </div>
+    {% else %}
+    <p class="muted">Нет свежих метрик, cluster прогревается.</p>
+    {% endif %}
+</section>
+
+<section class="panel">
+    <div class="panel-header">
+        <h2>Последние документы</h2>
+    </div>
+    {% if documents %}
+    <div class="table-wrapper">
+        <table>
+            <thead>
+                <tr>
+                    <th>ID</th>
+                    <th>Создан</th>
+                    <th>Статус</th>
+                    <th>Reason</th>
+                    <th>MIME</th>
+                    <th>Размер</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for doc in documents %}
+                <tr>
+                    <td class="mono">{{ doc.id }}</td>
+                    <td>{{ doc.created_at }}</td>
+                    <td><span class="status status--{{ doc.status|lower }}">{{ doc.status }}</span></td>
+                    <td>{{ doc.reason_code or '—' }}</td>
+                    <td>{{ doc.mime }}</td>
+                    <td>{{ (doc.size / 1024)|round(1) }} КБ</td>
+                    <td><a class="link" href="/replay/{{ doc.id }}">Реплей</a></td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p class="muted">Документы ещё не загружались.</p>
+    {% endif %}
+</section>
+{% endblock %}

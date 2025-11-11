@@ -1,0 +1,83 @@
+{% extends "base.html" %}
+{% block title %}Реплей {{ document.id if document else trace_id }}{% endblock %}
+{% block content %}
+<section class="panel">
+    <div class="panel-header">
+        <h1>Реплей</h1>
+        <a class="btn ghost" href="/">На главную</a>
+    </div>
+    {% if document %}
+    <div class="summary">
+        <div>
+            <span class="summary-label">Статус</span>
+            <span class="status status--{{ document.status|lower }}">{{ document.status }}</span>
+        </div>
+        <div>
+            <span class="summary-label">Risk score</span>
+            <span class="summary-value">{{ document.risk_score }}</span>
+        </div>
+        <div>
+            <span class="summary-label">Reason</span>
+            <span class="summary-value">{{ document.reason_code or '—' }}</span>
+        </div>
+    </div>
+    {% endif %}
+</section>
+
+<section class="panel">
+    <h2>Подсветки</h2>
+    {% if document and document.highlights %}
+    <ol class="highlights">
+        {% for hl in document.highlights %}
+        <li>
+            <div class="mono">{{ hl.type }}</div>
+            <div class="highlight-text">{{ hl.text }}</div>
+            <div class="muted">offset {{ hl.offset }} · len {{ hl.length }}</div>
+        </li>
+        {% endfor %}
+    </ol>
+    {% else %}
+    <p class="muted">Подсветок нет.</p>
+    {% endif %}
+</section>
+
+<section class="panel">
+    <h2>События</h2>
+    {% if events %}
+    <div class="table-wrapper">
+        <table>
+            <thead>
+                <tr>
+                    <th>Время</th>
+                    <th>Actor</th>
+                    <th>Action</th>
+                    <th>Детали</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for event in events %}
+                <tr>
+                    <td class="mono">{{ event.created_at }}</td>
+                    <td>{{ event.actor }}</td>
+                    <td>{{ event.action }}</td>
+                    <td>
+                        {% if event.data.reason_code %}
+                        <div>reason: {{ event.data.reason_code }}</div>
+                        {% endif %}
+                        {% if event.data.counts %}
+                        <div>counts: {{ event.data.counts }}</div>
+                        {% endif %}
+                        {% if event.data.examples %}
+                        <div>examples: {{ event.data.examples[:2] }}</div>
+                        {% endif %}
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p class="muted">Лог пуст.</p>
+    {% endif %}
+</section>
+{% endblock %}
