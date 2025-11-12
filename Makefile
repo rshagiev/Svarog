@@ -49,6 +49,23 @@ dev-reload:
 	$(DEV_COMPOSE) down
 	$(DEV_COMPOSE) up --build -d
 
+star:
+	scripts/pg_switch.sh start
+	$(MAKE) dev-up
+	$(MAKE) alembic-up
+
+start: star
+
+stop:
+	$(MAKE) dev-down
+	scripts/pg_switch.sh stop
+
+db-local:
+	scripts/pg_switch.sh init-local
+
+db-sanity:
+	scripts/pg_switch.sh sanity
+
 migrate:
 	ENV_FILE=$(ENV_FILE) scripts/migrate.sh
 
@@ -100,4 +117,20 @@ tag-demo:
 	git tag v0.1.0-demo
 	git push origin v0.1.0-demo
 
-.PHONY: install lint fmt fmt-check mypy alembic-init alembic-rev alembic-up alembic-down dev-up dev-down dev-reload migrate dump seed-demo smoke demo-ui demo-jobs dashboard-reload diag test test-all cov tag-demo
+docs-serve:
+	mkdocs serve
+
+docs-build:
+	mkdocs build
+
+docs-lint:
+	python3.11 scripts/docs_links.py
+
+docs-verify:
+	python3.11 scripts/docs_verify.py
+
+docs-openapi-check:
+	yamllint docs/API/openapi-v1.yaml
+	@python3.11 -c "import hashlib, pathlib; path = pathlib.Path('docs/API/openapi-v1.yaml'); print('openapi sha256', hashlib.sha256(path.read_bytes()).hexdigest())"
+
+.PHONY: install lint fmt fmt-check mypy alembic-init alembic-rev alembic-up alembic-down dev-up dev-down dev-reload star start stop db-local db-sanity migrate dump seed-demo smoke demo-ui demo-jobs dashboard-reload diag test test-all cov tag-demo docs-serve docs-build docs-lint docs-verify docs-openapi-check

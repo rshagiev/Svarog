@@ -4,12 +4,14 @@ import os
 import uuid
 from datetime import datetime, timezone
 from enum import Enum
+from pathlib import Path
 from typing import Any
 
 import sqlalchemy as sa
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
-from fastapi.responses import Response
-from pydantic import BaseModel
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Form
+from fastapi.responses import HTMLResponse, Response
+from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel, Field
 from prometheus_client import Gauge, CONTENT_TYPE_LATEST, generate_latest
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -28,6 +30,8 @@ app = FastAPI(title="Svarok Core", version="0.1.0")
 logger = get_logger("svarok")
 SessionLocal: sessionmaker[Session] = get_sessionmaker(os.getenv("DATABASE_URL"))
 ADMIN_TOKEN = os.getenv("ADMIN_TOKEN", "dev-admin")
+_BASE_DIR = Path(__file__).resolve().parent
+templates = Jinja2Templates(directory=str(_BASE_DIR / "templates"))
 
 _policy_gauge = Gauge("svarok_policies_loaded", "Loaded policy count")
 BATCH_REQUEUE_DEFAULT_LIMIT = 1000
@@ -66,6 +70,7 @@ class JobSummary(BaseModel):
     worker_id: str | None
     fail_reason: str | None
     created_at: str
+    trace_id: str
 
 
 class JobsRecentResponse(BaseModel):
@@ -82,6 +87,7 @@ class JobStatusFilter(str, Enum):
 class JobRequeueResponse(BaseModel):
     status: str
     id: int
+    trace_id: str | None = None
 
 
 class QueueOpsTenant(BaseModel):
@@ -103,6 +109,7 @@ class BatchRequeueResponse(BaseModel):
     status: str
     requeued: int
     job_ids: list[int]
+    trace_ids: list[str] = Field(default_factory=list)
 
 
 class BatchRequeueDryRunResponse(BaseModel):
@@ -162,6 +169,8 @@ def _load_job_for_requeue(
                 models.jobs.c.doc_id,
                 models.jobs.c.job_type,
                 models.jobs.c.payload,
+                models.jobs.c.tenant_id,
+                models.jobs.c.trace_id,
             )
             .where(models.jobs.c.id == job_id)
             .with_for_update()
@@ -177,11 +186,11 @@ def _load_job_for_requeue(
     return row_dict
 
 
-def _prepare_job_payload(session: Session, row: dict[str, Any]) -> tuple[dict[str, Any], str]:
+def _prepare_job_payload(session: Session, row: dict[str, Any]) -> tuple[dict[str, Any], str, str]:
     payload = dict(row.get("payload") or {})
     doc_id = str(row["doc_id"])
     payload.setdefault("doc_id", doc_id)
-    tenant_id = payload.get("tenant_id")
+    tenant_id = row.get("tenant_id") or payload.get("tenant_id")
     if not tenant_id:
         tenant_row = (
             session.execute(sa.select(models.documents.c.tenant_id).where(models.documents.c.id == row["doc_id"]))
@@ -190,8 +199,9 @@ def _prepare_job_payload(session: Session, row: dict[str, Any]) -> tuple[dict[st
         )
         tenant_id = (tenant_row or {}).get("tenant_id") or "unknown"
     payload["tenant_id"] = tenant_id
-    payload.setdefault("trace_id", payload.get("trace_id") or doc_id)
-    return payload, tenant_id
+    trace_value = row.get("trace_id") or payload.get("trace_id") or doc_id
+    payload["trace_id"] = str(trace_value)
+    return payload, tenant_id, str(trace_value)
 
 
 def _apply_requeue_update(session: Session, job_id: int, payload: dict[str, Any]) -> None:
@@ -219,15 +229,16 @@ def _insert_requeue_audit(
     job_id: int,
     doc_id: str,
     job_type: str,
+    trace_id: str,
 ) -> None:
     session.execute(
         sa.insert(models.audit_log).values(
             tenant_id=tenant_id,
             actor=actor,
             action="job_requeued",
-            obj_type="job",
-            obj_id=str(job_id),
-            data={"doc_id": doc_id, "job_type": job_type},
+            obj_type="document",
+            obj_id=trace_id,
+            data={"doc_id": doc_id, "job_id": job_id, "job_type": job_type},
         )
     )
 
@@ -247,6 +258,8 @@ def _fetch_requeue_candidates(
             models.jobs.c.job_type,
             models.jobs.c.payload,
             models.jobs.c.created_at,
+            models.jobs.c.tenant_id,
+            models.jobs.c.trace_id,
         )
         .where(_status_clause(statuses))
         .order_by(models.jobs.c.id.asc())
@@ -287,7 +300,7 @@ def _count_requeue_candidates(
         if not rows:
             break
         for row in rows:
-            _, tenant_id = _prepare_job_payload(session, row)
+            _, tenant_id, _ = _prepare_job_payload(session, row)
             if tenant and tenant_id != tenant:
                 continue
             total += 1
@@ -313,9 +326,12 @@ def _record_requeue_attempt(
     include_poison: bool,
     limit: int,
     extra: dict[str, Any],
+    trace_ids: list[str] | None = None,
 ) -> None:
     payload = {"tenant": tenant, "include_poison": include_poison, "limit": limit}
     payload.update(extra)
+    if trace_ids is not None:
+        payload["trace_ids"] = trace_ids
     session.execute(
         sa.insert(models.audit_log).values(
             tenant_id=tenant or "ops",
@@ -330,6 +346,18 @@ def _record_requeue_attempt(
 
 def _queue_tenant_payload(tenant_id: str, pending: int, leased: int) -> QueueOpsTenant:
     return QueueOpsTenant(tenant_id=tenant_id, pending=pending, leased=leased, total=pending + leased)
+
+
+def _parse_since_value(raw: str) -> datetime | None:
+    if not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
 
 
 @app.get("/health")
@@ -362,12 +390,24 @@ async def list_policies() -> list[dict[str, str]]:
 @app.get("/replay/{trace_id}", response_model=ReplayResponse)
 async def replay(trace_id: str) -> ReplayResponse:
     try:
-        doc_uuid = uuid.UUID(trace_id)
+        trace_uuid = uuid.UUID(trace_id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail="invalid_trace_id") from exc
 
     session: Session = SessionLocal()
     try:
+        job_row = (
+            session.execute(
+                sa.select(models.jobs.c.doc_id)
+                .where(models.jobs.c.trace_id == trace_uuid)
+                .order_by(models.jobs.c.id.desc())
+                .limit(1)
+            )
+            .mappings()
+            .first()
+        )
+        doc_uuid = (job_row or {}).get("doc_id") or trace_uuid
+
         events = (
             session.execute(
                 sa.select(
@@ -472,6 +512,7 @@ async def jobs_recent(
                 models.jobs.c.worker_id,
                 models.jobs.c.fail_reason,
                 models.jobs.c.created_at,
+                models.jobs.c.trace_id,
             )
             .order_by(models.jobs.c.id.desc())
             .limit(limit)
@@ -497,6 +538,7 @@ async def jobs_recent(
                 worker_id=row.get("worker_id"),
                 fail_reason=row.get("fail_reason"),
                 created_at=_isoformat(row.get("created_at")),
+                trace_id=str(row.get("trace_id") or row["doc_id"]),
             )
         )
     logger.info(
@@ -535,15 +577,80 @@ async def ops_queue_summary(
     )
 
 
+@app.get(
+    "/ops",
+    response_class=HTMLResponse,
+    dependencies=[Depends(_require_admin)],
+)
+async def ops_dashboard(request: Request, tenant: str | None = Query(default=None)) -> HTMLResponse:
+    summary = await ops_queue_summary(tenant=tenant)
+    context = {
+        "request": request,
+        "summary": summary,
+        "form": {
+            "tenant": tenant or "",
+            "limit": BATCH_REQUEUE_DEFAULT_LIMIT,
+            "include_poison": False,
+            "since": "",
+        },
+        "result": None,
+        "result_action": None,
+        "max_limit": BATCH_REQUEUE_MAX_LIMIT,
+    }
+    return templates.TemplateResponse(request, "ops.html", context)
+
+
+@app.post(
+    "/ops",
+    response_class=HTMLResponse,
+    dependencies=[Depends(_require_admin)],
+)
+async def ops_dashboard_action(
+    request: Request,
+    action: str = Form("dry_run"),
+    tenant: str = Form(""),
+    limit: int = Form(BATCH_REQUEUE_DEFAULT_LIMIT),
+    include_poison: bool = Form(False),
+    since: str = Form(""),
+) -> HTMLResponse:
+    tenant_value = tenant.strip()
+    dry_run = action != "apply"
+    since_dt = _parse_since_value(since.strip())
+    safe_limit = max(1, min(limit, BATCH_REQUEUE_MAX_LIMIT))
+    result = await ops_jobs_requeue_failed(
+        tenant=tenant_value or None,
+        limit=safe_limit,
+        since=since_dt,
+        include_poison=include_poison,
+        dry_run=dry_run,
+    )
+    summary = await ops_queue_summary(tenant=tenant_value or None)
+    context = {
+        "request": request,
+        "summary": summary,
+        "result": result,
+        "result_action": "dry_run" if dry_run else "apply",
+        "form": {
+            "tenant": tenant_value,
+            "limit": safe_limit,
+            "include_poison": include_poison,
+            "since": since,
+        },
+        "max_limit": BATCH_REQUEUE_MAX_LIMIT,
+    }
+    return templates.TemplateResponse(request, "ops.html", context)
+
+
 @app.post("/jobs/{job_id}/requeue", response_model=JobRequeueResponse)
 async def jobs_requeue(job_id: int) -> JobRequeueResponse:
     session: Session = SessionLocal()
     job_type = None
     doc_id = None
+    trace_id = None
     try:
         with session.begin():
             row = _load_job_for_requeue(session, job_id, ("failed",), "not_failed")
-            payload, tenant_id = _prepare_job_payload(session, row)
+            payload, tenant_id, trace_id = _prepare_job_payload(session, row)
             doc_id = str(row["doc_id"])
             job_type = row["job_type"]
             _apply_requeue_update(session, job_id, payload)
@@ -554,12 +661,13 @@ async def jobs_requeue(job_id: int) -> JobRequeueResponse:
                 job_id=job_id,
                 doc_id=doc_id,
                 job_type=job_type,
+                trace_id=trace_id,
             )
     finally:
         session.close()
 
-    logger.info("job_requeued", job_id=job_id, job_type=job_type, doc_id=doc_id)
-    return JobRequeueResponse(status="pending", id=job_id)
+    logger.info("job_requeued", job_id=job_id, job_type=job_type, doc_id=doc_id, trace_id=trace_id)
+    return JobRequeueResponse(status="pending", id=job_id, trace_id=trace_id)
 
 
 @app.post(
@@ -571,10 +679,11 @@ async def ops_job_requeue(job_id: int) -> JobRequeueResponse:
     session: Session = SessionLocal()
     job_type = None
     doc_id = None
+    trace_id = None
     try:
         with session.begin():
             row = _load_job_for_requeue(session, job_id, ("failed", "leased", "pending"), "not_requeueable")
-            payload, tenant_id = _prepare_job_payload(session, row)
+            payload, tenant_id, trace_id = _prepare_job_payload(session, row)
             doc_id = str(row["doc_id"])
             job_type = row["job_type"]
             _apply_requeue_update(session, job_id, payload)
@@ -585,12 +694,13 @@ async def ops_job_requeue(job_id: int) -> JobRequeueResponse:
                 job_id=job_id,
                 doc_id=doc_id,
                 job_type=job_type,
+                trace_id=trace_id,
             )
     finally:
         session.close()
 
-    logger.info("ops_job_requeued", job_id=job_id, job_type=job_type, doc_id=doc_id)
-    return JobRequeueResponse(status="pending", id=job_id)
+    logger.info("ops_job_requeued", job_id=job_id, job_type=job_type, doc_id=doc_id, trace_id=trace_id)
+    return JobRequeueResponse(status="pending", id=job_id, trace_id=trace_id)
 
 
 @app.post(
@@ -607,6 +717,7 @@ async def ops_jobs_requeue_failed(
 ) -> BatchRequeueResponse | BatchRequeueDryRunResponse:
     session: Session = SessionLocal()
     job_ids: list[int] = []
+    trace_ids: list[str] = []
     statuses_list = ["failed"]
     if include_poison:
         statuses_list.append("failed_poison")
@@ -658,10 +769,11 @@ async def ops_jobs_requeue_failed(
                     tenant=tenant,
                 )
                 batch_ids: list[int] = []
+                batch_traces: list[str] = []
                 for row in rows:
                     if len(batch_ids) >= batch_target:
                         break
-                    payload, tenant_id = _prepare_job_payload(session, row)
+                    payload, tenant_id, trace_id = _prepare_job_payload(session, row)
                     if tenant and tenant_id != tenant:
                         continue
                     job_id = int(row["id"])
@@ -673,11 +785,14 @@ async def ops_jobs_requeue_failed(
                         job_id=job_id,
                         doc_id=str(row["doc_id"]),
                         job_type=row["job_type"],
+                        trace_id=trace_id,
                     )
                     batch_ids.append(job_id)
+                    batch_traces.append(trace_id)
                 if not batch_ids:
                     break
                 job_ids.extend(batch_ids)
+                trace_ids.extend(batch_traces)
                 remaining -= len(batch_ids)
 
         with session.begin():
@@ -687,7 +802,12 @@ async def ops_jobs_requeue_failed(
                 action="jobs_requeue",
                 include_poison=include_poison,
                 limit=cap,
-                extra={"requeued": len(job_ids), "job_ids": job_ids, "since": since.isoformat() if since else None},
+                extra={
+                    "requeued": len(job_ids),
+                    "job_ids": job_ids,
+                    "since": since.isoformat() if since else None,
+                },
+                trace_ids=trace_ids,
             )
     finally:
         session.close()
@@ -698,7 +818,7 @@ async def ops_jobs_requeue_failed(
         tenant=tenant,
         include_poison=include_poison,
     )
-    return BatchRequeueResponse(status="ok", requeued=len(job_ids), job_ids=job_ids)
+    return BatchRequeueResponse(status="ok", requeued=len(job_ids), job_ids=job_ids, trace_ids=trace_ids)
 
 
 @app.get(

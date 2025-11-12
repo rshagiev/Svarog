@@ -139,13 +139,16 @@ def _case_count(condition: ColumnElement[bool]) -> ColumnElement[int]:
     return sa.func.sum(sa.case((condition, 1), else_=0))
 
 
-def _payload_tenant(jobs_table: sa.Table) -> sa.ColumnElement[str]:
+def _tenant_column(jobs_table: sa.Table) -> sa.ColumnElement[str]:
+    tenant_col = getattr(jobs_table.c, "tenant_id", None)
+    if tenant_col is not None:
+        return tenant_col
     payload = jobs_table.c.payload
     return sa.func.coalesce(payload["tenant_id"].astext, sa.literal("unknown"))
 
 
 def _backpressure_via_sql(session: Session, jobs_table: sa.Table, tenant_id: str) -> BackpressureSnapshot:
-    tenant_expr = _payload_tenant(jobs_table)
+    tenant_expr = _tenant_column(jobs_table)
     stmt: Select = (
         sa.select(
             _case_count(sa.and_(jobs_table.c.status == "pending", tenant_expr == tenant_id)).label("tenant_pending"),
@@ -199,7 +202,7 @@ def _queue_overview_via_sql(session: Session, jobs_table: sa.Table, top_n: int) 
     if isinstance(oldest_run_at, datetime):
         oldest_age = max(0, int((now - oldest_run_at).total_seconds()))
 
-    tenant_expr = _payload_tenant(jobs_table)
+    tenant_expr = _tenant_column(jobs_table)
     pending_case = _case_count(jobs_table.c.status == "pending")
     leased_case = _case_count(jobs_table.c.status == "leased")
     tenant_stmt: Select = (
@@ -285,6 +288,11 @@ def _processing_rate_from_store(store: Any, tenant_id: str, cutoff: datetime, wi
     return count / float(window_seconds)
 
 
+def _job_tenant(job: dict[str, Any]) -> str:
+    payload = job.get("payload") or {}
+    return job.get("tenant_id") or payload.get("tenant_id") or "unknown"
+
+
 def _backpressure_from_store(store: Any, tenant_id: str) -> BackpressureSnapshot:
     tenant_pending = 0
     tenant_leased = 0
@@ -293,8 +301,7 @@ def _backpressure_from_store(store: Any, tenant_id: str) -> BackpressureSnapshot
 
     for job in store.jobs:
         status = (job.get("status") or "pending").lower()
-        payload = job.get("payload") or {}
-        job_tenant = payload.get("tenant_id") or "unknown"
+        job_tenant = _job_tenant(job)
         if status == "pending":
             pending_global += 1
             if job_tenant == tenant_id:
@@ -326,8 +333,7 @@ def _queue_overview_from_store(store: Any, top_n: int) -> QueueOverview:
 
     for job in store.jobs:
         status = (job.get("status") or "pending").lower()
-        payload = job.get("payload") or {}
-        tenant_id = payload.get("tenant_id") or "unknown"
+        tenant_id = _job_tenant(job)
 
         if status == "pending":
             counts["pending"] += 1

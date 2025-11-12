@@ -33,6 +33,16 @@ class InMemoryDB:
         return FakeSession(self)
 
 
+def _hydrate_job_entry(entry: dict[str, Any]) -> None:
+    payload = entry.get("payload") or {}
+    tenant_id = entry.get("tenant_id") or payload.get("tenant_id")
+    if tenant_id:
+        entry["tenant_id"] = tenant_id
+    trace_id = entry.get("trace_id") or payload.get("trace_id") or payload.get("doc_id") or entry.get("doc_id")
+    if trace_id:
+        entry["trace_id"] = str(trace_id)
+
+
 def _where_value(clause: Any) -> tuple[str, Any] | None:
     if clause is None:
         return None
@@ -196,6 +206,7 @@ class FakeSession:
             entry.setdefault("leased_until", None)
             entry.setdefault("worker_id", None)
             entry.setdefault("fail_reason", None)
+            _hydrate_job_entry(entry)
             self._store.jobs.append(entry)
         elif table == "audit_log":
             self._store.audit_seq += 1
@@ -227,6 +238,8 @@ class FakeSession:
         for key, bind in statement._values.items():
             column_name = getattr(key, "key", getattr(key, "name", key))
             record[column_name] = bind.value if hasattr(bind, "value") else bind
+        if table == "jobs":
+            _hydrate_job_entry(record)
         return FakeResult([], rowcount=1)
 
     def _handle_select(self, statement: selectable.Select) -> FakeResult:

@@ -12,8 +12,10 @@ depends_on = None
 
 
 def _execute_concurrently(sql: str) -> None:
-    bind = op.get_bind()
-    bind.execution_options(isolation_level="AUTOCOMMIT").execute(sa.text(sql))
+    context = op.get_context()
+    # Index creation with CONCURRENTLY must run outside of an explicit txn.
+    with context.autocommit_block():
+        op.execute(sa.text(sql))
 
 
 def upgrade() -> None:

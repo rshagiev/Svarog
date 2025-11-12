@@ -40,6 +40,8 @@ class JobRecord:
     job_type: str
     payload: dict[str, Any]
     attempts: int
+    tenant_id: str
+    trace_id: str
 
 
 class LeaseLostError(Exception):
@@ -94,6 +96,8 @@ class PostgresJobRepository(BaseJobRepository):
                         models.jobs.c.doc_id,
                         models.jobs.c.job_type,
                         models.jobs.c.payload,
+                        models.jobs.c.tenant_id,
+                        models.jobs.c.trace_id,
                         models.jobs.c.attempts,
                     )
                     .where(models.jobs.c.status.in_(("pending", "leased")))
@@ -120,12 +124,15 @@ class PostgresJobRepository(BaseJobRepository):
                 )
 
                 payload = dict(row["payload"] or {})
+                tenant_id = row.get("tenant_id") or payload.get("tenant_id") or "unknown"
+                trace_val = row.get("trace_id")
+                trace_id = str(trace_val or payload.get("trace_id") or row["doc_id"])
                 self._insert_audit(
                     session=session,
-                    tenant_id=payload.get("tenant_id", "unknown"),
+                    tenant_id=tenant_id,
                     actor=f"worker:{worker_id}",
                     action="job_leased",
-                    trace_id=payload.get("trace_id") or str(row["doc_id"]),
+                    trace_id=trace_id,
                     doc_id=str(row["doc_id"]),
                     job_id=int(row["id"]),
                     job_type=row["job_type"],
@@ -137,6 +144,8 @@ class PostgresJobRepository(BaseJobRepository):
                     job_type=row["job_type"],
                     payload=payload,
                     attempts=int(row["attempts"] or 0),
+                    tenant_id=tenant_id,
+                    trace_id=trace_id,
                 )
         finally:
             session.close()
@@ -164,16 +173,18 @@ class PostgresJobRepository(BaseJobRepository):
             return None
         job = sorted(eligible, key=lambda item: (-int(item.get("priority", 0) or 0), item["id"]))[0]
         payload = dict(job.get("payload") or {})
+        tenant_id = job.get("tenant_id") or payload.get("tenant_id") or "unknown"
+        trace_id = str(job.get("trace_id") or payload.get("trace_id") or job["doc_id"])
         job["status"] = "leased"
         job["leased_until"] = now + timedelta(seconds=lease_seconds)
         job["worker_id"] = worker_id
         job["fail_reason"] = None
         self._insert_audit(
             session=session,
-            tenant_id=payload.get("tenant_id", "unknown"),
+            tenant_id=tenant_id,
             actor=f"worker:{worker_id}",
             action="job_leased",
-            trace_id=payload.get("trace_id") or str(job["doc_id"]),
+            trace_id=trace_id,
             doc_id=str(job["doc_id"]),
             job_id=job["id"],
             job_type=job["job_type"],
@@ -184,6 +195,8 @@ class PostgresJobRepository(BaseJobRepository):
             job_type=job["job_type"],
             payload=payload,
             attempts=int(job.get("attempts") or 0),
+            tenant_id=tenant_id,
+            trace_id=trace_id,
         )
 
     def mark_completed(self, job_id: int) -> None:
@@ -273,15 +286,12 @@ class PostgresJobRepository(BaseJobRepository):
                         fail_reason=fail_reason,
                     )
                 )
-                payload = dict(job.payload or {})
-                tenant_id = payload.get("tenant_id", "unknown")
-                trace_id = payload.get("trace_id") or str(job.doc_id)
                 self._insert_audit(
                     session=session,
-                    tenant_id=tenant_id,
+                    tenant_id=job.tenant_id,
                     actor=f"worker:{worker_id}",
                     action="job_failed_poison",
-                    trace_id=trace_id,
+                    trace_id=job.trace_id,
                     doc_id=str(job.doc_id),
                     job_id=job.id,
                     job_type=job.job_type,
@@ -453,9 +463,9 @@ class JobWorker:
             logger.info("lease_extend_count", job_id=job.id, worker_id=self._worker_id, leased_until=leased_until.isoformat())
 
     async def _process_leshiy_job(self, job: JobRecord) -> None:
-        doc_id = job.payload.get("doc_id")
-        tenant_id = job.payload.get("tenant_id")
-        if not doc_id or not tenant_id:
+        doc_id = str(job.doc_id)
+        tenant_id = job.tenant_id or job.payload.get("tenant_id")
+        if not tenant_id:
             raise ValueError("leshiy_vet payload missing doc_id or tenant_id")
 
         logger.info("leshiy_call_started", job_id=job.id, doc_id=doc_id)

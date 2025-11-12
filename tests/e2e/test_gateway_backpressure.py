@@ -41,3 +41,21 @@ async def test_ingest_backpressure_return_429(monkeypatch: pytest.MonkeyPatch, g
     assert accepted_headers["X-Trace-Id"] == body["trace_id"]
     assert "X-Queue-Depth" in accepted_headers
     assert "X-Queue-ETA" in accepted_headers
+
+
+@pytest.mark.asyncio
+async def test_ingest_headers_reflect_pending(gateway_client, in_memory_db):
+    payload = {
+        "tenant_id": "demo",
+        "source": "cli",
+        "mime": "text/plain",
+        "content_base64": base64.b64encode(b"from e2e").decode(),
+    }
+    response = await gateway_client.post("/ingest", json=payload)
+    assert response.status_code in (200, 202)
+    body = response.json()
+    pending = sum(1 for job in in_memory_db.jobs if job.get("tenant_id") == "demo" and job.get("status") == "pending")
+    assert response.headers["X-Queue-Depth"] == str(pending)
+    assert response.headers["X-Trace-Id"] == body["trace_id"]
+    assert "doc_id" in body
+    assert "X-Queue-ETA" in response.headers

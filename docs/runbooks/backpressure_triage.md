@@ -1,69 +1,61 @@
 # Backpressure & Queue Triage Runbook
 
-## 1. Диагностика лимитов /ingest
+## Цель
+Дать инженеру/оператору набор рецептов: как понять backpressure, прочитать `queue_depth`, `oldest_pending_age_seconds`, запустить dry-run/apply для requeue и при необходимости скачивать quarantine.
 
-1. Проверяем `/status`:
-   ```bash
-   curl -s http://localhost:8000/status | jq
-   ```
-   - `queue_depth_total` и `queue_depth_by_tenant[]` показывают фактический backlog.
-   - `oldest_pending_age_seconds` > 0 означает, что очередь не успевает обрабатываться.
-2. При 429 от `/ingest` клиент увидит `{"status":"throttled"}` и заголовок `Retry-After`. В `audit_log` появится `ingest_throttled` с деталями (tenant, глобальные счётчики).
+## Как
+Используем `/status`, `/ops/queue`, `/ops/jobs/requeue-failed`, `/ops/job/{job_id}/requeue`, `/ops/doc/{doc_id}/download`, `X-Admin-Token`, `audit_log.ingest_throttled`, `QueueHeaderMetrics` и `kpi` views.
 
-## 2. Просмотр очереди через Ops API
+## Результат
+Оператор получает безопасный путь triage без доступа к БД: dry-run > apply > `doc_downloaded`, все операции фиксируются в `audit_log` и запускаются heartbeat/retry.
 
-> Все команды требуют `X-Admin-Token` (по умолчанию `dev-admin`, задаётся `ADMIN_TOKEN`).
-
+### 1. Проверка /status
 ```bash
-curl -s -H "X-Admin-Token: dev-admin" \
-  "http://localhost:8080/ops/queue?tenant=demo" | jq
+curl -s http://localhost:8000/status | jq
 ```
+- `queue_depth_total` + `queue_depth_by_tenant[]` показывают backlog;
+- `oldest_pending_age_seconds` > 0 указывает на долгие pending задачи;
+- `quarantine_1h`, `p95_ms`, `ingest_1h` (см. `kpi_realtime`).
+- При `429` Gateway возвращает `{"status":"throttled"}` + `Retry-After`, пишет `audit_log.ingest_throttled`.
 
-- `counts.*` — pending/leased/failed/failed_poison/completed.
-- `top_tenants[]` — топ backlog по арендаторам.
-- `tenant` — точные pending/leased для выбранного tenant_id (если был указан `?tenant=`).
-
-## 3. Requeue сценарии
-
-### Одиночный job
-
+### 2. Опрашиваем `/ops/queue`
 ```bash
-curl -X POST -H "X-Admin-Token: dev-admin" \
-  http://localhost:8080/ops/job/123/requeue
+curl -s -H "X-Admin-Token: dev-admin" "http://localhost:8080/ops/queue?tenant=demo" | jq
 ```
+- Ответ содержит `counts` (`pending`, `leased`, `failed`, `failed_poison`, `completed`), `queue_depth_total`, `oldest_pending_age_seconds`, топ-тенантов.
+- `get_backpressure_snapshot` выдаёт `tenant_pending`, `tenant_leased` (см. `QueueOpsTenant`).
 
-- Допускает статусы `failed`, `leased`, `pending`. Полностью сбрасывает lease/worker/attempts и пишет `job_requeued` (actor=`ops`).
-
-### Батчевый requeue
-
+### 3. Requeue сценарии
+#### Один job
 ```bash
 curl -X POST -H "X-Admin-Token: dev-admin" \
-  "http://localhost:8080/ops/jobs/requeue-failed?tenant=demo&limit=50&since=2024-01-01T00:00:00Z"
+  http://localhost:8080/ops/job/<job_id>/requeue
 ```
+- Работает для `failed`, `leased`, `pending` (см. `_load_job_for_requeue`).
+- Сбрасывает `attempts`, `run_at`, `leased_until`, `fail_reason`, вставляет `audit_log.job_requeued` (`actor=ops`).
 
-- По умолчанию трогает только `failed`.
-- Если нужно вернуть `failed_poison`, добавьте `&include_poison=true`.
-- Ответ содержит количество и список job_ids; отдельный аудит `jobs_requeue_batch`.
-
-## 4. Выгрузка карантинных документов
-
+#### Батч `requeue-failed`
 ```bash
-curl -H "X-Admin-Token: dev-admin" \
-  -OJ http://localhost:8080/ops/doc/<doc_id>/download
+curl -X POST -H "X-Admin-Token: dev-admin" \
+  "http://localhost:8080/ops/jobs/requeue-failed?tenant=demo&limit=50&include_poison=true&dry_run=true"
 ```
+- Dry-run: считает `matched` и `would_requeue`, записывает `jobs_requeue_dry_run`;
+- Apply (`dry_run=false`): разбивает на chunki по 1000, манипулирует `jobs` (pending, attempts, fail_reason) и логирует `jobs_requeue` (`trace_ids`, `job_ids`).
+- При необходимости `include_poison=true` включает `failed_poison` (описано в `scripts/worker/main.py`).
 
-- Доступно только для `documents.status in ('quarantine','failed')`.
-- В `audit_log` фиксируется `doc_downloaded`.
+### 4. Скачивание карантинных документов
+```bash
+curl -H "X-Admin-Token: dev-admin" -OJ http://localhost:8080/ops/doc/<doc_id>/download
+```
+- Доступно только если `documents.status in ('quarantine', 'failed')`.
+- Логируется `audit_log.doc_downloaded` с `tenant`, `status`.
+- Используйте для forensic-анализа (`DOCX_LOW_CONTRAST`, `ZW_SEQ`).
 
-## 5. Наблюдение за воркерами
+### 5. Observability
+- Heartbeat: `Worker` пишет `lease_touched`/`lease_expired`, `jobs` переходят из `leased` в `failed`/`pending`.
+- `queue_depth_total` виден в `/status`, `X-Queue-Depth` заголовках, `QueueHeaderMetrics`.
+- `kpi_jobs_realtime` предоставляет `pending_oldest_age_sec` (используется в `/jobs/stats`).
 
-- Heartbeat (`HEARTBEAT_SECONDS`, по умолчанию 10) продлевает lease до `LEASE_SECONDS` (по умолчанию 30). В логах появляются события `lease_touched`.
-- Если продлить lease не удалось, воркер пишет `lease_expired` и планирует задачу повторно (`job_timeout_requeue`). Это видно в `jobs` и `audit_log`.
-
-## 6. Типовой сценарий triage
-
-1. Получили сигналы о 429 или задержке. Проверяем `/status`.
-2. Через `/ops/queue` убеждаемся, что backlog держится в пределах лимитов. Если один tenant выделяется — используем `?tenant=`.
-3. Делаем `curl` для `/ops/jobs/requeue-failed` с разумным `limit` (например, 50). При необходимости повторяем с `include_poison=true`.
-4. Проверяем `/ops/doc/{doc_id}/download`, если нужно отправить образец в форензику.
-5. Мониторим `/status` и логи воркера, пока `queue_depth_total` не вернётся в допустимые значения.
+### 6. Из runbook в docs
+- `docs/runbooks/demo_script.md` описывает demo flow и `docs/ops/console.md`/`docs/ops/metrics.md` дополняют интерфейсы.
+- Для triage указываем `docs/SSOT.md`, `docs/contracts/db.md`, `docs/contracts/events.md`.

@@ -146,6 +146,7 @@ def _build_job_values(*, doc_id: uuid.UUID, tenant_id: str, trace_id: str, sched
     return {
         "doc_id": doc_id,
         "job_type": "leshiy_vet",
+        "trace_id": uuid.UUID(trace_id) if isinstance(trace_id, str) else trace_id,
         "payload": {"doc_id": str(doc_id), "tenant_id": tenant_id, "trace_id": trace_id},
         "run_at": scheduled_at,
         "status": "pending",
@@ -171,6 +172,7 @@ def _upsert_job(session: Session, job_values: dict[str, Any]) -> None:
             sa.update(models.jobs)
             .where(models.jobs.c.id == existing["id"])
             .values(
+                trace_id=job_values["trace_id"],
                 payload=job_values["payload"],
                 run_at=job_values["run_at"],
                 status="pending",

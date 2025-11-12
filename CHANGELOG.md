@@ -7,9 +7,12 @@
 - Gateway теперь считает pending+leased по tenant и глобально, применяет `MAX_PENDING_PER_TENANT/ MAX_PENDING_GLOBAL`, возвращает `429 Retry-After` с `{"status":"throttled"}` и записывает `ingest_throttled` в `audit_log` при превышении лимитов; новые helper-и из `services/lib/queue_metrics.py` наполняют `/status` и UI данными `queue_depth_*`, `oldest_pending_age_seconds` и очередными заголовками.
 - Svarok Core получил Ops API (`/ops/queue`, `/ops/job/{id}/requeue`, `/ops/jobs/requeue-failed`, `/ops/doc/{doc_id}/download`) с `X-Admin-Token`, расширенными requeue-аудитами и новым справочным runbook-ом `docs/runbooks/backpressure_triage.md`, что позволяет triage/разгружать очередь без прямого доступа к БД.
 - Worker heartbeat (`HEARTBEAT_SECONDS`, `LEASE_SECONDS`) продлевает lease, логирует `lease_touched`/`lease_expired`, помечает `failed_poison` и пишет соответствующие audit-события, поэтому долгие HTTP-вызовы больше не "теряются" другим воркером.
+- Добавлена миграция `20251111_0007_jobs_tenant_trace`: материализованный `jobs.tenant_id`, явный `jobs.trace_id`, новый индекс `idx_jobs_tenant_status_runат`, уникальный `uq_jobs_trace_type` и проверенный unit-тестом сценарий upgrade/downgrade.
+- Минимальный Ops UI (`GET/POST /ops`) в Svarok с защитой `X-Admin-Token`: таблица топ-тенантов и формы Dry-run → Apply для батчевого requeue с отображением результата.
 
 ### Changed
 - README, runbook `docs/runbooks/demo_script.md` и новый triage-guide описывают поведение backpressure/queue dashboard, Ops-команды и новые переменные окружения (`MAX_PENDING_*`, `ADMIN_TOKEN`, `HEARTBEAT_SECONDS`, `LEASE_SECONDS`), включая команды `curl`/make для демонстрации triage.
+- Все сервисы (Gateway, Worker, Svarok) читают `tenant_id`/`trace_id` из одноимённых колонок: единый helper `make_ingest_response` выставляет `X-Queue-*` заголовки, audit события `job_requeued`/`jobs_requeue*` теперь логируются по `trace_id`, а Svarok `/replay` и Ops API резолвят документы через `jobs.trace_id`.
 
 ## [0.2.0] - 2025-11-12
 ### Added

@@ -1,0 +1,170 @@
+# DB contracts и миграции 0001-0007
+
+## Цель
+Задокументировать текущую схему, индексы и уникальные ограничения, описанные в `alembic/versions/20251111_0001_*`…`0007_*`.
+
+## Как
+Для каждой таблицы приводим колонку/индексы/ограничения в JSON-формате, чтобы `scripts/docs_verify.py` мог сравнивать фактическую схему и документацию.
+
+## Результат
+Инженеры получают актуальную карту таблиц и индексов; миграции можно сверить с розовой диаграммой в этом файле.
+
+### Таблица `policy_versions`
+```json
+{
+  "columns": [
+    {"name": "policy_id", "type": "TEXT", "nullable": false},
+    {"name": "version", "type": "TEXT", "nullable": false},
+    {"name": "body", "type": "JSONB", "nullable": false},
+    {"name": "signer", "type": "TEXT", "nullable": false},
+    {"name": "signature", "type": "TEXT", "nullable": false},
+    {"name": "created_at", "type": "TIMESTAMP WITH TIME ZONE", "nullable": false}
+  ],
+  "primary_key": ["policy_id", "version"],
+  "unique_constraints": [],
+  "indexes": []
+}
+```
+
+### Таблица `audit_log`
+```json
+{
+  "columns": [
+    {"name": "id", "type": "BIGINT", "nullable": false},
+    {"name": "tenant_id", "type": "TEXT", "nullable": false},
+    {"name": "actor", "type": "TEXT", "nullable": false},
+    {"name": "action", "type": "TEXT", "nullable": false},
+    {"name": "obj_type", "type": "TEXT", "nullable": false},
+    {"name": "obj_id", "type": "TEXT", "nullable": false},
+    {"name": "data", "type": "JSONB", "nullable": false},
+    {"name": "created_at", "type": "TIMESTAMP WITH TIME ZONE", "nullable": false}
+  ],
+  "primary_key": ["id"],
+  "unique_constraints": [],
+  "indexes": [
+    {"name": "idx_audit_created_at", "columns": ["created_at"]},
+    {"name": "idx_audit_action", "columns": ["action"]}
+  ]
+}
+```
+
+### Таблица `documents`
+```json
+{
+  "columns": [
+    {"name": "id", "type": "UUID", "nullable": false},
+    {"name": "tenant_id", "type": "TEXT", "nullable": false},
+    {"name": "source", "type": "TEXT", "nullable": false},
+    {"name": "mime", "type": "TEXT", "nullable": false},
+    {"name": "status", "type": "TEXT", "nullable": false},
+    {"name": "risk_score", "type": "INTEGER", "nullable": false},
+    {"name": "reason_code", "type": "TEXT", "nullable": true},
+    {"name": "explanation", "type": "TEXT", "nullable": true},
+    {"name": "highlights", "type": "JSONB", "nullable": false},
+    {"name": "created_at", "type": "TIMESTAMP WITH TIME ZONE", "nullable": false}
+  ],
+  "primary_key": ["id"],
+  "unique_constraints": [],
+  "indexes": [
+    {"name": "ix_documents_tenant_id", "columns": ["tenant_id"]},
+    {"name": "ix_documents_created_at", "columns": ["created_at"]},
+    {"name": "idx_documents_status_created_at", "columns": ["status", "created_at"]}
+  ]
+}
+```
+
+### Таблица `document_blobs`
+```json
+{
+  "columns": [
+    {"name": "doc_id", "type": "UUID", "nullable": false},
+    {"name": "content", "type": "BYTEA", "nullable": false}
+  ],
+  "primary_key": ["doc_id"],
+  "unique_constraints": [],
+  "indexes": []
+}
+```
+
+### Таблица `jobs`
+```json
+{
+  "columns": [
+    {"name": "id", "type": "BIGINT", "nullable": false},
+    {"name": "doc_id", "type": "UUID", "nullable": false},
+    {"name": "job_type", "type": "TEXT", "nullable": false},
+    {"name": "payload", "type": "JSONB", "nullable": false},
+    {"name": "tenant_id", "type": "TEXT", "nullable": true},
+    {"name": "trace_id", "type": "UUID", "nullable": false},
+    {"name": "run_at", "type": "TIMESTAMP WITH TIME ZONE", "nullable": true},
+    {"name": "leased_until", "type": "TIMESTAMP WITH TIME ZONE", "nullable": true},
+    {"name": "worker_id", "type": "TEXT", "nullable": true},
+    {"name": "fail_reason", "type": "TEXT", "nullable": true},
+    {"name": "status", "type": "TEXT", "nullable": false},
+    {"name": "priority", "type": "INTEGER", "nullable": false},
+    {"name": "attempts", "type": "INTEGER", "nullable": false},
+    {"name": "created_at", "type": "TIMESTAMP WITH TIME ZONE", "nullable": false}
+  ],
+  "primary_key": ["id"],
+  "unique_constraints": [
+    {"name": "uq_jobs_doc_job_type", "columns": ["doc_id", "job_type"]},
+    {"name": "uq_jobs_trace_type", "columns": ["trace_id", "job_type"]}
+  ],
+  "indexes": [
+    {"name": "ix_jobs_status_run_at", "columns": ["status", "run_at"]},
+    {"name": "ix_jobs_status_leased_until", "columns": ["status", "leased_until"]},
+    {"name": "idx_jobs_status_leased_until", "columns": ["status", "leased_until"]},
+    {"name": "idx_jobs_tenant_status_runat", "columns": ["tenant_id", "status", "run_at"]}
+  ]
+}
+```
+
+### Таблица `events_outbox`
+```json
+{
+  "columns": [
+    {"name": "id", "type": "BIGINT", "nullable": false},
+    {"name": "topic", "type": "TEXT", "nullable": false},
+    {"name": "key", "type": "TEXT", "nullable": false},
+    {"name": "payload", "type": "JSONB", "nullable": false},
+    {"name": "status", "type": "TEXT", "nullable": false},
+    {"name": "attempts", "type": "INTEGER", "nullable": false},
+    {"name": "next_try_at", "type": "TIMESTAMP WITH TIME ZONE", "nullable": true},
+    {"name": "created_at", "type": "TIMESTAMP WITH TIME ZONE", "nullable": false}
+  ],
+  "primary_key": ["id"],
+  "unique_constraints": [],
+  "indexes": [
+    {"name": "ix_events_outbox_status", "columns": ["status"]},
+    {"name": "ix_events_outbox_topic", "columns": ["topic"]}
+  ]
+}
+```
+
+### Таблица `canary_runs`
+```json
+{
+  "columns": [
+    {"name": "id", "type": "BIGINT", "nullable": false},
+    {"name": "suite", "type": "TEXT", "nullable": false},
+    {"name": "case_id", "type": "TEXT", "nullable": false},
+    {"name": "tenant_id", "type": "TEXT", "nullable": false},
+    {"name": "result", "type": "TEXT", "nullable": false},
+    {"name": "details", "type": "JSONB", "nullable": false},
+    {"name": "created_at", "type": "TIMESTAMP WITH TIME ZONE", "nullable": false}
+  ],
+  "primary_key": ["id"],
+  "unique_constraints": [],
+  "indexes": [
+    {"name": "ix_canary_runs_suite", "columns": ["suite"]},
+    {"name": "ix_canary_runs_tenant_id", "columns": ["tenant_id"]},
+    {"name": "ix_canary_runs_created_at", "columns": ["created_at"]}
+  ]
+}
+```
+
+### Views и helpers
+- `kpi_realtime` (модель `KPI_VIEW_SQL` в `alembic/versions/0002`): сводка ingest/quarantine/p95, используется в `gateway /status`.
+- `kpi_jobs_realtime` (модель `alembic/versions/0006_jobs_kpi_views.py`): queued/leased/failed + `pending_oldest_age_sec`.
+
+Все изменения описаны в миграциях `0001..0007`; индекс `idx_jobs_tenant_status_runat` обновляется последним (`0007`).

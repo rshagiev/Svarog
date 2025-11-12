@@ -41,6 +41,8 @@ class InMemoryJob:
     leased_until: datetime | None = None
     worker_id: str | None = None
     fail_reason: str | None = None
+    tenant_id: str = "unknown"
+    trace_id: str | None = None
 
 
 class InMemoryJobRepository(worker_main.BaseJobRepository):
@@ -56,13 +58,20 @@ class InMemoryJobRepository(worker_main.BaseJobRepository):
     def add_job(self, *, doc_id: uuid.UUID | None = None, payload: dict[str, Any] | None = None, priority: int = 0) -> int:
         job_id = self._next_id
         self._next_id += 1
+        actual_doc_id = doc_id or uuid.uuid4()
+        actual_payload = dict(payload or {})
+        actual_payload.setdefault("doc_id", str(actual_doc_id))
+        tenant_id = actual_payload.get("tenant_id", "unknown")
+        trace_id = actual_payload.get("trace_id") or actual_payload.get("doc_id")
         self._jobs[job_id] = InMemoryJob(
             id=job_id,
-            doc_id=doc_id or uuid.uuid4(),
+            doc_id=actual_doc_id,
             job_type="leshiy_vet",
-            payload=payload or {},
+            payload=actual_payload,
             priority=priority,
             run_at=self._clock(),
+            tenant_id=tenant_id,
+            trace_id=str(trace_id) if trace_id else None,
         )
         return job_id
 
@@ -86,6 +95,8 @@ class InMemoryJobRepository(worker_main.BaseJobRepository):
             job_type=job.job_type,
             payload=job.payload,
             attempts=job.attempts,
+            tenant_id=job.tenant_id,
+            trace_id=str(job.trace_id or job.payload.get("trace_id") or job.doc_id),
         )
 
     def mark_completed(self, job_id: int) -> None:
@@ -226,6 +237,8 @@ async def test_lease_extend_guard_missing_row(caplog: pytest.LogCaptureFixture) 
         job_type=job.job_type,
         payload=job.payload,
         attempts=job.attempts,
+        tenant_id=job.tenant_id,
+        trace_id=str(job.trace_id or job.payload.get("trace_id") or job.doc_id),
     )
     caplog.set_level("INFO")
     with pytest.raises(worker_main.LeaseLostError):

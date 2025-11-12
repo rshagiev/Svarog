@@ -36,6 +36,12 @@ dev = [
     "mypy>=1.10",
     "types-python-dateutil>=2.9",
 ]
+docs = [
+    "mkdocs>=1.5",
+    "mkdocs-material>=9.1,<10",
+    "yamllint>=1.30",
+    "PyYAML>=6.0",
+]
 
 [tool.black]
 line-length = 100

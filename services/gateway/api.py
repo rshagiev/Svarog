@@ -319,25 +319,38 @@ def _queue_header_snapshot(tenant_id: str) -> QueueHeaderMetrics:
         return QueueHeaderMetrics(tenant_pending=0, processing_rate_eps=None, eta_seconds=-1)
 
 
-def _queue_headers(tenant_id: str) -> dict[str, str]:
-    return _queue_header_snapshot(tenant_id).as_headers()
-
-
-def _ingest_headers(tenant_id: str, trace_id: str) -> dict[str, str]:
-    headers = _queue_headers(tenant_id)
+def make_ingest_response(
+    status: str,
+    trace_id: str,
+    depth: int,
+    eta_seconds: int | None,
+    *,
+    status_code: int,
+    extra_headers: dict[str, str] | None = None,
+    extra_body: dict[str, Any] | None = None,
+) -> JSONResponse:
+    headers = dict(extra_headers or {})
+    eta_value = eta_seconds if eta_seconds is not None else -1
+    headers["X-Queue-Depth"] = str(depth)
+    headers["X-Queue-ETA"] = str(eta_value)
     headers["X-Trace-Id"] = trace_id
-    return headers
+    body = {"status": status, "trace_id": trace_id}
+    if extra_body:
+        body.update(extra_body)
+    return JSONResponse(status_code=status_code, content=body, headers=headers)
 
 
 def _throttled_response(error: IngestThrottledError, tenant_id: str) -> JSONResponse:
     trace_id = str(uuid.uuid4())
-    headers = _queue_headers(tenant_id)
-    headers["Retry-After"] = str(error.retry_after)
-    headers["X-Trace-Id"] = trace_id
-    return JSONResponse(
+    metrics = _queue_header_snapshot(tenant_id)
+    headers = {"Retry-After": str(error.retry_after)}
+    return make_ingest_response(
+        status="throttled",
+        trace_id=trace_id,
+        depth=metrics.tenant_pending,
+        eta_seconds=metrics.eta_seconds,
         status_code=429,
-        content={"status": "throttled", "trace_id": trace_id},
-        headers=headers,
+        extra_headers=headers,
     )
 
 
@@ -377,12 +390,24 @@ def _event_data_payload(payload: dict[str, Any] | None) -> dict[str, Any]:
 
 def _load_replay_payload(trace_id: str) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
     try:
-        doc_uuid = uuid.UUID(trace_id)
+        trace_uuid = uuid.UUID(trace_id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail="Trace ID имеет неверный формат") from exc
 
     session: Session = SessionLocal()
     try:
+        job_row = (
+            session.execute(
+                sa.select(models.jobs.c.doc_id)
+                .where(models.jobs.c.trace_id == trace_uuid)
+                .order_by(models.jobs.c.id.desc())
+                .limit(1)
+            )
+            .mappings()
+            .first()
+        )
+        doc_uuid = (job_row or {}).get("doc_id") or trace_uuid
+
         events = (
             session.execute(
                 sa.select(
@@ -643,8 +668,15 @@ async def ingest(payload: IngestRequest) -> JSONResponse:
         status=result["status"],
     )
     status_code = 202 if result["status"] == "received" else 200
-    headers = _ingest_headers(payload.tenant_id, response.trace_id)
-    return JSONResponse(status_code=status_code, content=response.model_dump(), headers=headers)
+    snapshot = _queue_header_snapshot(payload.tenant_id)
+    return make_ingest_response(
+        status=response.status,
+        trace_id=response.trace_id,
+        depth=snapshot.tenant_pending,
+        eta_seconds=snapshot.eta_seconds,
+        status_code=status_code,
+        extra_body={"doc_id": response.doc_id},
+    )
 
 
 @app.get("/replay/{trace_id}", response_class=HTMLResponse, name="ui_replay")

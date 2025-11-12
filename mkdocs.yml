@@ -1,0 +1,66 @@
+site_name: Svarok Docs & SSOT
+site_description: Единственная точка истины для проекта Svarok (контур ИИ, async ingest, policies, ops).
+site_author: Svarok Team
+repo_url: https://github.com/svarog/svarog
+
+nav:
+  - SSOT: SSOT.md
+  - Glossary: glossary.md
+  - Changelog: CHANGELOG.md
+  - Architecture:
+      - Overview: architecture/overview.md
+      - Modules: architecture/modules.md
+      - Flows: architecture/flows.md
+      - Diagrams:
+          - Async ingest: architecture/diagrams/async_ingest.md
+          - Worker leasing: architecture/diagrams/worker_leasing.md
+          - Replay flow: architecture/diagrams/replay_flow.md
+          - Ops requeue: architecture/diagrams/ops_requeue.md
+          - Backpressure: architecture/diagrams/backpressure.md
+  - Contracts:
+      - OpenAPI: contracts/openapi.md
+      - DB: contracts/db.md
+      - Events: contracts/events.md
+      - Policies: contracts/policies.md
+  - Security:
+      - Threat Model: security/threat-model.md
+      - Policy: security/policy.md
+      - Data Handling: security/data-handling.md
+  - ADRs:
+      - ADR-0001: ADRs/ADR-0001-architecture.md
+      - ADR-0003: ADRs/ADR-0003-pg-only-observability.md
+      - ADR-0004: ADRs/ADR-0004-async-ingestion.md
+      - ADR-0005: ADRs/ADR-0005-backpressure-and-ops.md
+  - Runbooks:
+      - Demo Script: runbooks/demo_script.md
+      - Backpressure Triage: runbooks/backpressure_triage.md
+      - Backout Plan: runbooks/backout_plan.md
+  - Ops:
+      - Console & API: ops/console.md
+      - Metrics: ops/metrics.md
+      - SLO: ops/slo.md
+  - Testing:
+      - Strategy: testing/strategy.md
+      - Cases: testing/cases.md
+      - How to run: testing/how-to-run.md
+  - Guides:
+      - Local Dev: guides/local_dev.md
+      - Deploy: guides/deploy.md
+      - Extending Detectors: guides/extending_detectors.md
+
+theme:
+  name: material
+  palette:
+    - scheme: default
+      primary: indigo
+      accent: amber
+  font:
+    text: Roboto
+    code: Roboto Mono
+plugins:
+  - search
+markdown_extensions:
+  - admonition
+  - toc:
+      permalink: true
+  - footnotes

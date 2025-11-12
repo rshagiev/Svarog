@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <title>Ops Dashboard</title>
+    <style>
+        body { font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 24px; }
+        h1 { margin-bottom: 8px; }
+        table { border-collapse: collapse; width: 100%; margin-bottom: 24px; }
+        th, td { border: 1px solid #ddd; padding: 8px; text-align: left; }
+        th { background: #f5f5f5; }
+        .counts { display: flex; gap: 16px; margin-bottom: 16px; flex-wrap: wrap; }
+        .counts span { background: #f5f5f5; padding: 8px 12px; border-radius: 4px; }
+        form { border: 1px solid #ddd; padding: 16px; border-radius: 6px; margin-bottom: 24px; }
+        form label { display: block; margin-bottom: 8px; font-weight: 600; }
+        form input[type="text"], form input[type="number"], form input[type="datetime-local"] {
+            width: 100%; padding: 6px 8px; margin-top: 4px; box-sizing: border-box;
+        }
+        form .actions { margin-top: 16px; display: flex; gap: 12px; flex-wrap: wrap; }
+        button { padding: 8px 16px; border: none; border-radius: 4px; cursor: pointer; }
+        button[value="dry_run"] { background: #f0f0f0; }
+        button[value="apply"] { background: #2563eb; color: #fff; }
+        .result { padding: 12px 16px; border-radius: 6px; margin-bottom: 16px; }
+        .result.dry { background: #fef3c7; border: 1px solid #fcd34d; }
+        .result.apply { background: #dcfce7; border: 1px solid #86efac; }
+        .flash-empty { color: #777; font-style: italic; }
+    </style>
+</head>
+<body>
+    <h1>Ops / Queue</h1>
+    <section class="counts">
+        <span>Pending: {{ summary.counts["pending"] }}</span>
+        <span>Leased: {{ summary.counts["leased"] }}</span>
+        <span>Failed: {{ summary.counts["failed"] }}</span>
+        <span>Failed poison: {{ summary.counts["failed_poison"] }}</span>
+        <span>Completed: {{ summary.counts["completed"] }}</span>
+        <span>Queue total: {{ summary.queue_depth_total }}</span>
+        <span>Oldest pending age: {{ summary.oldest_pending_age_seconds or 0 }}s</span>
+    </section>
+
+    <h2>Top Tenants</h2>
+    {% if summary.top_tenants %}
+    <table>
+        <thead>
+            <tr>
+                <th>Tenant</th>
+                <th>Pending</th>
+                <th>Leased</th>
+                <th>Total</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for tenant in summary.top_tenants %}
+            <tr>
+                <td>{{ tenant.tenant_id }}</td>
+                <td>{{ tenant.pending }}</td>
+                <td>{{ tenant.leased }}</td>
+                <td>{{ tenant.total }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <p class="flash-empty">Нет активных арендаторов.</p>
+    {% endif %}
+
+    <h2>Batch Requeue</h2>
+    {% if result %}
+        <div class="result {{ 'dry' if result_action == 'dry_run' else 'apply' }}">
+            {% if result_action == 'dry_run' %}
+                <strong>Dry-run:</strong> matched {{ result.matched }}, would requeue {{ result.would_requeue }} задач(и).
+                {% else %}
+                    <strong>Apply:</strong> requeued {{ result.requeued }} задач(и).
+                    {% if result.job_ids %}
+                    <div>Job IDs:
+                        {% for jid in result.job_ids %}
+                            {{ jid }}{% if not loop.last %}, {% endif %}
+                        {% endfor %}
+                    </div>
+                    {% endif %}
+                    {% if result.trace_ids %}
+                    <div>Trace IDs:
+                        {% for tid in result.trace_ids %}
+                            {{ tid }}{% if not loop.last %}, {% endif %}
+                        {% endfor %}
+                    </div>
+                    {% endif %}
+                {% endif %}
+        </div>
+    {% endif %}
+
+    <form method="post">
+        <label>
+            Tenant (опционально)
+            <input type="text" name="tenant" value="{{ form.tenant }}">
+        </label>
+        <label>
+            Limit
+            <input type="number" min="1" max="{{ max_limit }}" name="limit" value="{{ form.limit }}">
+        </label>
+        <label>
+            Since (ISO-8601, опционально)
+            <input type="text" name="since" placeholder="2025-05-10T12:00:00+00:00" value="{{ form.since }}">
+        </label>
+        <label>
+            <input type="checkbox" name="include_poison" value="true" {% if form.include_poison %}checked{% endif %}>
+            Include poison
+        </label>
+        <div class="actions">
+            <button type="submit" name="action" value="dry_run">Dry-run</button>
+            <button type="submit" name="action" value="apply">Apply</button>
+        </div>
+    </form>
+</body>
+</html>

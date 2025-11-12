@@ -5,6 +5,7 @@ build/
 dist/
 .venv/
 .env
+/.dev/
 .DS_Store
 .idea/
 .vscode/

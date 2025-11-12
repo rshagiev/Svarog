@@ -33,8 +33,11 @@ async def test_ingest_document_persists_state(gateway_store: InMemoryDB) -> None
     doc_id = uuid.UUID(result["doc_id"])
     assert gateway_store.document_blobs[doc_id] == b"alert"
     assert gateway_store.documents[doc_id]["source"] == "unit"
-    assert gateway_store.jobs[0]["payload"]["doc_id"] == str(doc_id)
-    assert gateway_store.jobs[0]["payload"]["tenant_id"] == "demo"
+    job_entry = gateway_store.jobs[0]
+    assert job_entry["payload"]["doc_id"] == str(doc_id)
+    assert job_entry["payload"]["tenant_id"] == "demo"
+    assert job_entry["tenant_id"] == "demo"
+    assert str(job_entry["trace_id"]) == result["trace_id"]
 
 
 @pytest.mark.asyncio
@@ -140,6 +143,8 @@ async def test_ingest_document_throttled(monkeypatch: pytest.MonkeyPatch, gatewa
                 "doc_id": uuid.uuid4(),
                 "job_type": "leshiy_vet",
                 "status": "pending",
+                "tenant_id": "demo",
+                "trace_id": str(uuid.uuid4()),
                 "payload": {"tenant_id": "demo"},
             },
             {
@@ -147,6 +152,8 @@ async def test_ingest_document_throttled(monkeypatch: pytest.MonkeyPatch, gatewa
                 "doc_id": uuid.uuid4(),
                 "job_type": "leshiy_vet",
                 "status": "leased",
+                "tenant_id": "demo",
+                "trace_id": str(uuid.uuid4()),
                 "payload": {"tenant_id": "demo"},
             },
         ]

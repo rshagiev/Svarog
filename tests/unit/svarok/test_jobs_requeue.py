@@ -19,6 +19,7 @@ def _find_job(store, job_id: int) -> dict:
 async def test_jobs_requeue_happy_path(svarok_client, in_memory_db):
     now = datetime.now(timezone.utc)
     doc_id = uuid.uuid4()
+    trace_id = str(uuid.uuid4())
     in_memory_db.jobs.append(
         {
             "id": 41,
@@ -26,7 +27,9 @@ async def test_jobs_requeue_happy_path(svarok_client, in_memory_db):
             "job_type": "leshiy_vet",
             "status": "failed",
             "attempts": 3,
-            "payload": {"tenant_id": "demo"},
+            "tenant_id": "demo",
+            "trace_id": trace_id,
+            "payload": {"tenant_id": "demo", "trace_id": trace_id},
             "run_at": now - timedelta(minutes=5),
             "leased_until": now - timedelta(minutes=4),
             "worker_id": "worker-a",
@@ -39,7 +42,9 @@ async def test_jobs_requeue_happy_path(svarok_client, in_memory_db):
 
     assert response.status_code == 200
     payload = response.json()
-    assert payload == {"status": "pending", "id": 41}
+    assert payload["status"] == "pending"
+    assert payload["id"] == 41
+    assert payload["trace_id"] == trace_id
 
     job = _find_job(in_memory_db, 41)
     assert job["status"] == "pending"
@@ -53,8 +58,8 @@ async def test_jobs_requeue_happy_path(svarok_client, in_memory_db):
     audit_entry = in_memory_db.audit_log[0]
     assert audit_entry["action"] == "job_requeued"
     assert audit_entry["actor"] == "ui"
-    assert audit_entry["obj_id"] == "41"
-    assert audit_entry["data"] == {"doc_id": str(doc_id), "job_type": "leshiy_vet"}
+    assert audit_entry["obj_id"] == trace_id
+    assert audit_entry["data"] == {"doc_id": str(doc_id), "job_id": 41, "job_type": "leshiy_vet"}
 
 
 @pytest.mark.asyncio

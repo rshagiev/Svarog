@@ -14,6 +14,8 @@ def test_queue_metrics_eta_defaults(in_memory_db):
             "doc_id": uuid.uuid4(),
             "job_type": "leshiy_vet",
             "status": "pending",
+            "tenant_id": "demo",
+            "trace_id": str(uuid.uuid4()),
             "payload": {"tenant_id": "demo"},
             "created_at": datetime.now(timezone.utc),
         }

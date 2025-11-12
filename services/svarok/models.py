@@ -84,6 +84,8 @@ jobs = sa.Table(
         nullable=False,
         server_default=sa.text("'{}'::jsonb"),
     ),
+    sa.Column("tenant_id", sa.Text(), sa.Computed("(payload->>'tenant_id')", persisted=True)),
+    sa.Column("trace_id", postgresql.UUID(as_uuid=True), nullable=False),
     sa.Column("run_at", sa.DateTime(timezone=True), nullable=True),
     sa.Column("leased_until", sa.DateTime(timezone=True), nullable=True),
     sa.Column("worker_id", sa.Text(), nullable=True),
@@ -98,4 +100,5 @@ jobs = sa.Table(
         nullable=False,
     ),
     sa.UniqueConstraint("doc_id", "job_type", name="uq_jobs_doc_job_type"),
+    sa.UniqueConstraint("trace_id", "job_type", name="uq_jobs_trace_type"),
 )

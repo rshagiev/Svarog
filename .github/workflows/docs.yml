@@ -1,0 +1,41 @@
+name: Docs
+
+on:
+  push:
+    paths:
+      - 'docs/**'
+      - 'mkdocs.yml'
+      - 'Makefile'
+      - 'scripts/docs_verify.py'
+      - '.github/workflows/docs.yml'
+      - 'pyproject.toml'
+  pull_request:
+    paths:
+      - 'docs/**'
+      - 'mkdocs.yml'
+      - 'Makefile'
+      - 'scripts/docs_verify.py'
+      - '.github/workflows/docs.yml'
+      - 'pyproject.toml'
+
+jobs:
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install .[docs]
+      - name: Docs lint
+        run: make docs-lint
+      - name: OpenAPI checks
+        run: make docs-openapi-check
+      - name: Docs verification
+        run: make docs-verify
+      - name: Build site
+        run: make docs-build

@@ -17,31 +17,47 @@ def test_format_generated_at_parses_string() -> None:
 
 
 @pytest.mark.asyncio
-async def test_queue_headers_reflect_pending(in_memory_db):
+async def test_make_ingest_response_uses_snapshot(in_memory_db):
+    trace_id = str(uuid.uuid4())
     in_memory_db.jobs.append(
         {
             "id": 1,
             "doc_id": uuid.uuid4(),
             "job_type": "leshiy_vet",
             "status": "pending",
-            "payload": {"tenant_id": "demo"},
+            "tenant_id": "demo",
+            "trace_id": trace_id,
+            "payload": {"tenant_id": "demo", "trace_id": trace_id},
             "created_at": datetime.now(timezone.utc),
         }
     )
 
-    headers = gateway_api._queue_headers("demo")
-    assert headers["X-Queue-Depth"] == "1"
-    assert headers["X-Queue-ETA"] == "-1"
+    snapshot = gateway_api._queue_header_snapshot("demo")
+    response = gateway_api.make_ingest_response(
+        status="received",
+        trace_id=trace_id,
+        depth=snapshot.tenant_pending,
+        eta_seconds=snapshot.eta_seconds,
+        status_code=200,
+        extra_body={"doc_id": "doc"},
+    )
+    payload = json.loads(response.body.decode())
+    assert payload["trace_id"] == trace_id
+    assert response.headers["X-Queue-Depth"] == str(snapshot.tenant_pending)
+    assert response.headers["X-Queue-ETA"] == str(snapshot.eta_seconds)
 
 
 def test_throttled_response_contains_trace(in_memory_db):
+    trace_id = str(uuid.uuid4())
     in_memory_db.jobs.append(
         {
             "id": 1,
             "doc_id": uuid.uuid4(),
             "job_type": "leshiy_vet",
             "status": "pending",
-            "payload": {"tenant_id": "demo"},
+            "tenant_id": "demo",
+            "trace_id": trace_id,
+            "payload": {"tenant_id": "demo", "trace_id": trace_id},
             "created_at": datetime.now(timezone.utc),
         }
     )
