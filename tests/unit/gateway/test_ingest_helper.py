@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import types
 import uuid
 
@@ -128,3 +129,46 @@ async def test_duplicate_ingest_records_audit_recheck(gateway_store: InMemoryDB)
 
     actions = [entry["action"] for entry in gateway_store.audit_log]
     assert "duplicate_reingest" in actions
+
+
+@pytest.mark.asyncio
+async def test_ingest_document_throttled(monkeypatch: pytest.MonkeyPatch, gateway_client, in_memory_db) -> None:
+    in_memory_db.jobs.extend(
+        [
+            {
+                "id": 1,
+                "doc_id": uuid.uuid4(),
+                "job_type": "leshiy_vet",
+                "status": "pending",
+                "payload": {"tenant_id": "demo"},
+            },
+            {
+                "id": 2,
+                "doc_id": uuid.uuid4(),
+                "job_type": "leshiy_vet",
+                "status": "leased",
+                "payload": {"tenant_id": "demo"},
+            },
+        ]
+    )
+    monkeypatch.setattr(ingest_module, "MAX_PENDING_PER_TENANT", 1)
+    monkeypatch.setattr(ingest_module, "MAX_PENDING_GLOBAL", 1000)
+
+    payload = {
+        "tenant_id": "demo",
+        "source": "cli",
+        "mime": "text/plain",
+        "content_base64": base64.b64encode(b"load").decode(),
+    }
+
+    response = await gateway_client.post("/ingest", json=payload)
+    assert response.status_code == 429
+    body = response.json()
+    assert body["status"] == "throttled"
+    assert "trace_id" in body
+    headers = response.headers
+    assert headers.get("Retry-After")
+    assert headers["X-Trace-Id"] == body["trace_id"]
+    assert "X-Queue-Depth" in headers
+    assert "X-Queue-ETA" in headers
+    assert any(entry["action"] == "ingest_throttled" for entry in in_memory_db.audit_log)

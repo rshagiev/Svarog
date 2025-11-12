@@ -112,6 +112,23 @@ class InMemoryJobRepository(worker_main.BaseJobRepository):
         job.leased_until = None
         job.fail_reason = fail_reason
 
+    def touch_lease(self, job_id: int, worker_id: str, leased_until: datetime, now: datetime) -> bool:
+        job = self._jobs.get(job_id)
+        if not job or job.worker_id != worker_id or job.status != "leased":
+            return False
+        if job.leased_until is None or job.leased_until < now:
+            return False
+        job.leased_until = leased_until
+        return True
+
+    def mark_poisoned(self, job: worker_main.JobRecord, worker_id: str, fail_reason: str) -> None:  # noqa: ARG002
+        target = self._jobs[job.id]
+        target.status = "failed_poison"
+        target.attempts = job.attempts + 1
+        target.worker_id = None
+        target.leased_until = None
+        target.fail_reason = fail_reason
+
 
 async def _noop(self, job: worker_main.JobRecord) -> None:  # noqa: ANN001
     return None
@@ -186,6 +203,52 @@ async def test_lease_timeout_reacquire() -> None:
 
 
 @pytest.mark.asyncio
+async def test_lease_extend_guard_missing_row(caplog: pytest.LogCaptureFixture) -> None:
+    clock = FakeClock()
+    repo = InMemoryJobRepository(clock.now)
+    job_id = repo.add_job(payload={"doc_id": str(uuid.uuid4()), "tenant_id": "demo"})
+    job = repo.jobs[job_id]
+    job.status = "leased"
+    job.worker_id = "worker-a"
+    job.leased_until = clock.now() - timedelta(seconds=1)
+
+    worker = worker_main.JobWorker(
+        session_factory=None,
+        repository=repo,
+        worker_id="worker-a",
+        clock=clock.now,
+        lease_seconds=10,
+        heartbeat_seconds=0,
+    )
+    record = worker_main.JobRecord(
+        id=job.id,
+        doc_id=job.doc_id,
+        job_type=job.job_type,
+        payload=job.payload,
+        attempts=job.attempts,
+    )
+    caplog.set_level("INFO")
+    with pytest.raises(worker_main.LeaseLostError):
+        await worker._heartbeat_loop(record)
+    assert any("lease_extend_miss" in entry.message for entry in caplog.records)
+
+
+def test_lease_extend_happy_path() -> None:
+    clock = FakeClock()
+    repo = InMemoryJobRepository(clock.now)
+    job_id = repo.add_job(payload={"doc_id": str(uuid.uuid4()), "tenant_id": "demo"})
+    job = repo.jobs[job_id]
+    job.status = "leased"
+    job.worker_id = "worker-a"
+    job.leased_until = clock.now() + timedelta(seconds=5)
+
+    now = clock.now()
+    new_deadline = now + timedelta(seconds=30)
+    assert repo.touch_lease(job_id, "worker-a", new_deadline, now)
+    assert repo.jobs[job_id].leased_until == new_deadline
+
+
+@pytest.mark.asyncio
 async def test_backoff_jitter(monkeypatch: pytest.MonkeyPatch) -> None:
     clock = FakeClock()
     repo = InMemoryJobRepository(clock.now)
@@ -246,3 +309,108 @@ async def test_dlq_after_max_attempts() -> None:
     failed_state = repo.jobs[job_id]
     assert failed_state.status == "failed"
     assert failed_state.fail_reason.startswith("boom")
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_extends_lease() -> None:
+    clock = FakeClock()
+    repo = InMemoryJobRepository(clock.now)
+    doc_id = uuid.uuid4()
+    job_id = repo.add_job(payload={"doc_id": str(doc_id), "tenant_id": "demo"})
+
+    worker_a = worker_main.JobWorker(
+        session_factory=None,
+        repository=repo,
+        worker_id="worker-a",
+        clock=clock.now,
+        lease_seconds=5,
+        heartbeat_seconds=0.05,
+    )
+    worker_b = worker_main.JobWorker(
+        session_factory=None,
+        repository=repo,
+        worker_id="worker-b",
+        clock=clock.now,
+        lease_seconds=5,
+        heartbeat_seconds=0,
+    )
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_process(self, job: worker_main.JobRecord) -> None:  # noqa: ANN001
+        started.set()
+        await release.wait()
+
+    worker_a._process_leshiy_job = types.MethodType(slow_process, worker_a)
+    worker_b._process_leshiy_job = types.MethodType(_noop, worker_b)
+
+    task = asyncio.create_task(worker_a.process_once())
+    await asyncio.wait_for(started.wait(), timeout=1)
+    for _ in range(6):
+        clock.advance(1)
+        await asyncio.sleep(0.06)
+
+    assert not await asyncio.wait_for(worker_b.process_once(), timeout=1)
+    release.set()
+    await asyncio.wait_for(task, timeout=1)
+
+    assert repo.jobs[job_id].status == "completed"
+
+
+@pytest.mark.asyncio
+async def test_lease_loss_reschedules() -> None:
+    class RejectingRepo(InMemoryJobRepository):
+        def touch_lease(self, job_id: int, worker_id: str, leased_until: datetime) -> bool:  # noqa: ARG002
+            return False
+
+    clock = FakeClock()
+    repo = RejectingRepo(clock.now)
+    doc_id = uuid.uuid4()
+    job_id = repo.add_job(payload={"doc_id": str(doc_id), "tenant_id": "demo"})
+
+    worker = worker_main.JobWorker(
+        session_factory=None,
+        repository=repo,
+        worker_id="worker-timeout",
+        clock=clock.now,
+        lease_seconds=5,
+        heartbeat_seconds=0.01,
+    )
+
+    async def slow(self, job: worker_main.JobRecord) -> None:  # noqa: ANN001
+        await asyncio.sleep(0.05)
+
+    worker._process_leshiy_job = types.MethodType(slow, worker)
+
+    await worker.process_once()
+    job_state = repo.jobs[job_id]
+    assert job_state.status == "pending"
+    assert job_state.attempts == 1
+
+
+@pytest.mark.asyncio
+async def test_poison_jobs_marked_failed_poison() -> None:
+    clock = FakeClock()
+    repo = InMemoryJobRepository(clock.now)
+    doc_id = uuid.uuid4()
+    job_id = repo.add_job(payload={"doc_id": str(doc_id), "tenant_id": "demo"})
+
+    worker = worker_main.JobWorker(
+        session_factory=None,
+        repository=repo,
+        worker_id="worker-poison",
+        clock=clock.now,
+        heartbeat_seconds=0,
+    )
+
+    async def raise_poison(self, job: worker_main.JobRecord) -> None:  # noqa: ANN001
+        raise worker_main.PoisonJobError("DOCX_PARSE_BLOCKED")
+
+    worker._process_leshiy_job = types.MethodType(raise_poison, worker)
+    await worker.process_once()
+
+    job_state = repo.jobs[job_id]
+    assert job_state.status == "failed_poison"
+    assert job_state.attempts == 1
+    assert job_state.fail_reason == "DOCX_PARSE_BLOCKED"

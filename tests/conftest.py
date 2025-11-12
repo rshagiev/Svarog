@@ -131,8 +131,9 @@ def _jobs_kpi_snapshot(store: InMemoryDB) -> dict[str, Any]:
 
 
 class FakeResult:
-    def __init__(self, rows: list[dict[str, Any]]) -> None:
+    def __init__(self, rows: list[dict[str, Any]], rowcount: int | None = None) -> None:
         self._rows = rows
+        self.rowcount = rowcount
 
     def mappings(self) -> "FakeResult":
         return self
@@ -222,11 +223,11 @@ class FakeSession:
                 record = candidate
                 break
         if not record:
-            return FakeResult([])
+            return FakeResult([], rowcount=0)
         for key, bind in statement._values.items():
             column_name = getattr(key, "key", getattr(key, "name", key))
             record[column_name] = bind.value if hasattr(bind, "value") else bind
-        return FakeResult([])
+        return FakeResult([], rowcount=1)
 
     def _handle_select(self, statement: selectable.Select) -> FakeResult:
         froms = statement.get_final_froms()
@@ -268,7 +269,7 @@ class FakeSession:
             rows.sort(key=lambda row: row.get("created_at"))
         for row in rows:
             data.append({col: row.get(col) for col in columns})
-        return FakeResult(data)
+        return FakeResult(data, rowcount=len(data))
 
     def commit(self) -> None:  # pragma: no cover - no-op for fake
         return
@@ -344,7 +345,7 @@ def worker_runner(
             return _StubResponse(response)
 
     monkeypatch.setattr(worker_main.httpx, "AsyncClient", _StubAsyncClient)
-    worker = worker_main.JobWorker(gateway_api.SessionLocal)
+    worker = worker_main.JobWorker(gateway_api.SessionLocal, heartbeat_seconds=0)
 
     async def _run(max_cycles: int = 5) -> None:
         for _ in range(max_cycles):

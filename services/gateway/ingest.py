@@ -10,14 +10,115 @@ import sqlalchemy as sa
 from fastapi import HTTPException
 from sqlalchemy.orm import Session, sessionmaker
 
-from services.lib import get_logger
+from services.lib import get_logger, get_backpressure_snapshot
+from services.lib.queue_metrics import BackpressureSnapshot
 from . import models
 
 logger = get_logger("gateway.ingest")
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "5"))
 MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
+MAX_PENDING_PER_TENANT = int(os.getenv("MAX_PENDING_PER_TENANT", "100"))
+MAX_PENDING_GLOBAL = int(os.getenv("MAX_PENDING_GLOBAL", "10000"))
+THROTTLE_RETRY_AFTER_SECONDS = 15
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 ALLOWED_MIME_TYPES = {"text/plain", "application/pdf", DOCX_MIME}
+
+
+class IngestThrottledError(RuntimeError):
+    def __init__(self, *, retry_after: int, scope: str, reason: str) -> None:
+        super().__init__(reason)
+        self.retry_after = max(1, retry_after)
+        self.scope = scope
+
+
+def _compute_retry_after(backlog: int, limit: int) -> int:
+    if limit <= 0:
+        return THROTTLE_RETRY_AFTER_SECONDS
+    overflow = max(0, backlog - limit)
+    if overflow <= 0:
+        return THROTTLE_RETRY_AFTER_SECONDS
+    step = max(1, limit // 10)
+    extra = min(overflow // step, 5) * 5
+    return min(120, max(5, THROTTLE_RETRY_AFTER_SECONDS + extra))
+
+
+def _record_throttle_audit(
+    session_factory: sessionmaker[Session],
+    *,
+    tenant_id: str,
+    scope: str,
+    snapshot: BackpressureSnapshot,
+    limit: int,
+) -> None:
+    session = session_factory()
+    try:
+        _record_audit(
+            session,
+            tenant_id=tenant_id,
+            actor="gateway",
+            action="ingest_throttled",
+            obj_type="tenant",
+            obj_id=tenant_id,
+            data={
+                "scope": scope,
+                "tenant_backlog": snapshot.tenant_total,
+                "tenant_pending": snapshot.tenant_pending,
+                "tenant_leased": snapshot.tenant_leased,
+                "tenant_limit": limit,
+                "pending_global": snapshot.pending_global,
+                "leased_global": snapshot.leased_global,
+                "global_limit": MAX_PENDING_GLOBAL,
+            },
+        )
+        session.commit()
+    except Exception as exc:  # pragma: no cover - audit failures logged
+        session.rollback()
+        logger.warning(
+            "ingest_throttle_audit_failed",
+            tenant_id=tenant_id,
+            scope=scope,
+            error=str(exc),
+        )
+    finally:
+        session.close()
+
+
+def _enforce_backpressure(session_factory: sessionmaker[Session], tenant_id: str) -> None:
+    snapshot = get_backpressure_snapshot(session_factory, models.jobs, tenant_id)
+    if MAX_PENDING_PER_TENANT > 0 and snapshot.tenant_total > MAX_PENDING_PER_TENANT:
+        retry_after = _compute_retry_after(snapshot.tenant_total, MAX_PENDING_PER_TENANT)
+        _record_throttle_audit(
+            session_factory,
+            tenant_id=tenant_id,
+            scope="tenant",
+            snapshot=snapshot,
+            limit=MAX_PENDING_PER_TENANT,
+        )
+        logger.warning(
+            "ingest_throttled_tenant",
+            tenant_id=tenant_id,
+            backlog=snapshot.tenant_total,
+            limit=MAX_PENDING_PER_TENANT,
+            pending_global=snapshot.pending_global,
+        )
+        raise IngestThrottledError(retry_after=retry_after, scope="tenant", reason="tenant_backlog_exceeded")
+
+    if MAX_PENDING_GLOBAL > 0 and snapshot.pending_global > MAX_PENDING_GLOBAL:
+        retry_after = _compute_retry_after(snapshot.pending_global, MAX_PENDING_GLOBAL)
+        _record_throttle_audit(
+            session_factory,
+            tenant_id=tenant_id,
+            scope="global",
+            snapshot=snapshot,
+            limit=MAX_PENDING_GLOBAL,
+        )
+        logger.warning(
+            "ingest_throttled_global",
+            tenant_id=tenant_id,
+            pending_global=snapshot.pending_global,
+            limit=MAX_PENDING_GLOBAL,
+        )
+        raise IngestThrottledError(retry_after=retry_after, scope="global", reason="global_backlog_exceeded")
 
 
 def limit_highlights(highlights: list[dict[str, Any]] | None, limit: int = 5) -> list[dict[str, Any]]:
@@ -205,6 +306,7 @@ async def ingest_document(
     if len(content) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail=f"file_too_large_max_{MAX_UPLOAD_MB}mb")
     ensure_supported_mime(mime)
+    _enforce_backpressure(session_factory, tenant_id)
 
     checksum = hashlib.sha256(content).hexdigest()
     existing_doc_id, existing_trace = _lookup_document_by_checksum(session_factory, checksum)

@@ -5,6 +5,13 @@ from sqlalchemy.dialects import postgresql
 
 metadata = sa.MetaData()
 
+document_blobs = sa.Table(
+    "document_blobs",
+    metadata,
+    sa.Column("doc_id", postgresql.UUID(as_uuid=True), primary_key=True, nullable=False),
+    sa.Column("content", sa.LargeBinary(), nullable=False),
+)
+
 policy_versions = sa.Table(
     "policy_versions",
     metadata,

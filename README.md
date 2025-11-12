@@ -13,6 +13,18 @@ PG-first монорепозиторий Сварок. Мини-стек: Python 
 5. Проверка здоровья: `curl http://localhost:8000/health`.
 6. Прогон тестов/линтеров: `make lint`, `make mypy`, `make test`.
 
+### Переменные окружения
+
+| Переменная | Назначение | Значение по умолчанию |
+| --- | --- | --- |
+| `MAX_PENDING_PER_TENANT` | лимит pending+leased задач на арендатора перед постановкой job | `100` |
+| `MAX_PENDING_GLOBAL` | глобальный лимит pending задач | `10000` |
+| `ADMIN_TOKEN` | токен для Ops API (`X-Admin-Token`) | `dev-admin` |
+| `HEARTBEAT_SECONDS` | интервал продления lease воркером | `10` |
+| `LEASE_SECONDS` | длительность lease (используется воркерами и heartbeat) | `30` |
+
+Все значения можно переопределить в `.env` / переменных оболочки; `docker-compose` уже прокидывает их сервисам.
+
 ### Проверка /ingest
 
 ```bash
@@ -22,6 +34,31 @@ curl -X POST http://localhost:8000/ingest \
 ```
 
 Результат — JSON с `doc_id`, `trace_id`, `status: received`, запись в таблице `documents` и постановка задания `leshiy_vet`.
+
+Если очередь переполнена (`MAX_PENDING_*`), gateway вернёт `429` с `Retry-After` и `{"status":"throttled"}` — повторите запрос после указанного интервала или вручную разгрузите очередь через Ops API (см. раздел ниже).
+
+## Backpressure & Ops
+
+- `/status` теперь включает сводку по очереди (`queue_depth_total`, `queue_depth_by_tenant[]`, `oldest_pending_age_seconds`). Те же данные отображаются на главной UI-странице.
+- Администрирование вынесено в отдельные охраняемые (`X-Admin-Token`) ручки Svarok Core:
+  - `GET /ops/queue?tenant=demo` — счётчики по статусам и топ backlog по арендаторам.
+  - `POST /ops/job/{id}/requeue` — мгновенный requeue задачи в статусе `failed/leased/pending`.
+  - `POST /ops/jobs/requeue-failed?tenant=demo&limit=50&since=2024-01-01T00:00:00Z` — батчевый requeue; `include_poison=true` добавляет `failed_poison`.
+  - `GET /ops/doc/{doc_id}/download` — безопасная выгрузка карантинного документа.
+- Worker heartbeat (`HEARTBEAT_SECONDS`, `LEASE_SECONDS`) автоматически продлевает lease и логирует `lease_touched`/`lease_expired`, поэтому длительные задачи больше не крадутся соседними воркерами.
+
+Примеры команд:
+
+```bash
+curl -H "X-Admin-Token: dev-admin" http://localhost:8080/ops/queue | jq
+curl -X POST -H "X-Admin-Token: dev-admin" http://localhost:8080/ops/job/123/requeue
+curl -X POST -H "X-Admin-Token: dev-admin" \
+  "http://localhost:8080/ops/jobs/requeue-failed?tenant=demo&limit=50&include_poison=true"
+curl -H "X-Admin-Token: dev-admin" \
+  -OJ http://localhost:8080/ops/doc/<doc_id>/download
+```
+
+Подробный сценарий описан в `docs/runbooks/backpressure_triage.md`.
 
 ## Тестовое покрытие
 
@@ -41,6 +78,7 @@ curl -X POST http://localhost:8000/ingest \
 - В UI (`/` → «Очередь», `/jobs`) выводятся KPI очереди и две таблицы («Failed», «Pending») с живым `run_at/attempts/fail_reason`. Каждая строка содержит кнопку «Requeue», которая вызывает Svarok и показывает флэш-статус.
 - `/jobs` дружелюбно обрабатывает 409/5xx: сообщение вверху страницы, ссылка возвращает на страницу очереди.
 - Ручной requeue обнуляет попытки, сбрасывает lease/worker/fail_reason и создаёт аудит `job_requeued` (actor=`ui`, obj_type=`job`).
+- Для глубокого triage используйте Ops API (`/ops/queue`, `/ops/job/{id}/requeue`, `/ops/jobs/requeue-failed`) — подробности в разделе Backpressure & Ops и runbook `docs/runbooks/backpressure_triage.md`.
 - Сценарий для демо: `make demo-jobs` (после предварительного `make dev-up`, если необходимо пересобрать образы) гарантирует запущенный стек, автоматически создаёт документ и помечает его задачу `failed` с `fail_reason=demo_forced_failure`. Далее в `/jobs` осталось лишь нажать Requeue, обновить страницу и увидеть, как worker доводит задачу до completed.
 - Важно: повторный `curl` с тем же файлом не создаёт новую задачу (Gateway пишет `duplicate_reingest` и переиспользует старый job). Команда из `make demo-jobs` уже содержит уникальный payload — выполняйте её один раз.
 

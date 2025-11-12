@@ -28,6 +28,8 @@ services:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       SERVICE_NAME: gateway
       STAGE: local
+      MAX_PENDING_PER_TENANT: ${MAX_PENDING_PER_TENANT:-100}
+      MAX_PENDING_GLOBAL: ${MAX_PENDING_GLOBAL:-10000}
     ports:
       - "${GATEWAY_PORT:-8000}:80"
     depends_on:
@@ -60,6 +62,8 @@ services:
       SERVICE_NAME: worker
       STAGE: local
       LESHIY_URL: http://leshiy:80
+      HEARTBEAT_SECONDS: ${HEARTBEAT_SECONDS:-10}
+      LEASE_SECONDS: ${LEASE_SECONDS:-30}
     depends_on:
       - postgres
       - leshiy
@@ -75,6 +79,7 @@ services:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       SERVICE_NAME: svarok
       STAGE: local
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-dev-admin}
     depends_on:
       - postgres
 

@@ -5,6 +5,8 @@ import uuid
 
 import pytest
 
+ADMIN_HEADERS = {"X-Admin-Token": "dev-admin"}
+
 
 def _find_job(store, job_id: int) -> dict:
     for job in store.jobs:
@@ -110,3 +112,206 @@ async def test_jobs_requeue_backfills_missing_payload(svarok_client, in_memory_d
     job = _find_job(in_memory_db, 77)
     assert job["payload"]["doc_id"] == str(doc_id)
     assert job["payload"]["tenant_id"] == "demo"
+
+
+@pytest.mark.asyncio
+async def test_ops_queue_requires_admin(svarok_client, in_memory_db):
+    in_memory_db.jobs.append(
+        {
+            "id": 1,
+            "doc_id": uuid.uuid4(),
+            "job_type": "leshiy_vet",
+            "status": "pending",
+            "payload": {"tenant_id": "demo"},
+            "created_at": datetime.now(timezone.utc) - timedelta(minutes=1),
+        }
+    )
+    unauthorized = await svarok_client.get("/ops/queue")
+    assert unauthorized.status_code == 403
+
+    authorized = await svarok_client.get("/ops/queue", headers=ADMIN_HEADERS)
+    assert authorized.status_code == 200
+    payload = authorized.json()
+    assert payload["counts"]["pending"] == 1
+    assert payload["queue_depth_total"] == 1
+
+
+@pytest.mark.asyncio
+async def test_ops_single_requeue_allows_leased(svarok_client, in_memory_db):
+    doc_id = uuid.uuid4()
+    in_memory_db.documents[doc_id] = {
+        "id": doc_id,
+        "tenant_id": "demo",
+        "source": "cli",
+        "mime": "text/plain",
+        "status": "trusted",
+        "risk_score": 0,
+        "reason_code": None,
+        "explanation": None,
+        "highlights": [],
+        "created_at": datetime.now(timezone.utc),
+    }
+    in_memory_db.jobs.append(
+        {
+            "id": 55,
+            "doc_id": doc_id,
+            "job_type": "leshiy_vet",
+            "status": "leased",
+            "payload": {},
+            "leased_until": datetime.now(timezone.utc),
+            "worker_id": "worker-a",
+        }
+    )
+
+    response = await svarok_client.post("/ops/job/55/requeue", headers=ADMIN_HEADERS)
+    assert response.status_code == 200
+    job = _find_job(in_memory_db, 55)
+    assert job["status"] == "pending"
+    assert job["leased_until"] is None
+    assert job["worker_id"] is None
+    assert any(entry["action"] == "job_requeued" and entry["actor"] == "ops" for entry in in_memory_db.audit_log)
+
+
+@pytest.mark.asyncio
+async def test_ops_batch_requeue_respects_include_poison(svarok_client, in_memory_db):
+    doc_a = uuid.uuid4()
+    doc_b = uuid.uuid4()
+    now = datetime.now(timezone.utc)
+    in_memory_db.documents[doc_a] = {"id": doc_a, "tenant_id": "demo", "status": "trusted", "source": "", "mime": "", "risk_score": 0, "reason_code": None, "explanation": None, "highlights": [], "created_at": now}
+    in_memory_db.documents[doc_b] = {"id": doc_b, "tenant_id": "demo", "status": "trusted", "source": "", "mime": "", "risk_score": 0, "reason_code": None, "explanation": None, "highlights": [], "created_at": now}
+    in_memory_db.jobs.extend(
+        [
+            {
+                "id": 201,
+                "doc_id": doc_a,
+                "job_type": "leshiy_vet",
+                "status": "failed",
+                "payload": {},
+                "created_at": now - timedelta(minutes=5),
+            },
+            {
+                "id": 202,
+                "doc_id": doc_b,
+                "job_type": "leshiy_vet",
+                "status": "failed_poison",
+                "payload": {},
+                "created_at": now - timedelta(minutes=4),
+            },
+        ]
+    )
+
+    resp = await svarok_client.post("/ops/jobs/requeue-failed", headers=ADMIN_HEADERS)
+    assert resp.status_code == 200
+    assert resp.json()["requeued"] == 1
+    assert _find_job(in_memory_db, 201)["status"] == "pending"
+    assert _find_job(in_memory_db, 202)["status"] == "failed_poison"
+
+    resp = await svarok_client.post("/ops/jobs/requeue-failed?include_poison=true", headers=ADMIN_HEADERS)
+    assert resp.status_code == 200
+    assert resp.json()["requeued"] == 1
+    assert _find_job(in_memory_db, 202)["status"] == "pending"
+
+
+@pytest.mark.asyncio
+async def test_requeue_dry_run_only_counts(svarok_client, in_memory_db):
+    now = datetime.now(timezone.utc)
+    in_memory_db.jobs.extend(
+        [
+            {
+                "id": 301,
+                "doc_id": uuid.uuid4(),
+                "job_type": "leshiy_vet",
+                "status": "failed",
+                "payload": {"tenant_id": "demo"},
+                "created_at": now - timedelta(minutes=10),
+            },
+            {
+                "id": 302,
+                "doc_id": uuid.uuid4(),
+                "job_type": "leshiy_vet",
+                "status": "failed",
+                "payload": {"tenant_id": "demo"},
+                "created_at": now - timedelta(minutes=9),
+            },
+        ]
+    )
+
+    resp = await svarok_client.post("/ops/jobs/requeue-failed?dry_run=true&limit=1", headers=ADMIN_HEADERS)
+    assert resp.status_code == 200
+    payload = resp.json()
+    assert payload == {"status": "dry_run", "matched": 2, "would_requeue": 1}
+    assert _find_job(in_memory_db, 301)["status"] == "failed"
+    assert _find_job(in_memory_db, 302)["status"] == "failed"
+    assert any(entry["action"] == "jobs_requeue_dry_run" and entry["actor"] == "admin" for entry in in_memory_db.audit_log)
+
+
+@pytest.mark.asyncio
+async def test_requeue_limit_cap(svarok_client, in_memory_db):
+    now = datetime.now(timezone.utc)
+    in_memory_db.jobs.append(
+        {
+            "id": 401,
+            "doc_id": uuid.uuid4(),
+            "job_type": "leshiy_vet",
+            "status": "failed",
+            "payload": {"tenant_id": "demo"},
+            "created_at": now - timedelta(minutes=1),
+        }
+    )
+
+    resp = await svarok_client.post("/ops/jobs/requeue-failed?dry_run=true&limit=99999", headers=ADMIN_HEADERS)
+    assert resp.status_code == 200
+    entry = next(item for item in in_memory_db.audit_log if item["action"] == "jobs_requeue_dry_run")
+    assert entry["data"]["limit"] == 5000
+
+
+@pytest.mark.asyncio
+async def test_requeue_audit_actions(svarok_client, in_memory_db):
+    now = datetime.now(timezone.utc)
+    doc_id = uuid.uuid4()
+    in_memory_db.jobs.append(
+        {
+            "id": 501,
+            "doc_id": doc_id,
+            "job_type": "leshiy_vet",
+            "status": "failed",
+            "payload": {"tenant_id": "demo"},
+            "created_at": now - timedelta(minutes=2),
+        }
+    )
+
+    resp = await svarok_client.post("/ops/jobs/requeue-failed", headers=ADMIN_HEADERS)
+    assert resp.status_code == 200
+    assert resp.json()["requeued"] == 1
+    assert any(entry["action"] == "jobs_requeue" and entry["actor"] == "admin" for entry in in_memory_db.audit_log)
+
+
+@pytest.mark.asyncio
+async def test_ops_doc_download_enforces_status(svarok_client, in_memory_db):
+    doc_id = uuid.uuid4()
+    in_memory_db.documents[doc_id] = {
+        "id": doc_id,
+        "tenant_id": "demo",
+        "source": "cli",
+        "mime": "text/plain",
+        "status": "trusted",
+        "risk_score": 0,
+        "reason_code": None,
+        "explanation": None,
+        "highlights": [],
+        "created_at": datetime.now(timezone.utc),
+    }
+    in_memory_db.document_blobs[doc_id] = b"secret"
+
+    no_token = await svarok_client.get(f"/ops/doc/{doc_id}/download")
+    assert no_token.status_code == 403
+
+    forbidden = await svarok_client.get(f"/ops/doc/{doc_id}/download", headers=ADMIN_HEADERS)
+    assert forbidden.status_code == 403
+
+    in_memory_db.documents[doc_id]["status"] = "quarantine"
+    allowed = await svarok_client.get(f"/ops/doc/{doc_id}/download", headers=ADMIN_HEADERS)
+    assert allowed.status_code == 200
+    assert allowed.content == b"secret"
+    assert "attachment" in allowed.headers.get("content-disposition", "")
+    assert any(entry["action"] == "doc_downloaded" for entry in in_memory_db.audit_log)

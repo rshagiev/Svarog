@@ -7,6 +7,7 @@ import signal
 import socket
 import uuid
 from abc import ABC, abstractmethod
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
@@ -25,9 +26,11 @@ POLL_SECONDS = float(os.getenv("WORKER_POLL_SECONDS", os.getenv("WORKER_POLL_INT
 MAX_ATTEMPTS = int(os.getenv("WORKER_MAX_ATTEMPTS", "3"))
 RETRY_DELAY_SECONDS = int(os.getenv("WORKER_RETRY_DELAY_SECONDS", "10"))
 MAX_BACKOFF_SECONDS = int(os.getenv("WORKER_MAX_BACKOFF_SECONDS", "60"))
-LEASE_SECONDS = int(os.getenv("WORKER_LEASE_SECONDS", "30"))
+LEASE_SECONDS = int(os.getenv("LEASE_SECONDS", os.getenv("WORKER_LEASE_SECONDS", "30")))
+HEARTBEAT_SECONDS = int(os.getenv("HEARTBEAT_SECONDS", os.getenv("WORKER_HEARTBEAT_SECONDS", "10")))
 JITTER_FACTOR = float(os.getenv("WORKER_JITTER_FACTOR", "0.3"))
 HTTP_TIMEOUT = float(os.getenv("WORKER_HTTP_TIMEOUT", "10"))
+POISON_REASON_CODES = {"DOCX_PARSE_BLOCKED", "ZIP_BOMB"}
 
 
 @dataclass(slots=True)
@@ -37,6 +40,14 @@ class JobRecord:
     job_type: str
     payload: dict[str, Any]
     attempts: int
+
+
+class LeaseLostError(Exception):
+    """Raised when a worker can no longer maintain a lease."""
+
+
+class PoisonJobError(Exception):
+    """Raised when a job is marked as poison and should not be retried."""
 
 
 class BaseJobRepository(ABC):
@@ -54,6 +65,14 @@ class BaseJobRepository(ABC):
 
     @abstractmethod
     def mark_failed(self, job_id: int, attempts: int, fail_reason: str) -> None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def touch_lease(self, job_id: int, worker_id: str, leased_until: datetime, now: datetime) -> bool:
+        raise NotImplementedError
+
+    @abstractmethod
+    def mark_poisoned(self, job: JobRecord, worker_id: str, fail_reason: str) -> None:
         raise NotImplementedError
 
 
@@ -221,6 +240,55 @@ class PostgresJobRepository(BaseJobRepository):
         finally:
             session.close()
 
+    def touch_lease(self, job_id: int, worker_id: str, leased_until: datetime, now: datetime) -> bool:
+        session = self._session_factory()
+        affected = 0
+        try:
+            with session.begin():
+                result = session.execute(
+                    sa.update(models.jobs)
+                    .where(models.jobs.c.id == job_id)
+                    .where(models.jobs.c.worker_id == worker_id)
+                    .where(models.jobs.c.status == "leased")
+                    .where(models.jobs.c.leased_until >= now)
+                    .values(leased_until=leased_until)
+                )
+                affected = getattr(result, "rowcount", 0)
+        finally:
+            session.close()
+        return bool(affected)
+
+    def mark_poisoned(self, job: JobRecord, worker_id: str, fail_reason: str) -> None:
+        session = self._session_factory()
+        try:
+            with session.begin():
+                session.execute(
+                    sa.update(models.jobs)
+                    .where(models.jobs.c.id == job.id)
+                    .values(
+                        status="failed_poison",
+                        attempts=job.attempts + 1,
+                        leased_until=None,
+                        worker_id=None,
+                        fail_reason=fail_reason,
+                    )
+                )
+                payload = dict(job.payload or {})
+                tenant_id = payload.get("tenant_id", "unknown")
+                trace_id = payload.get("trace_id") or str(job.doc_id)
+                self._insert_audit(
+                    session=session,
+                    tenant_id=tenant_id,
+                    actor=f"worker:{worker_id}",
+                    action="job_failed_poison",
+                    trace_id=trace_id,
+                    doc_id=str(job.doc_id),
+                    job_id=job.id,
+                    job_type=job.job_type,
+                )
+        finally:
+            session.close()
+
     @staticmethod
     def _insert_audit(
         *,
@@ -255,6 +323,7 @@ class JobWorker:
         retry_delay_seconds: int = RETRY_DELAY_SECONDS,
         max_backoff_seconds: int = MAX_BACKOFF_SECONDS,
         lease_seconds: int = LEASE_SECONDS,
+        heartbeat_seconds: int = HEARTBEAT_SECONDS,
         http_timeout: float = HTTP_TIMEOUT,
         leshiy_url: str = LESHIY_URL,
         worker_id: str | None = None,
@@ -273,12 +342,14 @@ class JobWorker:
         self._retry_delay = max(1, retry_delay_seconds)
         self._max_backoff = max_backoff_seconds
         self._lease_seconds = max(5, lease_seconds)
+        self._heartbeat_seconds = max(0, heartbeat_seconds)
         self._http_timeout = http_timeout
         self._leshiy_url = leshiy_url.rstrip("/")
         self._worker_id = worker_id or os.getenv("WORKER_ID") or f"{socket.gethostname()}-{os.getpid()}"
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._rand = rand or random.Random()
         self._jitter_factor = max(0.0, JITTER_FACTOR)
+        self._poison_codes = set(POISON_REASON_CODES)
         self._stopped = False
 
     def stop(self) -> None:
@@ -314,15 +385,72 @@ class JobWorker:
 
     async def _process_job(self, job: JobRecord) -> None:
         try:
-            if job.job_type == "leshiy_vet":
-                await self._process_leshiy_job(job)
-            else:
-                raise ValueError(f"unsupported_job_type:{job.job_type}")
+            await self._run_with_heartbeat(job)
+        except PoisonJobError as exc:
+            self._repo.mark_poisoned(job, self._worker_id, str(exc))
+            logger.error(
+                "job_failed_poison",
+                job_id=job.id,
+                job_type=job.job_type,
+                reason=str(exc),
+            )
+        except LeaseLostError as exc:
+            logger.warning("lease_expired", job_id=job.id, job_type=job.job_type, error=str(exc))
+            self._handle_failure(job, exc)
+            logger.warning("job_timeout_requeue", job_id=job.id, job_type=job.job_type)
         except Exception as exc:
             self._handle_failure(job, exc)
         else:
             self._repo.mark_completed(job.id)
             logger.info("job_completed", job_id=job.id, job_type=job.job_type)
+
+    async def _run_job_handler(self, job: JobRecord) -> None:
+        if job.job_type == "leshiy_vet":
+            await self._process_leshiy_job(job)
+            return
+        raise ValueError(f"unsupported_job_type:{job.job_type}")
+
+    async def _run_with_heartbeat(self, job: JobRecord) -> None:
+        if self._heartbeat_seconds <= 0:
+            await self._run_job_handler(job)
+            return
+
+        process_task = asyncio.create_task(self._run_job_handler(job))
+        heartbeat_task = asyncio.create_task(self._heartbeat_loop(job))
+
+        done, _ = await asyncio.wait({process_task, heartbeat_task}, return_when=asyncio.FIRST_COMPLETED)
+        if heartbeat_task in done:
+            exc = heartbeat_task.exception()
+            process_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await process_task
+            if exc and not isinstance(exc, asyncio.CancelledError):
+                raise exc
+        else:
+            if process_task.exception():
+                heartbeat_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await heartbeat_task
+                raise process_task.exception()
+            heartbeat_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await heartbeat_task
+            await process_task
+
+    async def _heartbeat_loop(self, job: JobRecord) -> None:
+        while not self._stopped:
+            await asyncio.sleep(self._heartbeat_seconds)
+            now = self._clock()
+            leased_until = now + timedelta(seconds=self._lease_seconds)
+            try:
+                touched = self._repo.touch_lease(job.id, self._worker_id, leased_until, now)
+            except Exception as exc:  # pragma: no cover - defensive logging
+                logger.warning("lease_touch_error", job_id=job.id, error=str(exc))
+                touched = False
+            if not touched:
+                logger.warning("lease_extend_miss", job_id=job.id, worker_id=self._worker_id)
+                raise LeaseLostError("lease_expired")
+            logger.info("lease_extend_count", job_id=job.id, worker_id=self._worker_id, leased_until=leased_until.isoformat())
 
     async def _process_leshiy_job(self, job: JobRecord) -> None:
         doc_id = job.payload.get("doc_id")
@@ -332,8 +460,22 @@ class JobWorker:
 
         logger.info("leshiy_call_started", job_id=job.id, doc_id=doc_id)
         async with httpx.AsyncClient(timeout=self._http_timeout) as client:
-            response = await client.post(f"{self._leshiy_url}/vet/{doc_id}", json={"tenant_id": tenant_id})
-            response.raise_for_status()
+            try:
+                response = await client.post(f"{self._leshiy_url}/vet/{doc_id}", json={"tenant_id": tenant_id})
+                response.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                reason = self._poison_reason_from_http_error(exc)
+                if reason:
+                    raise PoisonJobError(reason) from exc
+                raise
+        payload: dict[str, Any] = {}
+        try:
+            payload = response.json()
+        except ValueError:
+            payload = {}
+        poison_reason = self._poison_reason_from_payload(payload)
+        if poison_reason:
+            raise PoisonJobError(poison_reason)
         logger.info("leshiy_call_finished", job_id=job.id, doc_id=doc_id, status_code=response.status_code)
 
     def _handle_failure(self, job: JobRecord, error: Exception) -> None:
@@ -363,6 +505,30 @@ class JobWorker:
             next_run=next_run.isoformat(),
             error=fail_reason,
         )
+
+    def _poison_reason_from_payload(self, payload: dict[str, Any]) -> str | None:
+        reason_code = payload.get("reason_code")
+        if isinstance(reason_code, str) and reason_code in self._poison_codes:
+            return reason_code
+        return None
+
+    def _poison_reason_from_http_error(self, exc: httpx.HTTPStatusError) -> str | None:
+        try:
+            body = exc.response.json()
+        except ValueError:
+            body = None
+        candidates: list[str] = []
+        if isinstance(body, dict):
+            detail = body.get("detail") or body.get("error")
+            if isinstance(detail, str):
+                candidates.append(detail)
+        if not candidates:
+            candidates.append(exc.response.text or "")
+        for candidate in candidates:
+            for code in self._poison_codes:
+                if code and code in candidate:
+                    return code
+        return None
 
 
 async def main() -> None:

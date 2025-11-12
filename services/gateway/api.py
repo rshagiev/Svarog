@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import json
 import os
 import uuid
 from datetime import datetime, timezone
@@ -30,9 +31,23 @@ from sqlalchemy.orm import Session, sessionmaker
 
 import httpx
 
-from services.lib import get_logger, get_sessionmaker, get_build_info
+from services.lib import (
+    QueueHeaderMetrics,
+    QueueOverview,
+    get_logger,
+    get_sessionmaker,
+    get_build_info,
+    get_queue_header_metrics,
+    get_queue_overview,
+)
 from . import models
-from .ingest import MAX_UPLOAD_MB, ensure_supported_mime, ingest_document, limit_highlights
+from .ingest import (
+    MAX_UPLOAD_MB,
+    IngestThrottledError,
+    ensure_supported_mime,
+    ingest_document,
+    limit_highlights,
+)
 
 app = FastAPI(title="Svarok Gateway", version="0.1.0")
 logger = get_logger("gateway")
@@ -90,6 +105,13 @@ class HealthResponse(BaseModel):
     build: dict[str, str] = Field(default_factory=get_build_info)
 
 
+class QueueTenant(BaseModel):
+    tenant_id: str
+    pending: int
+    leased: int
+    total: int
+
+
 class StatusResponse(BaseModel):
     generated_at: datetime
     ingest_1h: int
@@ -97,6 +119,9 @@ class StatusResponse(BaseModel):
     p95_ms: float
     decided_1h: int
     errors_1h: int
+    queue_depth_total: int = 0
+    queue_depth_by_tenant: list[QueueTenant] = Field(default_factory=list)
+    oldest_pending_age_seconds: int | None = None
 
 
 class IngestRequest(BaseModel):
@@ -154,6 +179,7 @@ def _format_generated_at(value: Any) -> tuple[str, str]:
 
 
 def _fetch_dashboard_metrics() -> dict[str, Any] | None:
+    queue_overview = get_queue_overview(SessionLocal, models.jobs)
     session: Session = SessionLocal()
     try:
         row = session.execute(sa.text("SELECT * FROM kpi_realtime")).mappings().first()
@@ -164,6 +190,10 @@ def _fetch_dashboard_metrics() -> dict[str, Any] | None:
         return None
 
     iso_generated_at, compact_generated_at = _format_generated_at(row["generated_at"])
+    queue_entries = _parse_queue_entries(row.get("queue_depth_by_tenant"), queue_overview.serialize_top_tenants())
+    queue_depth_total = _coerce_int(row.get("queue_depth_total"), queue_overview.queue_depth_total) or 0
+    oldest_pending_age = _coerce_int(row.get("oldest_pending_age_seconds"), queue_overview.oldest_pending_age_seconds)
+
     return {
         "generated_at": compact_generated_at,
         "generated_at_iso": iso_generated_at,
@@ -172,7 +202,25 @@ def _fetch_dashboard_metrics() -> dict[str, Any] | None:
         "p95_ms": float(row["p95_ms"]),
         "decided_1h": row["decided_1h"],
         "errors_1h": row["errors_1h"],
+        "queue_depth_total": queue_depth_total,
+        "queue_depth_by_tenant": queue_entries,
+        "oldest_pending_age_seconds": oldest_pending_age,
     }
+
+
+def _queue_payload_for_status(row: dict[str, Any] | None, overview: QueueOverview) -> tuple[int, list[QueueTenant], int | None]:
+    fallback_entries = overview.serialize_top_tenants()
+    row_entries = None
+    if row:
+        row_entries = row.get("queue_depth_by_tenant")
+    queue_entries = _parse_queue_entries(row_entries, fallback_entries)
+    tenants = _build_queue_tenants(queue_entries)
+    if not tenants and fallback_entries:
+        tenants = _build_queue_tenants(fallback_entries)
+
+    queue_total = _coerce_int(row.get("queue_depth_total") if row else None, overview.queue_depth_total) or 0
+    oldest_age = _coerce_int(row.get("oldest_pending_age_seconds") if row else None, overview.oldest_pending_age_seconds)
+    return queue_total, tenants, oldest_age
 
 
 def _fetch_recent_documents(limit: int = 10) -> list[dict[str, Any]]:
@@ -221,6 +269,76 @@ def _fetch_recent_documents(limit: int = 10) -> list[dict[str, Any]]:
 async def _fetch_queue_stats() -> dict[str, Any] | None:
     async with httpx.AsyncClient(base_url=SVAROK_URL, timeout=SVAROK_TIMEOUT) as client:
         return await _svarok_get(client, "/jobs/stats")
+
+
+def _parse_queue_entries(value: Any, fallback: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    if isinstance(value, list):
+        entries = [entry for entry in value if isinstance(entry, dict)]
+        if entries:
+            return entries
+    if isinstance(value, str):
+        try:
+            decoded = json.loads(value)
+        except json.JSONDecodeError:
+            decoded = None
+        if isinstance(decoded, list):
+            entries = [entry for entry in decoded if isinstance(entry, dict)]
+            if entries:
+                return entries
+    return fallback
+
+
+def _build_queue_tenants(entries: list[dict[str, Any]]) -> list[QueueTenant]:
+    tenants: list[QueueTenant] = []
+    for entry in entries:
+        try:
+            tenant_id = str(entry.get("tenant_id") or "unknown")
+            pending = int(entry.get("pending") or 0)
+            leased = int(entry.get("leased") or 0)
+            total = int(entry.get("total") or (pending + leased))
+        except (TypeError, ValueError):
+            continue
+        tenants.append(QueueTenant(tenant_id=tenant_id, pending=pending, leased=leased, total=total))
+    return tenants
+
+
+def _coerce_int(value: Any, default: int | None = None) -> int | None:
+    if value is None:
+        return default
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _queue_header_snapshot(tenant_id: str) -> QueueHeaderMetrics:
+    try:
+        return get_queue_header_metrics(SessionLocal, models.jobs, models.audit_log, tenant_id)
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.warning("queue_header_metrics_failed", tenant_id=tenant_id, error=str(exc))
+        return QueueHeaderMetrics(tenant_pending=0, processing_rate_eps=None, eta_seconds=-1)
+
+
+def _queue_headers(tenant_id: str) -> dict[str, str]:
+    return _queue_header_snapshot(tenant_id).as_headers()
+
+
+def _ingest_headers(tenant_id: str, trace_id: str) -> dict[str, str]:
+    headers = _queue_headers(tenant_id)
+    headers["X-Trace-Id"] = trace_id
+    return headers
+
+
+def _throttled_response(error: IngestThrottledError, tenant_id: str) -> JSONResponse:
+    trace_id = str(uuid.uuid4())
+    headers = _queue_headers(tenant_id)
+    headers["Retry-After"] = str(error.retry_after)
+    headers["X-Trace-Id"] = trace_id
+    return JSONResponse(
+        status_code=429,
+        content={"status": "throttled", "trace_id": trace_id},
+        headers=headers,
+    )
 
 
 async def _svarok_get(
@@ -370,30 +488,40 @@ async def status(request: Request):
     if not _status_limiter.allow(client_ip):
         return JSONResponse(status_code=429, content={"detail": "rate_limited"})
 
+    queue_overview = get_queue_overview(SessionLocal, models.jobs)
     session: Session = SessionLocal()
     try:
         row = session.execute(sa.text("SELECT * FROM kpi_realtime")).mappings().first()
     finally:
         session.close()
 
-    if not row:
+    row_data = dict(row) if row else None
+    queue_depth_total, queue_tenants, oldest_pending_age = _queue_payload_for_status(row_data, queue_overview)
+
+    if not row_data:
         now = datetime.now(timezone.utc)
-        return StatusResponse(**{
-            "generated_at": now,
-            "ingest_1h": 0,
-            "quarantine_1h": 0,
-            "p95_ms": 0.0,
-            "decided_1h": 0,
-            "errors_1h": 0,
-        })
+        return StatusResponse(
+            generated_at=now,
+            ingest_1h=0,
+            quarantine_1h=0,
+            p95_ms=0.0,
+            decided_1h=0,
+            errors_1h=0,
+            queue_depth_total=queue_depth_total,
+            queue_depth_by_tenant=queue_tenants,
+            oldest_pending_age_seconds=oldest_pending_age,
+        )
 
     return StatusResponse(
-        generated_at=row["generated_at"],
-        ingest_1h=row["ingest_1h"],
-        quarantine_1h=row["quarantine_1h"],
-        p95_ms=float(row["p95_ms"]),
-        decided_1h=row["decided_1h"],
-        errors_1h=row["errors_1h"],
+        generated_at=row_data["generated_at"],
+        ingest_1h=row_data["ingest_1h"],
+        quarantine_1h=row_data["quarantine_1h"],
+        p95_ms=float(row_data["p95_ms"]),
+        decided_1h=row_data["decided_1h"],
+        errors_1h=row_data["errors_1h"],
+        queue_depth_total=queue_depth_total,
+        queue_depth_by_tenant=queue_tenants,
+        oldest_pending_age_seconds=oldest_pending_age,
     )
 
 
@@ -470,13 +598,20 @@ async def ingest_upload(
     content = await document.read()
     mime = _detect_mime(document)
     ensure_supported_mime(mime)
-    result = await ingest_document(
-        SessionLocal,
-        tenant_id=tenant_id.strip() or "demo",
-        source=source.strip() or "investor_demo",
-        mime=mime,
-        content=content,
-    )
+    try:
+        result = await ingest_document(
+            SessionLocal,
+            tenant_id=tenant_id.strip() or "demo",
+            source=source.strip() or "investor_demo",
+            mime=mime,
+            content=content,
+        )
+    except IngestThrottledError as exc:
+        raise HTTPException(
+            status_code=429,
+            detail="ingest_throttled",
+            headers={"Retry-After": str(exc.retry_after)},
+        ) from exc
     _gateway_counter.inc()
     logger.info("ui_ingest_uploaded", filename=filename, trace_id=result["trace_id"])
     return RedirectResponse(url=f"/replay/{result['doc_id']}", status_code=303)
@@ -490,13 +625,17 @@ async def ingest(payload: IngestRequest) -> JSONResponse:
         logger.warning("ingest_invalid_base64")
         raise HTTPException(status_code=400, detail="invalid_base64") from exc
 
-    result = await ingest_document(
-        SessionLocal,
-        tenant_id=payload.tenant_id,
-        source=payload.source,
-        mime=payload.mime,
-        content=document_bytes,
-    )
+    try:
+        result = await ingest_document(
+            SessionLocal,
+            tenant_id=payload.tenant_id,
+            source=payload.source,
+            mime=payload.mime,
+            content=document_bytes,
+        )
+    except IngestThrottledError as exc:
+        logger.info("ingest_throttled_response", tenant_id=payload.tenant_id, scope=exc.scope)
+        return _throttled_response(exc, payload.tenant_id)
     _gateway_counter.inc()
     response = IngestResponse(
         doc_id=result["doc_id"],
@@ -504,7 +643,8 @@ async def ingest(payload: IngestRequest) -> JSONResponse:
         status=result["status"],
     )
     status_code = 202 if result["status"] == "received" else 200
-    return JSONResponse(status_code=status_code, content=response.model_dump())
+    headers = _ingest_headers(payload.tenant_id, response.trace_id)
+    return JSONResponse(status_code=status_code, content=response.model_dump(), headers=headers)
 
 
 @app.get("/replay/{trace_id}", response_class=HTMLResponse, name="ui_replay")

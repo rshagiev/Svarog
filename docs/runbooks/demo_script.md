@@ -65,3 +65,4 @@ PY
 3. Нажмите кнопку **Requeue** в этой строке (альтернатива: `curl -X POST http://localhost:8002/jobs/<job_id>/requeue`, если хочется повторить серверный вызов).
 4. Обновите `/jobs`: запись переедет в Pending, worker автоматически доведёт её до `completed`, и строка исчезнет. Проверить успех можно в `/replay/<doc_id>` — появится событие `job_requeued`.
 5. Если попытаться requeue непроваленную задачу, Svarok вернёт 409, а UI покажет предупреждение.
+6. Для triage вне UI используйте Ops API (`/ops/queue`, `/ops/job/{id}/requeue`, `/ops/jobs/requeue-failed`, `/ops/doc/{doc_id}/download`) с заголовком `X-Admin-Token`. Подробный сценарий — в `docs/runbooks/backpressure_triage.md`.

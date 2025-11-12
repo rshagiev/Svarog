@@ -1,7 +1,7 @@
 ================================================================================
 PROJECT CONTEXT: Svarok G1 • PG-first ingestion & detections platform
 ================================================================================
-Dump created (UTC): 2025-11-11T23:15:36Z
+Dump created (UTC): 2025-11-12T09:00:02Z
 Mode: architectural
 Docs: excluded
 
@@ -28,42 +28,11 @@ Ingestion stack summary:
 
 Git meta:
   branch: main
-  head:   b3bd158d7b335c6d091c630bc206786d0ff2c025
-  tag/desc: b3bd158
+  head:   b16b78d6191736fb4a19dc2663646a21653d6a0a
+  tag/desc: b16b78d
   status:
     ## main
-     M Makefile
-     M README.md
-     M docs/runbooks/demo_script.md
-     M infra/compose/docker-compose.yml
-     M scripts/dump.sh
-     M services/gateway/api.py
-     M services/gateway/ingest.py
-     M services/gateway/models.py
-     M services/gateway/ui/static/styles.css
-     M services/gateway/ui/templates/base.html
-     M services/gateway/ui/templates/dashboard.html
-     M services/svarok/api.py
-     M services/svarok/models.py
-     M tests/conftest.py
-     M tests/e2e/test_ingest_low_contrast_docx.py
-     M tests/e2e/test_ingest_to_llm_flow.py
-     M tests/e2e/test_ingest_trace_replay.py
-     M tests/unit/common/test_audit_contract.py
-     M tests/unit/gateway/test_ingest_helper.py
-     M tests/unit/gateway/test_ui_routes.py
-    ?? SVAROK_DUMP.txt
-    ?? alembic/versions/20251111_0005_async_jobs_leasing.py
-    ?? alembic/versions/20251111_0006_jobs_kpi_views.py
-    ?? docs/ADRs/ADR-0004-async-ingestion.md
-    ?? scripts/demo_jobs_seed.py
-    ?? services/gateway/ui/templates/jobs.html
-    ?? services/worker/
-    ?? tests/e2e/test_jobs_requeue_flow.py
-    ?? tests/unit/gateway/test_ui_jobs_page.py
-    ?? tests/unit/svarok/test_jobs_requeue.py
-    ?? tests/unit/svarok/test_jobs_stats.py
-    ?? tests/worker/
+     M SVAROK_DUMP.txt
 
 
 FILE: pyproject.toml

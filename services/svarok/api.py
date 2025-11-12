@@ -7,20 +7,32 @@ from enum import Enum
 from typing import Any
 
 import sqlalchemy as sa
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.responses import Response
 from pydantic import BaseModel
 from prometheus_client import Gauge, CONTENT_TYPE_LATEST, generate_latest
 from sqlalchemy.orm import Session, sessionmaker
 
-from services.lib import get_logger, get_sessionmaker, get_build_info
+from services.lib import (
+    BackpressureSnapshot,
+    QueueOverview,
+    get_backpressure_snapshot,
+    get_build_info,
+    get_logger,
+    get_queue_overview,
+    get_sessionmaker,
+)
 from . import models
 
 app = FastAPI(title="Svarok Core", version="0.1.0")
 logger = get_logger("svarok")
 SessionLocal: sessionmaker[Session] = get_sessionmaker(os.getenv("DATABASE_URL"))
+ADMIN_TOKEN = os.getenv("ADMIN_TOKEN", "dev-admin")
 
 _policy_gauge = Gauge("svarok_policies_loaded", "Loaded policy count")
+BATCH_REQUEUE_DEFAULT_LIMIT = 1000
+BATCH_REQUEUE_MAX_LIMIT = 5000
+BATCH_REQUEUE_CHUNK_SIZE = 1000
 
 
 class ReplayEvent(BaseModel):
@@ -72,6 +84,38 @@ class JobRequeueResponse(BaseModel):
     id: int
 
 
+class QueueOpsTenant(BaseModel):
+    tenant_id: str
+    pending: int
+    leased: int
+    total: int
+
+
+class QueueOpsResponse(BaseModel):
+    counts: dict[str, int]
+    queue_depth_total: int
+    oldest_pending_age_seconds: int | None
+    top_tenants: list[QueueOpsTenant]
+    tenant: QueueOpsTenant | None = None
+
+
+class BatchRequeueResponse(BaseModel):
+    status: str
+    requeued: int
+    job_ids: list[int]
+
+
+class BatchRequeueDryRunResponse(BaseModel):
+    status: str
+    matched: int
+    would_requeue: int
+
+
+def _require_admin(x_admin_token: str | None = Header(default=None, alias="X-Admin-Token")) -> None:
+    if not x_admin_token or x_admin_token != ADMIN_TOKEN:
+        raise HTTPException(status_code=403, detail="forbidden")
+
+
 def _limit_highlights(highlights: list[dict[str, Any]] | None, limit: int = 5) -> list[dict[str, Any]]:
     result: list[dict[str, Any]] = []
     for entry in highlights or []:
@@ -102,6 +146,190 @@ def _isoformat(value: Any) -> str | None:
     if isinstance(value, datetime):
         return value.isoformat()
     return str(value)
+
+
+def _load_job_for_requeue(
+    session: Session,
+    job_id: int,
+    allowed_statuses: tuple[str, ...],
+    conflict_detail: str,
+) -> dict[str, Any]:
+    row = (
+        session.execute(
+            sa.select(
+                models.jobs.c.id,
+                models.jobs.c.status,
+                models.jobs.c.doc_id,
+                models.jobs.c.job_type,
+                models.jobs.c.payload,
+            )
+            .where(models.jobs.c.id == job_id)
+            .with_for_update()
+        )
+        .mappings()
+        .first()
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="not_found")
+    row_dict = dict(row)
+    if row_dict["status"] not in allowed_statuses:
+        raise HTTPException(status_code=409, detail=conflict_detail)
+    return row_dict
+
+
+def _prepare_job_payload(session: Session, row: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    payload = dict(row.get("payload") or {})
+    doc_id = str(row["doc_id"])
+    payload.setdefault("doc_id", doc_id)
+    tenant_id = payload.get("tenant_id")
+    if not tenant_id:
+        tenant_row = (
+            session.execute(sa.select(models.documents.c.tenant_id).where(models.documents.c.id == row["doc_id"]))
+            .mappings()
+            .first()
+        )
+        tenant_id = (tenant_row or {}).get("tenant_id") or "unknown"
+    payload["tenant_id"] = tenant_id
+    payload.setdefault("trace_id", payload.get("trace_id") or doc_id)
+    return payload, tenant_id
+
+
+def _apply_requeue_update(session: Session, job_id: int, payload: dict[str, Any]) -> None:
+    now = datetime.now(timezone.utc)
+    session.execute(
+        sa.update(models.jobs)
+        .where(models.jobs.c.id == job_id)
+        .values(
+            status="pending",
+            attempts=0,
+            run_at=now,
+            leased_until=None,
+            worker_id=None,
+            fail_reason=None,
+            payload=payload,
+        )
+    )
+
+
+def _insert_requeue_audit(
+    session: Session,
+    *,
+    tenant_id: str,
+    actor: str,
+    job_id: int,
+    doc_id: str,
+    job_type: str,
+) -> None:
+    session.execute(
+        sa.insert(models.audit_log).values(
+            tenant_id=tenant_id,
+            actor=actor,
+            action="job_requeued",
+            obj_type="job",
+            obj_id=str(job_id),
+            data={"doc_id": doc_id, "job_type": job_type},
+        )
+    )
+
+
+def _fetch_requeue_candidates(
+    session: Session,
+    statuses: tuple[str, ...],
+    since: datetime | None,
+    *,
+    fetch_limit: int,
+    for_update: bool,
+) -> list[dict[str, Any]]:
+    stmt = (
+        sa.select(
+            models.jobs.c.id,
+            models.jobs.c.doc_id,
+            models.jobs.c.job_type,
+            models.jobs.c.payload,
+            models.jobs.c.created_at,
+        )
+        .where(_status_clause(statuses))
+        .order_by(models.jobs.c.id.asc())
+        .limit(fetch_limit)
+    )
+    if since:
+        stmt = stmt.where(models.jobs.c.created_at >= since)
+    if for_update:
+        stmt = stmt.with_for_update(skip_locked=True)
+    return session.execute(stmt).mappings().all()
+
+
+def _count_requeue_candidates(
+    session: Session,
+    statuses: tuple[str, ...],
+    tenant: str | None,
+    since: datetime | None,
+) -> int:
+    offset = 0
+    total = 0
+    chunk_size = BATCH_REQUEUE_CHUNK_SIZE
+    while True:
+        stmt = (
+            sa.select(
+                models.jobs.c.id,
+                models.jobs.c.doc_id,
+                models.jobs.c.job_type,
+                models.jobs.c.payload,
+            )
+            .where(_status_clause(statuses))
+            .order_by(models.jobs.c.id.asc())
+            .limit(chunk_size)
+            .offset(offset)
+        )
+        if since:
+            stmt = stmt.where(models.jobs.c.created_at >= since)
+        rows = session.execute(stmt).mappings().all()
+        if not rows:
+            break
+        for row in rows:
+            _, tenant_id = _prepare_job_payload(session, row)
+            if tenant and tenant_id != tenant:
+                continue
+            total += 1
+        if len(rows) < chunk_size:
+            break
+        offset += chunk_size
+    return total
+
+
+def _status_clause(statuses: tuple[str, ...]) -> sa.ClauseElement:
+    if not statuses:
+        return sa.literal(False)
+    if len(statuses) == 1:
+        return models.jobs.c.status == statuses[0]
+    return sa.or_(*[models.jobs.c.status == status for status in statuses])
+
+
+def _record_requeue_attempt(
+    session: Session,
+    *,
+    tenant: str | None,
+    action: str,
+    include_poison: bool,
+    limit: int,
+    extra: dict[str, Any],
+) -> None:
+    payload = {"tenant": tenant, "include_poison": include_poison, "limit": limit}
+    payload.update(extra)
+    session.execute(
+        sa.insert(models.audit_log).values(
+            tenant_id=tenant or "ops",
+            actor="admin",
+            action=action,
+            obj_type="job",
+            obj_id="batch",
+            data=payload,
+        )
+    )
+
+
+def _queue_tenant_payload(tenant_id: str, pending: int, leased: int) -> QueueOpsTenant:
+    return QueueOpsTenant(tenant_id=tenant_id, pending=pending, leased=leased, total=pending + leased)
 
 
 @app.get("/health")
@@ -279,6 +507,34 @@ async def jobs_recent(
     return JobsRecentResponse(items=items)
 
 
+@app.get(
+    "/ops/queue",
+    response_model=QueueOpsResponse,
+    dependencies=[Depends(_require_admin)],
+)
+async def ops_queue_summary(
+    tenant: str | None = Query(default=None),
+) -> QueueOpsResponse:
+    overview: QueueOverview = get_queue_overview(SessionLocal, models.jobs, top_n=10)
+    tenant_payload = None
+    if tenant:
+        snapshot: BackpressureSnapshot = get_backpressure_snapshot(SessionLocal, models.jobs, tenant)
+        tenant_payload = _queue_tenant_payload(tenant, snapshot.tenant_pending, snapshot.tenant_leased)
+
+    top_tenants = [
+        _queue_tenant_payload(entry.tenant_id, entry.pending, entry.leased)
+        for entry in overview.top_tenants
+    ]
+
+    return QueueOpsResponse(
+        counts=overview.counts,
+        queue_depth_total=overview.queue_depth_total,
+        oldest_pending_age_seconds=overview.oldest_pending_age_seconds,
+        top_tenants=top_tenants,
+        tenant=tenant_payload,
+    )
+
+
 @app.post("/jobs/{job_id}/requeue", response_model=JobRequeueResponse)
 async def jobs_requeue(job_id: int) -> JobRequeueResponse:
     session: Session = SessionLocal()
@@ -286,70 +542,215 @@ async def jobs_requeue(job_id: int) -> JobRequeueResponse:
     doc_id = None
     try:
         with session.begin():
-            row = (
-                session.execute(
-                    sa.select(
-                        models.jobs.c.id,
-                        models.jobs.c.status,
-                        models.jobs.c.doc_id,
-                        models.jobs.c.job_type,
-                        models.jobs.c.payload,
-                    )
-                    .where(models.jobs.c.id == job_id)
-                    .with_for_update()
-                )
-                .mappings()
-                .first()
-            )
-            if not row:
-                raise HTTPException(status_code=404, detail="not_found")
-            row = dict(row)
-            if row["status"] != "failed":
-                raise HTTPException(status_code=409, detail="not_failed")
-
-            now = datetime.now(timezone.utc)
-            payload = dict(row.get("payload") or {})
+            row = _load_job_for_requeue(session, job_id, ("failed",), "not_failed")
+            payload, tenant_id = _prepare_job_payload(session, row)
             doc_id = str(row["doc_id"])
-            payload.setdefault("doc_id", doc_id)
-            tenant_id = payload.get("tenant_id")
-            if not tenant_id:
-                tenant_row = (
-                    session.execute(
-                        sa.select(models.documents.c.tenant_id).where(models.documents.c.id == row["doc_id"])
-                    )
-                    .mappings()
-                    .first()
-                )
-                tenant_id = (tenant_row or {}).get("tenant_id") or "unknown"
-            payload["tenant_id"] = tenant_id
-            payload.setdefault("trace_id", payload.get("trace_id") or doc_id)
-
-            session.execute(
-                sa.update(models.jobs)
-                .where(models.jobs.c.id == job_id)
-                .values(
-                    status="pending",
-                    attempts=0,
-                    run_at=now,
-                    leased_until=None,
-                    worker_id=None,
-                    fail_reason=None,
-                    payload=payload,
-                )
-            )
             job_type = row["job_type"]
-            session.execute(
-                sa.insert(models.audit_log).values(
-                    tenant_id=tenant_id,
-                    actor="ui",
-                    action="job_requeued",
-                    obj_type="job",
-                    obj_id=str(job_id),
-                    data={"doc_id": doc_id, "job_type": job_type},
-                )
+            _apply_requeue_update(session, job_id, payload)
+            _insert_requeue_audit(
+                session,
+                tenant_id=tenant_id,
+                actor="ui",
+                job_id=job_id,
+                doc_id=doc_id,
+                job_type=job_type,
             )
     finally:
         session.close()
 
     logger.info("job_requeued", job_id=job_id, job_type=job_type, doc_id=doc_id)
     return JobRequeueResponse(status="pending", id=job_id)
+
+
+@app.post(
+    "/ops/job/{job_id}/requeue",
+    response_model=JobRequeueResponse,
+    dependencies=[Depends(_require_admin)],
+)
+async def ops_job_requeue(job_id: int) -> JobRequeueResponse:
+    session: Session = SessionLocal()
+    job_type = None
+    doc_id = None
+    try:
+        with session.begin():
+            row = _load_job_for_requeue(session, job_id, ("failed", "leased", "pending"), "not_requeueable")
+            payload, tenant_id = _prepare_job_payload(session, row)
+            doc_id = str(row["doc_id"])
+            job_type = row["job_type"]
+            _apply_requeue_update(session, job_id, payload)
+            _insert_requeue_audit(
+                session,
+                tenant_id=tenant_id,
+                actor="ops",
+                job_id=job_id,
+                doc_id=doc_id,
+                job_type=job_type,
+            )
+    finally:
+        session.close()
+
+    logger.info("ops_job_requeued", job_id=job_id, job_type=job_type, doc_id=doc_id)
+    return JobRequeueResponse(status="pending", id=job_id)
+
+
+@app.post(
+    "/ops/jobs/requeue-failed",
+    response_model=BatchRequeueResponse | BatchRequeueDryRunResponse,
+    dependencies=[Depends(_require_admin)],
+)
+async def ops_jobs_requeue_failed(
+    tenant: str | None = Query(default=None),
+    limit: int = Query(default=BATCH_REQUEUE_DEFAULT_LIMIT, ge=1),
+    since: datetime | None = Query(default=None),
+    include_poison: bool = Query(default=False),
+    dry_run: bool = Query(default=False),
+) -> BatchRequeueResponse | BatchRequeueDryRunResponse:
+    session: Session = SessionLocal()
+    job_ids: list[int] = []
+    statuses_list = ["failed"]
+    if include_poison:
+        statuses_list.append("failed_poison")
+    statuses = tuple(statuses_list)
+    cap = min(limit, BATCH_REQUEUE_MAX_LIMIT)
+
+    try:
+        if dry_run:
+            matched = _count_requeue_candidates(session, statuses, tenant, since)
+            would_requeue = min(matched, cap)
+            with session.begin():
+                _record_requeue_attempt(
+                    session,
+                    tenant=tenant,
+                    action="jobs_requeue_dry_run",
+                    include_poison=include_poison,
+                    limit=cap,
+                    extra={
+                        "matched": matched,
+                        "would_requeue": would_requeue,
+                        "since": since.isoformat() if since else None,
+                    },
+                )
+            logger.info(
+                "ops_jobs_batch_dry_run",
+                matched=matched,
+                would_requeue=would_requeue,
+                tenant=tenant,
+                include_poison=include_poison,
+            )
+            return BatchRequeueDryRunResponse(status="dry_run", matched=matched, would_requeue=would_requeue)
+
+        remaining = cap
+        while remaining > 0:
+            batch_target = min(remaining, BATCH_REQUEUE_CHUNK_SIZE)
+            fetch_limit = batch_target if tenant is None else batch_target * 5
+            with session.begin():
+                rows = _fetch_requeue_candidates(
+                    session,
+                    statuses,
+                    since,
+                    fetch_limit=fetch_limit,
+                    for_update=True,
+                )
+                logger.info(
+                    "ops_jobs_batch_candidates",
+                    fetched=len(rows),
+                    include_poison=include_poison,
+                    tenant=tenant,
+                )
+                batch_ids: list[int] = []
+                for row in rows:
+                    if len(batch_ids) >= batch_target:
+                        break
+                    payload, tenant_id = _prepare_job_payload(session, row)
+                    if tenant and tenant_id != tenant:
+                        continue
+                    job_id = int(row["id"])
+                    _apply_requeue_update(session, job_id, payload)
+                    _insert_requeue_audit(
+                        session,
+                        tenant_id=tenant_id,
+                        actor="ops",
+                        job_id=job_id,
+                        doc_id=str(row["doc_id"]),
+                        job_type=row["job_type"],
+                    )
+                    batch_ids.append(job_id)
+                if not batch_ids:
+                    break
+                job_ids.extend(batch_ids)
+                remaining -= len(batch_ids)
+
+        with session.begin():
+            _record_requeue_attempt(
+                session,
+                tenant=tenant,
+                action="jobs_requeue",
+                include_poison=include_poison,
+                limit=cap,
+                extra={"requeued": len(job_ids), "job_ids": job_ids, "since": since.isoformat() if since else None},
+            )
+    finally:
+        session.close()
+
+    logger.info(
+        "ops_jobs_batch_requeued",
+        count=len(job_ids),
+        tenant=tenant,
+        include_poison=include_poison,
+    )
+    return BatchRequeueResponse(status="ok", requeued=len(job_ids), job_ids=job_ids)
+
+
+@app.get(
+    "/ops/doc/{doc_id}/download",
+    dependencies=[Depends(_require_admin)],
+)
+async def ops_doc_download(doc_id: uuid.UUID) -> Response:
+    session: Session = SessionLocal()
+    content: bytes | None = None
+    mime_type = "application/octet-stream"
+    try:
+        row = (
+            session.execute(
+                sa.select(
+                    models.documents.c.id,
+                    models.documents.c.tenant_id,
+                    models.documents.c.status,
+                    models.documents.c.mime,
+                ).where(models.documents.c.id == doc_id)
+            )
+            .mappings()
+            .first()
+        )
+        blob_row = (
+            session.execute(
+                sa.select(models.document_blobs.c.content).where(models.document_blobs.c.doc_id == doc_id)
+            )
+            .mappings()
+            .first()
+        )
+        if not row or not blob_row:
+            raise HTTPException(status_code=404, detail="not_found")
+        if row["status"] not in {"quarantine", "failed"}:
+            raise HTTPException(status_code=403, detail="doc_not_quarantined")
+        content = blob_row["content"]
+        mime_type = row["mime"] or "application/octet-stream"
+        session.execute(
+            sa.insert(models.audit_log).values(
+                tenant_id=row["tenant_id"],
+                actor="ops",
+                action="doc_downloaded",
+                obj_type="document",
+                obj_id=str(doc_id),
+                data={"status": row["status"]},
+            )
+        )
+        session.commit()
+    except HTTPException:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+
+    headers = {"Content-Disposition": f'attachment; filename=\"{doc_id}.bin\"'}
+    return Response(content=content or b"", media_type=mime_type, headers=headers)
