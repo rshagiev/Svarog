@@ -7,6 +7,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 
 import mimetypes
 import sqlalchemy as sa
@@ -36,6 +37,8 @@ from .ingest import MAX_UPLOAD_MB, ensure_supported_mime, ingest_document, limit
 app = FastAPI(title="Svarok Gateway", version="0.1.0")
 logger = get_logger("gateway")
 SessionLocal: sessionmaker[Session] = get_sessionmaker(os.getenv("DATABASE_URL"))
+SVAROK_URL = os.getenv("SVAROK_URL", "http://svarok:80").rstrip("/")
+SVAROK_TIMEOUT = float(os.getenv("GATEWAY_SVAROK_TIMEOUT", "5"))
 
 _BASE_DIR = Path(__file__).resolve().parent
 _UI_DIR = _BASE_DIR / "ui"
@@ -105,12 +108,8 @@ class IngestRequest(BaseModel):
 
 class IngestResponse(BaseModel):
     doc_id: str
-    status: str
-    risk_score: int
-    highlights: list[dict[str, Any]]
-    reason_code: str | None
-    explanation: str | None
     trace_id: str
+    status: str
 
 
 def _detect_mime(upload: UploadFile) -> str:
@@ -124,6 +123,36 @@ def _detect_mime(upload: UploadFile) -> str:
     return "application/octet-stream"
 
 
+def _format_generated_at(value: Any) -> tuple[str, str]:
+    """
+    Returns a compact timestamp for UI while keeping the original ISO string for tooltips.
+    """
+    if isinstance(value, datetime):
+        dt = value
+    else:
+        dt = None
+        raw = str(value)
+        if raw:
+            normalized = raw.replace("Z", "+00:00")
+            try:
+                dt = datetime.fromisoformat(normalized)
+            except ValueError:
+                dt = None
+
+    if not dt:
+        compact = str(value)
+        return compact, compact
+
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    else:
+        dt = dt.astimezone(timezone.utc)
+
+    iso_value = dt.isoformat().replace("+00:00", "Z")
+    compact_value = dt.strftime("%d.%m.%Y %H:%M:%S UTC")
+    return iso_value, compact_value
+
+
 def _fetch_dashboard_metrics() -> dict[str, Any] | None:
     session: Session = SessionLocal()
     try:
@@ -134,10 +163,10 @@ def _fetch_dashboard_metrics() -> dict[str, Any] | None:
     if not row:
         return None
 
-    generated_at = row["generated_at"]
-    ts = generated_at.isoformat() if isinstance(generated_at, datetime) else str(generated_at)
+    iso_generated_at, compact_generated_at = _format_generated_at(row["generated_at"])
     return {
-        "generated_at": ts,
+        "generated_at": compact_generated_at,
+        "generated_at_iso": iso_generated_at,
         "ingest_1h": row["ingest_1h"],
         "quarantine_1h": row["quarantine_1h"],
         "p95_ms": float(row["p95_ms"]),
@@ -187,6 +216,45 @@ def _fetch_recent_documents(limit: int = 10) -> list[dict[str, Any]]:
             }
         )
     return documents
+
+
+async def _fetch_queue_stats() -> dict[str, Any] | None:
+    async with httpx.AsyncClient(base_url=SVAROK_URL, timeout=SVAROK_TIMEOUT) as client:
+        return await _svarok_get(client, "/jobs/stats")
+
+
+async def _svarok_get(
+    client: httpx.AsyncClient,
+    path: str,
+    params: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    try:
+        response = await client.get(path, params=params)
+        response.raise_for_status()
+        return response.json()
+    except httpx.HTTPStatusError as exc:
+        logger.warning(
+            "svarok_get_failed",
+            path=path,
+            status=exc.response.status_code,
+            detail=exc.response.text[:200],
+        )
+    except Exception as exc:  # pragma: no cover - network edge
+        logger.warning("svarok_get_error", path=path, error=str(exc))
+    return None
+
+
+def _redirect_with_flash(message: str, level: str) -> RedirectResponse:
+    query = urlencode({"flash": message, "level": level})
+    return RedirectResponse(url=f"/jobs?{query}", status_code=303)
+
+
+def _event_data_payload(payload: dict[str, Any] | None) -> dict[str, Any]:
+    data = dict(payload or {})
+    examples = data.get("examples")
+    if isinstance(examples, list):
+        data["examples"] = examples[:5]
+    return data
 
 
 def _load_replay_payload(trace_id: str) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
@@ -244,17 +312,12 @@ def _load_replay_payload(trace_id: str) -> tuple[dict[str, Any] | None, list[dic
 
     event_payload: list[dict[str, Any]] = []
     for row in events:
-        data = row["data"] or {}
         event_payload.append(
             {
                 "action": row["action"],
                 "actor": row["actor"],
                 "created_at": row["created_at"].isoformat(),
-                "data": {
-                    "reason_code": data.get("reason_code"),
-                    "counts": data.get("counts"),
-                    "examples": (data.get("examples") or [])[:5],
-                },
+                "data": _event_data_payload(row["data"]),
             }
         )
     return doc_payload, event_payload
@@ -338,7 +401,9 @@ async def status(request: Request):
 async def dashboard(request: Request) -> HTMLResponse:
     kpi = _fetch_dashboard_metrics()
     documents = _fetch_recent_documents()
-    return templates.TemplateResponse(request, "dashboard.html", {"kpi": kpi, "documents": documents})
+    queue_stats = await _fetch_queue_stats()
+    context = {"kpi": kpi, "documents": documents, "queue_stats": queue_stats}
+    return templates.TemplateResponse(request, "dashboard.html", context)
 
 
 @app.get("/ingest", response_class=HTMLResponse)
@@ -348,6 +413,51 @@ async def ingest_form(request: Request) -> HTMLResponse:
         "max_upload_mb": MAX_UPLOAD_MB,
     }
     return templates.TemplateResponse(request, "ingest.html", context)
+
+
+@app.get("/jobs", response_class=HTMLResponse)
+async def jobs_page(request: Request) -> HTMLResponse:
+    flash_message = request.query_params.get("flash")
+    flash_level = request.query_params.get("level", "info")
+    stats: dict[str, Any] | None = None
+    failed_payload: dict[str, Any] | None = None
+    pending_payload: dict[str, Any] | None = None
+    async with httpx.AsyncClient(base_url=SVAROK_URL, timeout=SVAROK_TIMEOUT) as client:
+        stats = await _svarok_get(client, "/jobs/stats")
+        failed_payload = await _svarok_get(client, "/jobs/recent", params={"status": "failed", "limit": 20})
+        pending_payload = await _svarok_get(client, "/jobs/recent", params={"status": "pending", "limit": 20})
+
+    context = {
+        "stats": stats,
+        "failed_jobs": (failed_payload or {}).get("items", []),
+        "pending_jobs": (pending_payload or {}).get("items", []),
+        "flash_message": flash_message,
+        "flash_level": flash_level,
+    }
+    return templates.TemplateResponse(request, "jobs.html", context)
+
+
+@app.post("/jobs/{job_id}/requeue")
+async def jobs_requeue_action(job_id: int) -> RedirectResponse:
+    try:
+        async with httpx.AsyncClient(base_url=SVAROK_URL, timeout=SVAROK_TIMEOUT) as client:
+            response = await client.post(f"/jobs/{job_id}/requeue")
+    except Exception as exc:  # pragma: no cover - network edge
+        logger.error("jobs_requeue_request_failed", job_id=job_id, error=str(exc))
+        return _redirect_with_flash("Svarok недоступен, попробуйте позже", "error")
+
+    if response.status_code == 200:
+        logger.info("jobs_requeue_ui_success", job_id=job_id)
+        return _redirect_with_flash(f"Задача {job_id} возвращена в очередь", "success")
+    if response.status_code == 409:
+        logger.info("jobs_requeue_ui_conflict", job_id=job_id)
+        return _redirect_with_flash("Можно requeue только задачи в статусе failed", "warning")
+    if response.status_code == 404:
+        logger.info("jobs_requeue_ui_missing", job_id=job_id)
+        return _redirect_with_flash("Задача не найдена", "warning")
+
+    logger.error("jobs_requeue_ui_error", job_id=job_id, status=response.status_code, body=response.text[:200])
+    return _redirect_with_flash("Svarok вернул ошибку, попробуйте позже", "error")
 
 
 @app.post("/ingest/upload")
@@ -369,11 +479,11 @@ async def ingest_upload(
     )
     _gateway_counter.inc()
     logger.info("ui_ingest_uploaded", filename=filename, trace_id=result["trace_id"])
-    return RedirectResponse(url=f"/replay/{result['document']['id']}", status_code=303)
+    return RedirectResponse(url=f"/replay/{result['doc_id']}", status_code=303)
 
 
 @app.post("/ingest", response_model=IngestResponse)
-async def ingest(payload: IngestRequest) -> IngestResponse:
+async def ingest(payload: IngestRequest) -> JSONResponse:
     try:
         document_bytes = base64.b64decode(payload.content_base64)
     except binascii.Error as exc:
@@ -388,17 +498,13 @@ async def ingest(payload: IngestRequest) -> IngestResponse:
         content=document_bytes,
     )
     _gateway_counter.inc()
-    document_snapshot = result["document"]
-
-    return IngestResponse(
-        doc_id=document_snapshot["id"],
-        status=document_snapshot["status"],
-        risk_score=document_snapshot["risk_score"],
-        highlights=document_snapshot["highlights"],
-        reason_code=document_snapshot["reason_code"],
-        explanation=document_snapshot["explanation"],
+    response = IngestResponse(
+        doc_id=result["doc_id"],
         trace_id=result["trace_id"],
+        status=result["status"],
     )
+    status_code = 202 if result["status"] == "received" else 200
+    return JSONResponse(status_code=status_code, content=response.model_dump())
 
 
 @app.get("/replay/{trace_id}", response_class=HTMLResponse, name="ui_replay")

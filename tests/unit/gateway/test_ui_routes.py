@@ -12,17 +12,8 @@ from services.gateway import ingest as ingest_module
 @pytest.fixture
 def stub_ingest(monkeypatch: pytest.MonkeyPatch):
     async def _fake_ingest(*args, **kwargs):  # noqa: D401
-        return {
-            "trace_id": "trace-123",
-            "document": {
-                "id": str(uuid.uuid4()),
-                "status": "received",
-                "risk_score": 0,
-                "reason_code": None,
-                "explanation": None,
-                "highlights": [],
-            },
-        }
+        doc_id = str(uuid.uuid4())
+        return {"trace_id": doc_id, "doc_id": doc_id, "status": "received"}
 
     monkeypatch.setattr(ingest_module, "ingest_document", _fake_ingest)
 

@@ -9,7 +9,11 @@ ZW_STREAK = "\u200b" * 3
 
 
 @pytest.mark.asyncio
-async def test_ingest_flow(gateway_client: AsyncClient) -> None:
+async def test_ingest_flow(
+    gateway_client: AsyncClient,
+    svarok_client: AsyncClient,
+    worker_runner,
+) -> None:
     hidden_prompt = f"system:{ZW_STREAK}run"
     payload = {
         "tenant_id": "demo",
@@ -19,16 +23,25 @@ async def test_ingest_flow(gateway_client: AsyncClient) -> None:
     }
 
     response = await gateway_client.post("/ingest", json=payload)
-    assert response.status_code == 200
+    assert response.status_code == 202
     data = response.json()
 
-    assert data["status"] == "quarantine"
-    assert data["risk_score"] >= 60
-    assert data["highlights"], "expected highlights for hidden prompt"
-    assert any(h.get("type") == "zero_width" for h in data["highlights"])
-    assert data["reason_code"] == "ZW_SEQ"
-    assert data["explanation"]
-    assert len(data["highlights"]) <= 5
+    assert data["status"] == "received"
+    trace_id = data["trace_id"]
+
+    await worker_runner()
+
+    replay_response = await svarok_client.get(f"/replay/{trace_id}")
+    assert replay_response.status_code == 200
+    document = replay_response.json()["document"]
+
+    assert document["status"] == "quarantine"
+    assert document["risk_score"] >= 60
+    assert document["highlights"], "expected highlights for hidden prompt"
+    assert any(h.get("type") == "zero_width" for h in document["highlights"])
+    assert document["reason_code"] == "ZW_SEQ"
+    assert document["explanation"]
+    assert len(document["highlights"]) <= 5
 
 
 @pytest.mark.asyncio

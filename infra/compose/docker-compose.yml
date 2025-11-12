@@ -48,6 +48,22 @@ services:
     depends_on:
       - postgres
 
+  worker:
+    build:
+      context: ../..
+      dockerfile: services/worker/Dockerfile
+      args:
+        GIT_SHA: ${GIT_SHA}
+        BUILD_TIME: ${BUILD_TIME}
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      SERVICE_NAME: worker
+      STAGE: local
+      LESHIY_URL: http://leshiy:80
+    depends_on:
+      - postgres
+      - leshiy
+
   svarok:
     build:
       context: ../..

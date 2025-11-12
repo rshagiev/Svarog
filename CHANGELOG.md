@@ -2,6 +2,16 @@
 
 Все заметные изменения в проекте фиксируются в этом файле и следуют формату «Keep a Changelog».
 
+## [0.2.0] - 2025-11-12
+### Added
+- Асинхронный ingest через очередь `jobs`: gateway больше не вызывает `leshiy` напрямую, а ставит задачи `leshiy_vet` в очередь с `leased_until/worker_id/fail_reason`; всё записывается в аудит, дубликаты переиспользуют существующую задачу и возвращают 202 Accepted. Новый сервис `worker` арендует задачи (`SELECT ... FOR UPDATE SKIP LOCKED`), обрабатывает HTTP-вызовы к `leshiy`, повторяет с экспоненциальным бэкoffом и сообщениями об ошибке, а docker-compose и `Makefile` (`demo-jobs`) включают его в стек и готовый сценарий `scripts/demo_jobs_seed.py`.
+- Каналы наблюдения: новая view `kpi_jobs_realtime` и эндпоинты Svarok (`/jobs/stats`, `/jobs/recent`, `/jobs/{job_id}/requeue`) плюс UI `/jobs` в gateway отображают очереди, failed/pending таблицы, KPI и позволяют вручную requeue задачи с флэш-уведомлениями; runbook `docs/runbooks/demo_script.md` и README описывают демонстрацию очереди/перезапросов.
+- `scripts/dump.sh` вырос в v3: структурирует файлы по слоям, поддерживает режимы `--full`, `--focus` и `--include-docs`, добавляет контекст проекта и подсказки, что ускоряет получение архитектурного среза для ревью.
+
+### Changed
+- Применены новые Alembic-миграции: `20251111_0005_async_jobs_leasing` расширяет `jobs` (doc_id, leased_until, fail_reason, уникальный индекс по doc+job_type) и `20251111_0006_jobs_kpi_views` добавляет `kpi_jobs_realtime`.
+- `Makefile` по умолчанию использует `python3.11`, а цель `demo-jobs` поднимает стек, накатывает миграции, seed-ит неудачную задачу и объясняет шаги requeue; README и runbook описывают queue dashboard/requeue.
+
 ## [0.1.0] - 2025-11-11
 ### Added
 - Стартовый PG-first монорепозиторий на Python 3.11 с FastAPI, SQLAlchemy 2.x, Alembic и PostgreSQL 16, включая базовые настройки логирования и .env шаблон.

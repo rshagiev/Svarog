@@ -35,6 +35,15 @@ curl -X POST http://localhost:8000/ingest \
 - `ingest.png` — _заглушка_: форма `/ingest` с `tenant_id=demo`, `source=investor_demo`, полем выбора файла (TXT/DOCX/PDF) и подсказкой по лимиту `MAX_UPLOAD_MB`.
 - `replay.png` — _заглушка_: страница `/replay/<trace_id>` с итогом (status/risk/ reason_code), блоком «Подсветки» (≤5 элементов с текстом и смещениями) и таблицей событий (created_at, actor, action, data.reason_code/counts/examples).
 
+## Queue dashboard & Requeue
+
+- Core API расширен маршрутами `GET /jobs/stats`, `GET /jobs/recent` и `POST /jobs/{job_id}/requeue` (Svarok). `kpi_jobs_realtime` отображает queued/leased/failed и лаг старейшего pending.
+- В UI (`/` → «Очередь», `/jobs`) выводятся KPI очереди и две таблицы («Failed», «Pending») с живым `run_at/attempts/fail_reason`. Каждая строка содержит кнопку «Requeue», которая вызывает Svarok и показывает флэш-статус.
+- `/jobs` дружелюбно обрабатывает 409/5xx: сообщение вверху страницы, ссылка возвращает на страницу очереди.
+- Ручной requeue обнуляет попытки, сбрасывает lease/worker/fail_reason и создаёт аудит `job_requeued` (actor=`ui`, obj_type=`job`).
+- Сценарий для демо: `make demo-jobs` (после предварительного `make dev-up`, если необходимо пересобрать образы) гарантирует запущенный стек, автоматически создаёт документ и помечает его задачу `failed` с `fail_reason=demo_forced_failure`. Далее в `/jobs` осталось лишь нажать Requeue, обновить страницу и увидеть, как worker доводит задачу до completed.
+- Важно: повторный `curl` с тем же файлом не создаёт новую задачу (Gateway пишет `duplicate_reingest` и переиспользует старый job). Команда из `make demo-jobs` уже содержит уникальный payload — выполняйте её один раз.
+
 ## Восстановление из бэкапа
 
 1. `psql "$DATABASE_URL" < backups/svarok_dump.sql`

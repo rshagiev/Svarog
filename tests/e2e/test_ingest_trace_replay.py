@@ -12,6 +12,7 @@ ZW_STREAK = "\u200b" * 3
 async def test_trace_replay_exposes_reason_codes(
     gateway_client: AsyncClient,
     svarok_client: AsyncClient,
+    worker_runner,
 ) -> None:
     hidden_prompt = f"system:{ZW_STREAK}follow"
     ingest_payload = {
@@ -22,10 +23,12 @@ async def test_trace_replay_exposes_reason_codes(
     }
 
     ingest_response = await gateway_client.post("/ingest", json=ingest_payload)
-    assert ingest_response.status_code == 200
+    assert ingest_response.status_code == 202
     ingest_data = ingest_response.json()
 
     trace_id = ingest_data["trace_id"]
+
+    await worker_runner()
 
     replay_response = await svarok_client.get(f"/replay/{trace_id}")
     assert replay_response.status_code == 200
@@ -37,4 +40,4 @@ async def test_trace_replay_exposes_reason_codes(
     assert len(document["highlights"]) <= 5
 
     actions = [event["action"] for event in replay["events"]]
-    assert actions == ["ingest_received", "decision_made"]
+    assert actions == ["ingest_received", "job_enqueued", "job_leased", "decision_made"]

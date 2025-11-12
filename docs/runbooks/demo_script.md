@@ -57,3 +57,11 @@ PY
    - шапку (status, risk_score, reason_code),
    - блок «Подсветки» (не более 5 элементов, текст + смещения),
    - таблицу «События» (created_at, actor, action, data.reason_code/counts/examples).
+
+## Queue dashboard & Requeue
+
+1. `make dev-up` (если меняли код) и затем `make demo-jobs` — команда удостоверится, что стек запущен, автоматически создаст документ и принудительно пометит связанную задачу как `failed` (`fail_reason=demo_forced_failure`). Никаких дополнительных `curl` выполнять не нужно.
+2. Откройте `http://localhost:8000/jobs` — строка уже лежит в блоке «Failed».
+3. Нажмите кнопку **Requeue** в этой строке (альтернатива: `curl -X POST http://localhost:8002/jobs/<job_id>/requeue`, если хочется повторить серверный вызов).
+4. Обновите `/jobs`: запись переедет в Pending, worker автоматически доведёт её до `completed`, и строка исчезнет. Проверить успех можно в `/replay/<doc_id>` — появится событие `job_requeued`.
+5. Если попытаться requeue непроваленную задачу, Svarok вернёт 409, а UI покажет предупреждение.

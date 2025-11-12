@@ -1,0 +1,127 @@
+{% extends "base.html" %}
+{% block title %}Очередь · Svarok{% endblock %}
+{% block content %}
+<section class="panel">
+    <div class="panel-header">
+        <h1>Очередь</h1>
+        <div class="panel-actions">
+            <a class="btn ghost" href="/">Дашборд</a>
+            <button class="btn ghost" type="button" onclick="window.location.reload()">Обновить</button>
+        </div>
+    </div>
+    {% if flash_message %}
+        {% set level = flash_level if flash_level in ['success', 'warning', 'error'] else 'warning' %}
+        <div class="flash flash--{{ level }}">{{ flash_message }}</div>
+    {% endif %}
+    {% if stats %}
+    <div class="stats-grid">
+        <article>
+            <span class="stat-label">Queued</span>
+            <span class="stat-value">{{ stats.queued }}</span>
+        </article>
+        <article>
+            <span class="stat-label">Leased</span>
+            <span class="stat-value">{{ stats.leased }}</span>
+        </article>
+        <article>
+            <span class="stat-label">Failed</span>
+            <span class="stat-value">{{ stats.failed }}</span>
+        </article>
+        <article>
+            <span class="stat-label">Pending oldest (сек)</span>
+            <span class="stat-value">{{ stats.pending_oldest_age_sec if stats.pending_oldest_age_sec is not none else '—' }}</span>
+        </article>
+    </div>
+    {% else %}
+    <p class="muted">Svarok недоступен или метрик ещё нет.</p>
+    {% endif %}
+</section>
+
+<section class="panel">
+    <div class="panel-header">
+        <h2>Failed (последние 20)</h2>
+    </div>
+    {% if failed_jobs %}
+    <div class="table-wrapper">
+        <table>
+            <thead>
+                <tr>
+                    <th>ID</th>
+                    <th>Doc</th>
+                    <th>Тип</th>
+                    <th>Статус</th>
+                    <th>Attempts</th>
+                    <th>run_at</th>
+                    <th>Причина</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for job in failed_jobs %}
+                <tr>
+                    <td class="mono">{{ job.id }}</td>
+                    <td class="mono">{{ job.doc_id }}</td>
+                    <td>{{ job.job_type }}</td>
+                    <td><span class="status status--{{ job.status|lower }}">{{ job.status }}</span></td>
+                    <td>{{ job.attempts }}</td>
+                    <td>{{ job.run_at or '—' }}</td>
+                    <td>{{ job.fail_reason or '—' }}</td>
+                    <td>
+                        <form method="post" action="/jobs/{{ job.id }}/requeue">
+                            <button class="btn small" type="submit">Requeue</button>
+                        </form>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p class="muted">Нет задач в failed.</p>
+    {% endif %}
+</section>
+
+<section class="panel">
+    <div class="panel-header">
+        <h2>Pending (последние 20)</h2>
+    </div>
+    {% if pending_jobs %}
+    <div class="table-wrapper">
+        <table>
+            <thead>
+                <tr>
+                    <th>ID</th>
+                    <th>Doc</th>
+                    <th>Тип</th>
+                    <th>Статус</th>
+                    <th>Attempts</th>
+                    <th>run_at</th>
+                    <th>Причина</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for job in pending_jobs %}
+                <tr>
+                    <td class="mono">{{ job.id }}</td>
+                    <td class="mono">{{ job.doc_id }}</td>
+                    <td>{{ job.job_type }}</td>
+                    <td><span class="status status--{{ job.status|lower }}">{{ job.status }}</span></td>
+                    <td>{{ job.attempts }}</td>
+                    <td>{{ job.run_at or '—' }}</td>
+                    <td>{{ job.fail_reason or '—' }}</td>
+                    <td>
+                        <form method="post" action="/jobs/{{ job.id }}/requeue">
+                            <button class="btn small ghost" type="submit">Requeue</button>
+                        </form>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p class="muted">Нет задач в pending.</p>
+    {% endif %}
+</section>
+{% endblock %}

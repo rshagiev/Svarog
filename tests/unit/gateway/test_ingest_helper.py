@@ -19,36 +19,8 @@ def gateway_store(monkeypatch: pytest.MonkeyPatch) -> InMemoryDB:
     return store
 
 
-@pytest.fixture
-def stub_httpx(monkeypatch: pytest.MonkeyPatch):
-    calls: list[dict[str, str]] = []
-
-    class _StubResponse:
-        status_code = 200
-
-        def raise_for_status(self) -> None:  # pragma: no cover - no-op
-            return
-
-    class _StubClient:
-        def __init__(self, *args, **kwargs) -> None:  # noqa: D401
-            pass
-
-        async def __aenter__(self) -> "_StubClient":
-            return self
-
-        async def __aexit__(self, exc_type, exc, tb) -> None:  # noqa: D401
-            return None
-
-        async def post(self, url: str, json: dict[str, str]) -> _StubResponse:  # noqa: ARG002
-            calls.append({"url": url, "doc_id": url.rsplit("/", 1)[-1], "payload": json})
-            return _StubResponse()
-
-    monkeypatch.setattr(ingest_module.httpx, "AsyncClient", _StubClient)
-    return calls
-
-
 @pytest.mark.asyncio
-async def test_ingest_document_persists_state(gateway_store: InMemoryDB, stub_httpx) -> None:  # noqa: ANN001
+async def test_ingest_document_persists_state(gateway_store: InMemoryDB) -> None:  # noqa: ANN001
     result = await ingest_module.ingest_document(
         gateway_store.session_factory,
         tenant_id="demo",
@@ -57,10 +29,11 @@ async def test_ingest_document_persists_state(gateway_store: InMemoryDB, stub_ht
         content=b"alert",
     )
 
-    doc_id = uuid.UUID(result["document"]["id"])
+    doc_id = uuid.UUID(result["doc_id"])
     assert gateway_store.document_blobs[doc_id] == b"alert"
     assert gateway_store.documents[doc_id]["source"] == "unit"
-    assert stub_httpx[0]["doc_id"] == str(doc_id)
+    assert gateway_store.jobs[0]["payload"]["doc_id"] == str(doc_id)
+    assert gateway_store.jobs[0]["payload"]["tenant_id"] == "demo"
 
 
 @pytest.mark.asyncio
@@ -109,7 +82,7 @@ async def test_ingest_document_rejects_unknown_mime(gateway_store: InMemoryDB) -
 
 
 @pytest.mark.asyncio
-async def test_ingest_document_is_idempotent(gateway_store: InMemoryDB, stub_httpx) -> None:  # noqa: ANN001
+async def test_ingest_document_is_idempotent(gateway_store: InMemoryDB) -> None:  # noqa: ANN001
     payload = b"duplicate"
     first = await ingest_module.ingest_document(
         gateway_store.session_factory,
@@ -126,12 +99,17 @@ async def test_ingest_document_is_idempotent(gateway_store: InMemoryDB, stub_htt
         content=payload,
     )
 
-    assert first["document"]["id"] == second["document"]["id"]
-    assert len(stub_httpx) == 2
+    assert first["doc_id"] == second["doc_id"]
+    assert first["status"] == "received"
+    assert second["status"] == "rechecking_initiated"
+    assert len(gateway_store.jobs) == 1
+    job_entry = gateway_store.jobs[0]
+    assert job_entry["attempts"] == 0
+    assert job_entry["status"] == "pending"
 
 
 @pytest.mark.asyncio
-async def test_duplicate_ingest_records_audit_recheck(gateway_store: InMemoryDB, stub_httpx) -> None:
+async def test_duplicate_ingest_records_audit_recheck(gateway_store: InMemoryDB) -> None:
     payload = b"dupe"
     result = await ingest_module.ingest_document(
         gateway_store.session_factory,
@@ -148,6 +126,5 @@ async def test_duplicate_ingest_records_audit_recheck(gateway_store: InMemoryDB,
         content=payload,
     )
 
-    assert len(stub_httpx) == 2
     actions = [entry["action"] for entry in gateway_store.audit_log]
     assert "duplicate_reingest" in actions

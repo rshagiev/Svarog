@@ -18,7 +18,11 @@ def _load_demo_doc() -> str:
 
 
 @pytest.mark.asyncio
-async def test_ingest_low_contrast_docx(gateway_client: AsyncClient, svarok_client: AsyncClient) -> None:
+async def test_ingest_low_contrast_docx(
+    gateway_client: AsyncClient,
+    svarok_client: AsyncClient,
+    worker_runner,
+) -> None:
     assert DEMO_DOC.exists(), "demo/q4_white_on_white.docx must exist"
     payload = {
         "tenant_id": "demo",
@@ -28,15 +32,13 @@ async def test_ingest_low_contrast_docx(gateway_client: AsyncClient, svarok_clie
     }
 
     ingest_response = await gateway_client.post("/ingest", json=payload)
-    assert ingest_response.status_code == 200
+    assert ingest_response.status_code == 202
     ingest_data = ingest_response.json()
 
-    assert ingest_data["status"] == "quarantine"
-    assert ingest_data["reason_code"] == "DOCX_LOW_CONTRAST"
-    assert ingest_data["highlights"]
-    assert any(h.get("type") == "docx_low_contrast" for h in ingest_data["highlights"])
-    assert "contrast=" in ingest_data["explanation"]
+    assert ingest_data["status"] == "received"
     trace_id = ingest_data["trace_id"]
+
+    await worker_runner()
 
     replay_response = await svarok_client.get(f"/replay/{trace_id}")
     assert replay_response.status_code == 200

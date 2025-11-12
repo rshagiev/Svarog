@@ -64,7 +64,8 @@ jobs = sa.Table(
     "jobs",
     metadata,
     sa.Column("id", sa.BigInteger(), primary_key=True, autoincrement=True),
-    sa.Column("type", sa.Text(), nullable=False),
+    sa.Column("doc_id", postgresql.UUID(as_uuid=True), nullable=False),
+    sa.Column("job_type", sa.Text(), nullable=False),
     sa.Column(
         "payload",
         postgresql.JSONB(astext_type=sa.Text()),
@@ -72,6 +73,9 @@ jobs = sa.Table(
         server_default=sa.text("'{}'::jsonb"),
     ),
     sa.Column("run_at", sa.DateTime(timezone=True), nullable=True),
+    sa.Column("leased_until", sa.DateTime(timezone=True), nullable=True),
+    sa.Column("worker_id", sa.Text(), nullable=True),
+    sa.Column("fail_reason", sa.Text(), nullable=True),
     sa.Column("status", sa.Text(), nullable=False, server_default="pending"),
     sa.Column("priority", sa.Integer(), nullable=False, server_default="0"),
     sa.Column("attempts", sa.Integer(), nullable=False, server_default="0"),
@@ -81,4 +85,5 @@ jobs = sa.Table(
         server_default=sa.func.now(),
         nullable=False,
     ),
+    sa.UniqueConstraint("doc_id", "job_type", name="uq_jobs_doc_job_type"),
 )

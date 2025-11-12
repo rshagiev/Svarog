@@ -1,10 +1,13 @@
-PYTHON ?= python3
+PYTHON ?= python3.11
 COMPOSE_FILE ?= infra/compose/docker-compose.yml
 COMPOSE_ENV ?= infra/compose/.env
 ENV_FILE ?= .env
 M ?= describe-change
 GIT_SHA ?= $(shell git rev-parse HEAD)
 BUILD_TIME ?= $(shell date -u +"%Y-%m-%dT%H:%M:%SZ")
+-include $(COMPOSE_ENV)
+HOST_DATABASE_URL ?= postgresql+psycopg://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@localhost:$(POSTGRES_PORT)/$(POSTGRES_DB)
+FAIL_JOB_B64 ?= $(shell python3 -c 'import base64,time;payload=f"system:fail-me-{int(time.time())}";print(base64.b64encode(payload.encode()).decode(), end="")')
 
 install:
 	$(PYTHON) -m pip install --upgrade pip
@@ -64,6 +67,19 @@ smoke:
 demo-ui:
 	open http://localhost:8000/
 
+demo-jobs:
+	@echo "↳ Обновляю docker-compose стек..."
+	@$(DEV_COMPOSE) up -d --scale worker=1 >/dev/null
+	@printf "⌛ Жду готовности gateway"; \
+	while ! curl -sf http://localhost:8000/health >/dev/null 2>&1; do printf "."; sleep 1; done; echo ""
+	@echo "↳ Накатываю миграции (alembic upgrade head)..."
+	@$(MAKE) alembic-up
+	@echo "↳ Создаю демо-документ и выставляю задачу в failed..."
+	@$(PYTHON) scripts/demo_jobs_seed.py --db-url "$(HOST_DATABASE_URL)"
+	@echo "👉 1) Откройте http://localhost:8000/jobs — задача уже в блоке Failed."
+	@echo "👉 2) Нажмите Requeue (или выполните: curl -X POST http://localhost:8002/jobs/<job_id>/requeue)."
+	@echo "👉 3) Обновите /jobs — запись уйдёт в Pending и worker автоматически доведёт её до completed."
+
 dashboard-reload:
 	$(MAKE) dev-reload
 	open http://localhost:8000/
@@ -84,4 +100,4 @@ tag-demo:
 	git tag v0.1.0-demo
 	git push origin v0.1.0-demo
 
-.PHONY: install lint fmt fmt-check mypy alembic-init alembic-rev alembic-up alembic-down dev-up dev-down dev-reload migrate dump seed-demo smoke demo-ui dashboard-reload diag test test-all cov tag-demo
+.PHONY: install lint fmt fmt-check mypy alembic-init alembic-rev alembic-up alembic-down dev-up dev-down dev-reload migrate dump seed-demo smoke demo-ui demo-jobs dashboard-reload diag test test-all cov tag-demo

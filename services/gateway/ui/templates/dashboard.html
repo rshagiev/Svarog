@@ -13,7 +13,7 @@
     <div class="stats-grid">
         <article>
             <span class="stat-label">Сгенерировано</span>
-            <span class="stat-value">{{ kpi.generated_at }}</span>
+            <span class="stat-value" title="{{ kpi.generated_at_iso or kpi.generated_at }}">{{ kpi.generated_at }}</span>
         </article>
         <article>
             <span class="stat-label">Ingest / 1h</span>
@@ -38,6 +38,37 @@
     </div>
     {% else %}
     <p class="muted">Нет свежих метрик, cluster прогревается.</p>
+    {% endif %}
+</section>
+
+<section class="panel">
+    <div class="panel-header">
+        <h2>Очередь</h2>
+        <div class="panel-actions">
+            <a class="btn ghost" href="/jobs">Все задачи</a>
+        </div>
+    </div>
+    {% if queue_stats %}
+    <div class="stats-grid">
+        <article>
+            <span class="stat-label">Queued</span>
+            <span class="stat-value">{{ queue_stats.queued }}</span>
+        </article>
+        <article>
+            <span class="stat-label">Leased</span>
+            <span class="stat-value">{{ queue_stats.leased }}</span>
+        </article>
+        <article>
+            <span class="stat-label">Failed</span>
+            <span class="stat-value">{{ queue_stats.failed }}</span>
+        </article>
+        <article>
+            <span class="stat-label">Pending oldest (сек)</span>
+            <span class="stat-value">{{ queue_stats.pending_oldest_age_sec if queue_stats.pending_oldest_age_sec is not none else '—' }}</span>
+        </article>
+    </div>
+    {% else %}
+    <p class="muted">Svarok недоступен или метрик ещё нет.</p>
     {% endif %}
 </section>
 

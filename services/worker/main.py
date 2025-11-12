@@ -1,0 +1,394 @@
+from __future__ import annotations
+
+import asyncio
+import os
+import random
+import signal
+import socket
+import uuid
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable
+
+import httpx
+import sqlalchemy as sa
+from sqlalchemy.orm import Session, sessionmaker
+
+from services.gateway import models
+from services.lib import get_logger, get_sessionmaker
+
+logger = get_logger("worker")
+
+LESHIY_URL = os.getenv("LESHIY_URL", "http://leshiy:80").rstrip("/")
+POLL_SECONDS = float(os.getenv("WORKER_POLL_SECONDS", os.getenv("WORKER_POLL_INTERVAL", "3")))
+MAX_ATTEMPTS = int(os.getenv("WORKER_MAX_ATTEMPTS", "3"))
+RETRY_DELAY_SECONDS = int(os.getenv("WORKER_RETRY_DELAY_SECONDS", "10"))
+MAX_BACKOFF_SECONDS = int(os.getenv("WORKER_MAX_BACKOFF_SECONDS", "60"))
+LEASE_SECONDS = int(os.getenv("WORKER_LEASE_SECONDS", "30"))
+JITTER_FACTOR = float(os.getenv("WORKER_JITTER_FACTOR", "0.3"))
+HTTP_TIMEOUT = float(os.getenv("WORKER_HTTP_TIMEOUT", "10"))
+
+
+@dataclass(slots=True)
+class JobRecord:
+    id: int
+    doc_id: uuid.UUID
+    job_type: str
+    payload: dict[str, Any]
+    attempts: int
+
+
+class BaseJobRepository(ABC):
+    @abstractmethod
+    def lease_job(self, now: datetime, worker_id: str, lease_seconds: int) -> JobRecord | None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def mark_completed(self, job_id: int) -> None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def reschedule(self, job_id: int, attempts: int, next_run: datetime, fail_reason: str) -> None:
+        raise NotImplementedError
+
+    @abstractmethod
+    def mark_failed(self, job_id: int, attempts: int, fail_reason: str) -> None:
+        raise NotImplementedError
+
+
+class PostgresJobRepository(BaseJobRepository):
+    def __init__(self, session_factory: sessionmaker[Session]) -> None:
+        self._session_factory = session_factory
+
+    def lease_job(self, now: datetime, worker_id: str, lease_seconds: int) -> JobRecord | None:
+        session = self._session_factory()
+        job_row: JobRecord | None = None
+        try:
+            if hasattr(session, "_store"):
+                job_row = self._lease_job_memory(session, now, worker_id, lease_seconds)
+                return job_row
+            with session.begin():
+                stmt = (
+                    sa.select(
+                        models.jobs.c.id,
+                        models.jobs.c.doc_id,
+                        models.jobs.c.job_type,
+                        models.jobs.c.payload,
+                        models.jobs.c.attempts,
+                    )
+                    .where(models.jobs.c.status.in_(("pending", "leased")))
+                    .where(sa.or_(models.jobs.c.run_at.is_(None), models.jobs.c.run_at <= now))
+                    .where(sa.or_(models.jobs.c.leased_until.is_(None), models.jobs.c.leased_until <= now))
+                    .order_by(models.jobs.c.priority.desc(), models.jobs.c.id.asc())
+                    .limit(1)
+                    .with_for_update(skip_locked=True)
+                )
+                row = session.execute(stmt).mappings().first()
+                if not row:
+                    return None
+
+                lease_deadline = now + timedelta(seconds=lease_seconds)
+                session.execute(
+                    sa.update(models.jobs)
+                    .where(models.jobs.c.id == row["id"])
+                    .values(
+                        status="leased",
+                        leased_until=lease_deadline,
+                        worker_id=worker_id,
+                        fail_reason=None,
+                    )
+                )
+
+                payload = dict(row["payload"] or {})
+                self._insert_audit(
+                    session=session,
+                    tenant_id=payload.get("tenant_id", "unknown"),
+                    actor=f"worker:{worker_id}",
+                    action="job_leased",
+                    trace_id=payload.get("trace_id") or str(row["doc_id"]),
+                    doc_id=str(row["doc_id"]),
+                    job_id=int(row["id"]),
+                    job_type=row["job_type"],
+                )
+
+                job_row = JobRecord(
+                    id=int(row["id"]),
+                    doc_id=row["doc_id"],
+                    job_type=row["job_type"],
+                    payload=payload,
+                    attempts=int(row["attempts"] or 0),
+                )
+        finally:
+            session.close()
+
+        if job_row:
+            logger.info("job_leased", job_id=job_row.id, job_type=job_row.job_type)
+        return job_row
+
+    def _lease_job_memory(
+        self,
+        session: Any,
+        now: datetime,
+        worker_id: str,
+        lease_seconds: int,
+    ) -> JobRecord | None:
+        jobs = session._store.jobs  # type: ignore[attr-defined]
+        eligible = [
+            job
+            for job in jobs
+            if job.get("status") in {"pending", "leased"}
+            and (job.get("run_at") is None or job.get("run_at") <= now)
+            and (job.get("leased_until") is None or job.get("leased_until") <= now)
+        ]
+        if not eligible:
+            return None
+        job = sorted(eligible, key=lambda item: (-int(item.get("priority", 0) or 0), item["id"]))[0]
+        payload = dict(job.get("payload") or {})
+        job["status"] = "leased"
+        job["leased_until"] = now + timedelta(seconds=lease_seconds)
+        job["worker_id"] = worker_id
+        job["fail_reason"] = None
+        self._insert_audit(
+            session=session,
+            tenant_id=payload.get("tenant_id", "unknown"),
+            actor=f"worker:{worker_id}",
+            action="job_leased",
+            trace_id=payload.get("trace_id") or str(job["doc_id"]),
+            doc_id=str(job["doc_id"]),
+            job_id=job["id"],
+            job_type=job["job_type"],
+        )
+        return JobRecord(
+            id=job["id"],
+            doc_id=job["doc_id"],
+            job_type=job["job_type"],
+            payload=payload,
+            attempts=int(job.get("attempts") or 0),
+        )
+
+    def mark_completed(self, job_id: int) -> None:
+        session = self._session_factory()
+        try:
+            with session.begin():
+                session.execute(
+                    sa.update(models.jobs)
+                    .where(models.jobs.c.id == job_id)
+                    .values(
+                        status="completed",
+                        leased_until=None,
+                        worker_id=None,
+                        fail_reason=None,
+                    )
+                )
+        finally:
+            session.close()
+
+    def reschedule(self, job_id: int, attempts: int, next_run: datetime, fail_reason: str) -> None:
+        session = self._session_factory()
+        try:
+            with session.begin():
+                session.execute(
+                    sa.update(models.jobs)
+                    .where(models.jobs.c.id == job_id)
+                    .values(
+                        status="pending",
+                        attempts=attempts,
+                        run_at=next_run,
+                        leased_until=None,
+                        worker_id=None,
+                        fail_reason=fail_reason,
+                    )
+                )
+        finally:
+            session.close()
+
+    def mark_failed(self, job_id: int, attempts: int, fail_reason: str) -> None:
+        session = self._session_factory()
+        try:
+            with session.begin():
+                session.execute(
+                    sa.update(models.jobs)
+                    .where(models.jobs.c.id == job_id)
+                    .values(
+                        status="failed",
+                        attempts=attempts,
+                        leased_until=None,
+                        worker_id=None,
+                        fail_reason=fail_reason,
+                    )
+                )
+        finally:
+            session.close()
+
+    @staticmethod
+    def _insert_audit(
+        *,
+        session: Session,
+        tenant_id: str,
+        actor: str,
+        action: str,
+        trace_id: str,
+        doc_id: str,
+        job_id: int,
+        job_type: str,
+    ) -> None:
+        session.execute(
+            sa.insert(models.audit_log).values(
+                tenant_id=tenant_id,
+                actor=actor,
+                action=action,
+                obj_type="document",
+                obj_id=trace_id,
+                data={"doc_id": doc_id, "job_id": job_id, "job_type": job_type},
+            )
+        )
+
+
+class JobWorker:
+    def __init__(
+        self,
+        session_factory: sessionmaker[Session] | None,
+        *,
+        poll_seconds: float = POLL_SECONDS,
+        max_attempts: int = MAX_ATTEMPTS,
+        retry_delay_seconds: int = RETRY_DELAY_SECONDS,
+        max_backoff_seconds: int = MAX_BACKOFF_SECONDS,
+        lease_seconds: int = LEASE_SECONDS,
+        http_timeout: float = HTTP_TIMEOUT,
+        leshiy_url: str = LESHIY_URL,
+        worker_id: str | None = None,
+        clock: Callable[[], datetime] | None = None,
+        rand: random.Random | None = None,
+        repository: BaseJobRepository | None = None,
+    ) -> None:
+        if repository is None:
+            if session_factory is None:  # pragma: no cover - defensive guard
+                raise ValueError("session_factory required when repository is not provided")
+            repository = PostgresJobRepository(session_factory)
+
+        self._repo = repository
+        self._poll_seconds = poll_seconds
+        self._max_attempts = max(1, max_attempts)
+        self._retry_delay = max(1, retry_delay_seconds)
+        self._max_backoff = max_backoff_seconds
+        self._lease_seconds = max(5, lease_seconds)
+        self._http_timeout = http_timeout
+        self._leshiy_url = leshiy_url.rstrip("/")
+        self._worker_id = worker_id or os.getenv("WORKER_ID") or f"{socket.gethostname()}-{os.getpid()}"
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._rand = rand or random.Random()
+        self._jitter_factor = max(0.0, JITTER_FACTOR)
+        self._stopped = False
+
+    def stop(self) -> None:
+        self._stopped = True
+
+    async def run_forever(self) -> None:
+        logger.info(
+            "worker_started",
+            worker_id=self._worker_id,
+            poll_seconds=self._poll_seconds,
+            max_attempts=self._max_attempts,
+            lease_seconds=self._lease_seconds,
+        )
+        while not self._stopped:
+            processed = await self.process_once()
+            if not processed:
+                await asyncio.sleep(self._poll_seconds)
+        logger.info("worker_stopped", worker_id=self._worker_id)
+
+    async def process_once(self) -> bool:
+        now = self._clock()
+        try:
+            job = self._repo.lease_job(now, self._worker_id, self._lease_seconds)
+        except Exception as exc:  # pragma: no cover - defensive guard
+            logger.exception("job_acquire_failed", error=str(exc))
+            return False
+
+        if not job:
+            return False
+
+        await self._process_job(job)
+        return True
+
+    async def _process_job(self, job: JobRecord) -> None:
+        try:
+            if job.job_type == "leshiy_vet":
+                await self._process_leshiy_job(job)
+            else:
+                raise ValueError(f"unsupported_job_type:{job.job_type}")
+        except Exception as exc:
+            self._handle_failure(job, exc)
+        else:
+            self._repo.mark_completed(job.id)
+            logger.info("job_completed", job_id=job.id, job_type=job.job_type)
+
+    async def _process_leshiy_job(self, job: JobRecord) -> None:
+        doc_id = job.payload.get("doc_id")
+        tenant_id = job.payload.get("tenant_id")
+        if not doc_id or not tenant_id:
+            raise ValueError("leshiy_vet payload missing doc_id or tenant_id")
+
+        logger.info("leshiy_call_started", job_id=job.id, doc_id=doc_id)
+        async with httpx.AsyncClient(timeout=self._http_timeout) as client:
+            response = await client.post(f"{self._leshiy_url}/vet/{doc_id}", json={"tenant_id": tenant_id})
+            response.raise_for_status()
+        logger.info("leshiy_call_finished", job_id=job.id, doc_id=doc_id, status_code=response.status_code)
+
+    def _handle_failure(self, job: JobRecord, error: Exception) -> None:
+        attempts = job.attempts + 1
+        fail_reason = str(error)[:500]
+        if attempts >= self._max_attempts:
+            self._repo.mark_failed(job.id, attempts, fail_reason)
+            logger.error(
+                "job_failed_permanently",
+                job_id=job.id,
+                job_type=job.job_type,
+                attempts=attempts,
+                error=fail_reason,
+            )
+            return
+
+        delay = min(self._retry_delay * (2 ** (attempts - 1)), self._max_backoff)
+        jitter_window = delay * self._jitter_factor
+        jitter = self._rand.uniform(0, jitter_window) if jitter_window > 0 else 0.0
+        next_run = self._clock() + timedelta(seconds=delay + jitter)
+        self._repo.reschedule(job.id, attempts, next_run, fail_reason)
+        logger.warning(
+            "job_retry_scheduled",
+            job_id=job.id,
+            job_type=job.job_type,
+            attempts=attempts,
+            next_run=next_run.isoformat(),
+            error=fail_reason,
+        )
+
+
+async def main() -> None:
+    session_factory = get_sessionmaker(os.getenv("DATABASE_URL"))
+    worker = JobWorker(session_factory)
+    loop = asyncio.get_running_loop()
+    stop_event = asyncio.Event()
+
+    def _handle_signal(signame: str) -> None:
+        logger.info("worker_signal_received", signal=signame)
+        worker.stop()
+        stop_event.set()
+
+    for signame in ("SIGINT", "SIGTERM"):
+        try:
+            loop.add_signal_handler(getattr(signal, signame), _handle_signal, signame)
+        except NotImplementedError:  # pragma: no cover - platform limitation
+            signal.signal(getattr(signal, signame), lambda *_: _handle_signal(signame))
+
+    worker_task = asyncio.create_task(worker.run_forever())
+    await stop_event.wait()
+    await worker_task
+
+
+if __name__ == "__main__":  # pragma: no cover - script entrypoint
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:  # pragma: no cover - graceful shutdown
+        logger.info("worker_shutdown")
