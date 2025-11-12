@@ -30,6 +30,7 @@ services:
       STAGE: local
       MAX_PENDING_PER_TENANT: ${MAX_PENDING_PER_TENANT:-100}
       MAX_PENDING_GLOBAL: ${MAX_PENDING_GLOBAL:-10000}
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-dev-admin}
     ports:
       - "${GATEWAY_PORT:-8000}:80"
     depends_on:
@@ -80,6 +81,8 @@ services:
       SERVICE_NAME: svarok
       STAGE: local
       ADMIN_TOKEN: ${ADMIN_TOKEN:-dev-admin}
+    ports:
+      - "${SVAROK_PORT:-8081}:80"
     depends_on:
       - postgres
 

@@ -21,7 +21,7 @@ mimetypes.add_type(
     strict=False,
 )
 
-from fastapi import File, FastAPI, Form, HTTPException, Request, UploadFile
+from fastapi import File, FastAPI, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -54,6 +54,7 @@ logger = get_logger("gateway")
 SessionLocal: sessionmaker[Session] = get_sessionmaker(os.getenv("DATABASE_URL"))
 SVAROK_URL = os.getenv("SVAROK_URL", "http://svarok:80").rstrip("/")
 SVAROK_TIMEOUT = float(os.getenv("GATEWAY_SVAROK_TIMEOUT", "5"))
+ADMIN_TOKEN = os.getenv("ADMIN_TOKEN", "dev-admin")
 
 _BASE_DIR = Path(__file__).resolve().parent
 _UI_DIR = _BASE_DIR / "ui"
@@ -97,6 +98,23 @@ class TokenBucketLimiter:
 
 
 _status_limiter = TokenBucketLimiter(rate_per_sec=5.0, burst=10, ttl_seconds=120)
+_OPS_DEFAULT_LIMIT = 250
+_OPS_MAX_LIMIT = 5000
+_RECENT_DOC_ACTIONS = ("ingest_received", "duplicate_reingest", "decision_made")
+
+
+def _ops_headers() -> dict[str, str]:
+    token = (ADMIN_TOKEN or "").strip()
+    return {"X-Admin-Token": token} if token else {}
+
+
+def _ops_form_defaults() -> dict[str, Any]:
+    return {
+        "tenant": "",
+        "limit": _OPS_DEFAULT_LIMIT,
+        "include_poison": False,
+        "since": "",
+    }
 
 
 class HealthResponse(BaseModel):
@@ -223,35 +241,102 @@ def _queue_payload_for_status(row: dict[str, Any] | None, overview: QueueOvervie
     return queue_total, tenants, oldest_age
 
 
+def _recent_document_ids(session: Session, limit: int) -> list[uuid.UUID]:
+    stmt = (
+        sa.select(
+            models.audit_log.c.obj_id,
+            models.audit_log.c.created_at,
+            models.audit_log.c.action,
+            models.audit_log.c.obj_type,
+        )
+        .order_by(models.audit_log.c.created_at.desc())
+        .limit(limit * 20)
+    )
+    rows = session.execute(stmt).mappings().all()
+    filtered = [
+        row
+        for row in rows
+        if (row.get("obj_type") == "document" and (row.get("action") or "").strip() in _RECENT_DOC_ACTIONS)
+    ]
+    fallback_ts = datetime.min.replace(tzinfo=timezone.utc)
+    ordered_rows = sorted(filtered, key=lambda row: row.get("created_at") or fallback_ts, reverse=True)
+    unique: list[uuid.UUID] = []
+    seen: set[str] = set()
+    for row in ordered_rows:
+        obj_id = (row.get("obj_id") or "").strip()
+        if not obj_id or obj_id in seen:
+            continue
+        try:
+            doc_uuid = uuid.UUID(obj_id)
+        except ValueError:
+            continue
+        seen.add(obj_id)
+        unique.append(doc_uuid)
+        if len(unique) >= limit:
+            break
+    return unique
+
+
+def _fallback_recent_doc_ids(session: Session, limit: int) -> list[uuid.UUID]:
+    rows = (
+        session.execute(
+            sa.select(models.documents.c.id)
+            .order_by(models.documents.c.created_at.desc())
+            .limit(limit)
+        )
+        .mappings()
+        .all()
+    )
+    doc_ids: list[uuid.UUID] = []
+    for row in rows:
+        value = row.get("id")
+        if isinstance(value, uuid.UUID):
+            doc_ids.append(value)
+            continue
+        try:
+            doc_ids.append(uuid.UUID(str(value)))
+        except (TypeError, ValueError):
+            continue
+    return doc_ids
+
+
 def _fetch_recent_documents(limit: int = 10) -> list[dict[str, Any]]:
+    safe_limit = max(1, limit)
     session: Session = SessionLocal()
     try:
+        doc_ids = _recent_document_ids(session, safe_limit)
+        if not doc_ids:
+            doc_ids = _fallback_recent_doc_ids(session, safe_limit)
+        if not doc_ids:
+            return []
         size_subquery = (
             sa.select(sa.func.octet_length(models.document_blobs.c.content))
             .where(models.document_blobs.c.doc_id == models.documents.c.id)
             .scalar_subquery()
         )
-        rows = (
-            session.execute(
-                sa.select(
-                    models.documents.c.id,
-                    models.documents.c.created_at,
-                    models.documents.c.status,
-                    models.documents.c.reason_code,
-                    models.documents.c.mime,
-                    sa.func.coalesce(size_subquery, 0).label("size"),
-                )
-                .order_by(models.documents.c.created_at.desc())
-                .limit(limit)
-            )
-            .mappings()
-            .all()
+        stmt = sa.select(
+            models.documents.c.id,
+            models.documents.c.created_at,
+            models.documents.c.status,
+            models.documents.c.reason_code,
+            models.documents.c.mime,
+            sa.func.coalesce(size_subquery, 0).label("size"),
         )
+        if len(doc_ids) == 1:
+            stmt = stmt.where(models.documents.c.id == doc_ids[0])
+        else:
+            conditions = [models.documents.c.id == doc_id for doc_id in doc_ids]
+            stmt = stmt.where(sa.or_(*conditions))
+        rows = session.execute(stmt).mappings().all()
     finally:
         session.close()
 
+    row_by_id = {row["id"]: row for row in rows}
     documents: list[dict[str, Any]] = []
-    for row in rows:
+    for doc_id in doc_ids:
+        row = row_by_id.get(doc_id)
+        if not row:
+            continue
         created_at = row["created_at"]
         documents.append(
             {
@@ -358,9 +443,10 @@ async def _svarok_get(
     client: httpx.AsyncClient,
     path: str,
     params: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
 ) -> dict[str, Any] | None:
     try:
-        response = await client.get(path, params=params)
+        response = await client.get(path, params=params, headers=headers)
         response.raise_for_status()
         return response.json()
     except httpx.HTTPStatusError as exc:
@@ -373,6 +459,59 @@ async def _svarok_get(
     except Exception as exc:  # pragma: no cover - network edge
         logger.warning("svarok_get_error", path=path, error=str(exc))
     return None
+
+
+def _response_detail(response: httpx.Response | None) -> str:
+    if response is None:
+        return ""
+    detail_text = ""
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = None
+    if isinstance(payload, dict):
+        for key in ("detail", "message", "error", "reason"):
+            value = payload.get(key)
+            if isinstance(value, str) and value.strip():
+                detail_text = value.strip()
+                break
+        if not detail_text:
+            text_candidates = [str(value).strip() for value in payload.values() if isinstance(value, str)]
+            if text_candidates:
+                detail_text = text_candidates[0]
+    if not detail_text:
+        detail_text = (response.text or "").strip()
+    return detail_text[:200]
+
+
+async def _svarok_post(
+    client: httpx.AsyncClient,
+    path: str,
+    params: dict[str, Any] | None = None,
+    json_payload: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+) -> tuple[dict[str, Any] | None, str | None]:
+    try:
+        response = await client.post(path, params=params, json=json_payload, headers=headers)
+        response.raise_for_status()
+        if response.content:
+            return response.json(), None
+        return {}, None
+    except httpx.HTTPStatusError as exc:
+        detail_text = _response_detail(exc.response)
+        logger.warning(
+            "svarok_post_failed",
+            path=path,
+            status=exc.response.status_code,
+            detail=detail_text or (exc.response.text[:200] if exc.response else ""),
+        )
+        message = f"Svarok вернул {exc.response.status_code}"
+        if detail_text:
+            message = f"{message}: {detail_text}"
+        return None, message
+    except Exception as exc:  # pragma: no cover - edge
+        logger.warning("svarok_post_error", path=path, error=str(exc))
+        return None, "Svarok недоступен"
 
 
 def _redirect_with_flash(message: str, level: str) -> RedirectResponse:
@@ -388,6 +527,63 @@ def _event_data_payload(payload: dict[str, Any] | None) -> dict[str, Any]:
     return data
 
 
+def _ops_page_context(
+    summary: dict[str, Any] | None,
+    form: dict[str, Any],
+    *,
+    result: dict[str, Any] | None = None,
+    result_action: str | None = None,
+    error: str | None = None,
+) -> dict[str, Any]:
+    return {
+        "summary": summary,
+        "form": form,
+        "result": result,
+        "result_action": result_action,
+        "error": error,
+        "max_limit": _OPS_MAX_LIMIT,
+        "ops_ready": bool((ADMIN_TOKEN or "").strip()),
+    }
+
+
+async def _fetch_ops_summary(tenant: str | None = None) -> dict[str, Any] | None:
+    params = {"tenant": tenant} if tenant else None
+    async with httpx.AsyncClient(base_url=SVAROK_URL, timeout=SVAROK_TIMEOUT) as client:
+        return await _svarok_get(client, "/ops/queue", params=params, headers=_ops_headers())
+
+
+def _lookup_doc_uuid(session: Session, trace_uuid: uuid.UUID) -> uuid.UUID:
+    job_row = (
+        session.execute(
+            sa.select(models.jobs.c.doc_id)
+            .where(models.jobs.c.trace_id == trace_uuid)
+            .order_by(models.jobs.c.id.desc())
+            .limit(1)
+        )
+        .mappings()
+        .first()
+    )
+    return (job_row or {}).get("doc_id") or trace_uuid
+
+
+def _resolve_doc_id_from_trace(trace_id: str) -> str:
+    trace_value = trace_id.strip()
+    if not trace_value:
+        raise HTTPException(status_code=400, detail="trace_id_required")
+    try:
+        trace_uuid = uuid.UUID(trace_value)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="trace_id_invalid") from exc
+
+    session: Session = SessionLocal()
+    try:
+        doc_uuid = _lookup_doc_uuid(session, trace_uuid)
+    finally:
+        session.close()
+
+    return str(doc_uuid)
+
+
 def _load_replay_payload(trace_id: str) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
     try:
         trace_uuid = uuid.UUID(trace_id)
@@ -396,17 +592,7 @@ def _load_replay_payload(trace_id: str) -> tuple[dict[str, Any] | None, list[dic
 
     session: Session = SessionLocal()
     try:
-        job_row = (
-            session.execute(
-                sa.select(models.jobs.c.doc_id)
-                .where(models.jobs.c.trace_id == trace_uuid)
-                .order_by(models.jobs.c.id.desc())
-                .limit(1)
-            )
-            .mappings()
-            .first()
-        )
-        doc_uuid = (job_row or {}).get("doc_id") or trace_uuid
+        doc_uuid = _lookup_doc_uuid(session, trace_uuid)
 
         events = (
             session.execute(
@@ -590,6 +776,68 @@ async def jobs_page(request: Request) -> HTMLResponse:
     return templates.TemplateResponse(request, "jobs.html", context)
 
 
+@app.get("/ops", response_class=HTMLResponse)
+async def ops_page(request: Request) -> HTMLResponse:
+    tenant = (request.query_params.get("tenant") or "").strip()
+    summary = await _fetch_ops_summary(tenant=tenant or None)
+    form = _ops_form_defaults()
+    if tenant:
+        form["tenant"] = tenant
+    context = _ops_page_context(summary, form)
+    return templates.TemplateResponse(request, "ops.html", context)
+
+
+@app.post("/ops/batch-requeue", response_class=HTMLResponse)
+async def ops_batch_requeue(
+    request: Request,
+    action: str = Form("dry_run"),
+    tenant: str = Form(""),
+    limit: int = Form(_OPS_DEFAULT_LIMIT),
+    include_poison: bool = Form(False),
+    since: str = Form(""),
+) -> HTMLResponse:
+    tenant_value = tenant.strip()
+    since_value = since.strip()
+    dry_run = action != "apply"
+    safe_limit = max(1, min(limit, _OPS_MAX_LIMIT))
+    params: dict[str, Any] = {
+        "limit": safe_limit,
+        "dry_run": "true" if dry_run else "false",
+    }
+    if tenant_value:
+        params["tenant"] = tenant_value
+    if include_poison:
+        params["include_poison"] = "true"
+    if since_value:
+        params["since"] = since_value
+
+    result_payload: dict[str, Any] | None = None
+    error_message: str | None = None
+    async with httpx.AsyncClient(base_url=SVAROK_URL, timeout=SVAROK_TIMEOUT) as client:
+        result_payload, error_message = await _svarok_post(
+            client,
+            "/ops/jobs/requeue-failed",
+            params=params,
+            headers=_ops_headers(),
+        )
+
+    summary = await _fetch_ops_summary(tenant=tenant_value or None)
+    form = {
+        "tenant": tenant_value,
+        "limit": safe_limit,
+        "include_poison": include_poison,
+        "since": since_value,
+    }
+    context = _ops_page_context(
+        summary,
+        form,
+        result=result_payload,
+        result_action="dry_run" if dry_run else "apply",
+        error=error_message,
+    )
+    return templates.TemplateResponse(request, "ops.html", context)
+
+
 @app.post("/jobs/{job_id}/requeue")
 async def jobs_requeue_action(job_id: int) -> RedirectResponse:
     try:
@@ -684,3 +932,49 @@ async def replay_page(trace_id: str, request: Request) -> HTMLResponse:
     document, events = _load_replay_payload(trace_id)
     context = {"document": document, "events": events, "trace_id": trace_id}
     return templates.TemplateResponse(request, "replay.html", context)
+
+
+@app.get("/ops/doc/download")
+async def ops_doc_download(
+    doc_id: str = Query("", alias="doc_id"),
+    trace_id: str = Query("", alias="trace_id"),
+) -> Response:
+    doc_value = (doc_id or "").strip()
+    trace_value = (trace_id or "").strip()
+    if not doc_value and trace_value:
+        doc_value = _resolve_doc_id_from_trace(trace_value)
+    if not doc_value:
+        raise HTTPException(status_code=400, detail="doc_id_or_trace_required")
+    try:
+        uuid.UUID(doc_value)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="doc_id_invalid") from exc
+
+    headers = _ops_headers()
+    if not headers:
+        raise HTTPException(status_code=500, detail="admin_token_missing")
+
+    try:
+        async with httpx.AsyncClient(base_url=SVAROK_URL, timeout=SVAROK_TIMEOUT) as client:
+            response = await client.get(f"/ops/doc/{doc_value}/download", headers=headers)
+            response.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        detail = exc.response.text[:200] if exc.response else ""
+        logger.warning(
+            "ops_doc_download_failed",
+            doc_id=doc_value,
+            status=exc.response.status_code if exc.response else "unknown",
+            detail=detail,
+        )
+        raise HTTPException(status_code=exc.response.status_code, detail="ops_download_failed") from exc
+    except Exception as exc:  # pragma: no cover - network edge
+        logger.error("ops_doc_download_error", doc_id=doc_value, error=str(exc))
+        raise HTTPException(status_code=502, detail="svarok_unavailable") from exc
+
+    proxy = Response(
+        content=response.content,
+        media_type=response.headers.get("Content-Type", "application/octet-stream"),
+    )
+    disposition = response.headers.get("Content-Disposition")
+    proxy.headers["Content-Disposition"] = disposition or f'attachment; filename="{doc_value}.bin"'
+    return proxy

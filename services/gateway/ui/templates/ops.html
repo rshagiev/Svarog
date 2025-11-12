@@ -1,0 +1,224 @@
+{% extends "base.html" %}
+{% block title %}Ops · Svarok{% endblock %}
+{% block content %}
+<section class="panel">
+    <div class="panel-header">
+        <div>
+            <h1>Ops / Queue Control</h1>
+            <p class="muted">Страница демонстрирует, как Gateway проксирует Ops API: следим за глубиной очереди, повторно запускаем batch и скачиваем карантинные документы без перехода в CLI.</p>
+        </div>
+        <div class="panel-actions">
+            <button class="btn ghost" type="button" onclick="window.location.reload()">Обновить</button>
+        </div>
+    </div>
+    <div class="summary">
+        <div>
+            <span class="summary-label">Мониторим</span>
+            <span class="summary-value">Живую очередь jobs</span>
+            <p class="muted mono">GET /ops/queue</p>
+        </div>
+        <div>
+            <span class="summary-label">Действие</span>
+            <span class="summary-value">Batch requeue c dry-run</span>
+            <p class="muted mono">POST /ops/jobs/requeue-failed</p>
+        </div>
+        <div>
+            <span class="summary-label">Артефакт</span>
+            <span class="summary-value">Quarantine download</span>
+            <p class="muted mono">GET /ops/doc/&lt;doc_id&gt;/download</p>
+        </div>
+    </div>
+    <div style="margin-top: 12px;">
+        <h3>Демо-сценарий</h3>
+        <ol class="highlights">
+            <li><strong>Шаг 1 — наблюдаем backlog.</strong> Введите tenant (или оставьте пустым), расскажите, зачем вам нужна глубина очереди и её старение, покажите топ арендаторов.</li>
+            <li><strong>Шаг 2 — размораживаем обработку.</strong> Сначала Dry-run batch requeue, проговорите, сколько задач мы вернём и почему limit/poison важны, затем Apply и покажите падение Failed.</li>
+            <li><strong>Шаг 3 — завершаем расследование.</strong> Возьмите trace_id из UI или `/replay`, вставьте в блок скачивания — doc_id подставится автоматически, и вы скачаете карантин без SQL.</li>
+        </ol>
+        <div class="step-notes muted">
+            <p><strong>1.</strong> Демонстрируем, что Gateway снимает метрики прямо с /ops/queue — цифры меняются в реальном времени и помогают объяснить health ingest-а.</p>
+            <p><strong>2.</strong> Показываем управляемость: dry-run — это безопасная оценка, Apply — осознанное действие; акцентируйте, что include_poison требует явного согласия.</p>
+            <p><strong>3.</strong> Закрываем цикл расследования: trace_id — это единственное, что нужен оператору, чтобы получить исходный файл без доступа к БД.</p>
+        </div>
+    </div>
+    {% if not ops_ready %}
+        <div class="flash flash--warning">ADMIN_TOKEN не задан — проксирование Svarok /ops будет отклонено. Экспортируйте переменную перед демо.</div>
+    {% endif %}
+    {% if error %}
+        <div class="flash flash--error">{{ error }}</div>
+    {% endif %}
+    {% if summary %}
+        <h3>Очередь прямо сейчас</h3>
+        <p class="muted">Эти метрики приходят из Svarok /ops/queue и помогают быстро объяснить backpressure: сколько задач в каждом статусе, насколько старый самый древний pending, есть ли рост по конкретному арендатору.</p>
+        <div class="stats-grid">
+            <article>
+                <span class="stat-label">Pending</span>
+                <span class="stat-value">{{ summary.counts.pending }}</span>
+            </article>
+            <article>
+                <span class="stat-label">Leased</span>
+                <span class="stat-value">{{ summary.counts.leased }}</span>
+            </article>
+            <article>
+                <span class="stat-label">Failed</span>
+                <span class="stat-value">{{ summary.counts.failed }}</span>
+            </article>
+            <article>
+                <span class="stat-label">Failed poison</span>
+                <span class="stat-value">{{ summary.counts.failed_poison }}</span>
+            </article>
+            <article>
+                <span class="stat-label">Completed</span>
+                <span class="stat-value">{{ summary.counts.completed }}</span>
+            </article>
+            <article>
+                <span class="stat-label">Queue depth</span>
+                <span class="stat-value">{{ summary.queue_depth_total }}</span>
+            </article>
+            <article>
+                <span class="stat-label">Oldest pending, сек</span>
+                <span class="stat-value">{{ summary.oldest_pending_age_seconds if summary.oldest_pending_age_seconds is not none else "—" }}</span>
+            </article>
+        </div>
+        {% if summary.top_tenants %}
+        <p class="muted" style="margin-top: 12px;">Top tenants сортируются по количеству pending+leased. Поясните, что цифры помогают быстро локализовать арендатора, где застряла обработка.</p>
+        <div class="table-wrapper" style="margin-top: 12px;">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Tenant</th>
+                        <th>Pending</th>
+                        <th>Leased</th>
+                        <th>Total</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for tenant in summary.top_tenants %}
+                    <tr>
+                        <td>{{ tenant.tenant_id }}</td>
+                        <td>{{ tenant.pending }}</td>
+                        <td>{{ tenant.leased }}</td>
+                        <td>{{ tenant.total }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% else %}
+        <p class="muted">Нет активных арендаторов.</p>
+        {% endif %}
+        {% if summary.tenant %}
+        <div class="panel" style="margin-top: 16px;">
+            <div class="panel-header">
+                <div>
+                    <h3>Фильтр по арендатору</h3>
+                    <p class="muted">В URL можно передать ?tenant=demo — тогда блок наглядно показывает только этот tenant.</p>
+                </div>
+            </div>
+            <div class="stats-grid">
+                <article>
+                    <span class="stat-label">Tenant</span>
+                    <span class="stat-value">{{ summary.tenant.tenant_id }}</span>
+                </article>
+                <article>
+                    <span class="stat-label">Pending</span>
+                    <span class="stat-value">{{ summary.tenant.pending }}</span>
+                </article>
+                <article>
+                    <span class="stat-label">Leased</span>
+                    <span class="stat-value">{{ summary.tenant.leased }}</span>
+                </article>
+                <article>
+                    <span class="stat-label">Total</span>
+                    <span class="stat-value">{{ summary.tenant.total }}</span>
+                </article>
+            </div>
+        </div>
+        {% endif %}
+    {% else %}
+        <p class="muted">Svarok не ответил на /ops/queue. Убедитесь, что сервис поднят (`make dev-up`) и ADMIN_TOKEN совпадает с gateway/gateway.env.</p>
+    {% endif %}
+</section>
+
+<section class="panel">
+    <div class="panel-header">
+        <div>
+            <h2>Batch requeue</h2>
+            <p class="muted">Dry-run показывает потенциальный объём работ, Apply делает тот же запрос без `dry_run`. Это лучший способ продемонстрировать, как мы размораживаем очередь.</p>
+        </div>
+    </div>
+    <p class="muted">Сценарий для демо: ограничьте limit (10–20), включите poison, сделайте dry-run, покажите список `job_ids`, затем нажмите Apply и вернитесь на верхний блок, чтобы увидеть, как тает Failed.</p>
+    <div class="info-callout">
+        <p><strong>Dry-run</strong> считает кандидатов и пишет audit, но не трогает статусы. Это ответ на вопрос «что произойдёт, если нажму Apply?».</p>
+        <p><strong>Apply</strong> повторяет тот же запрос без `dry_run` и реально переводит `failed/failed_poison → pending`, что сразу видно в блоке «Очередь прямо сейчас».</p>
+        <p><strong>Limit (1..{{ max_limit }})</strong> задаёт верхнюю границу одного размораживания: можно показать разницу между аккуратным limit=10 и агрессивным limit=200.</p>
+        <p><strong>Since</strong> фильтрует по дате создания job. Демонстрирует selective requeue — например, «только последние 60 минут».</p>
+        <p><strong>Include poison</strong> требует явного согласия на работу с `failed_poison`. Dry-run помогает показать, сколько задач добавится при включении переключателя.</p>
+    </div>
+    {% if result %}
+        {% if result_action == "dry_run" %}
+            <div class="flash flash--warning">Dry-run: найдено {{ result.matched }}, будет requeue {{ result.would_requeue }} задач.</div>
+        {% else %}
+            <div class="flash flash--success">Requeue применён: {{ result.requeued }} задач. {% if result.job_ids %}Job IDs: {{ result.job_ids|join(', ') }}{% endif %}</div>
+        {% endif %}
+    {% endif %}
+    <ol class="highlights">
+        <li><strong>Tenant</strong> — оставьте пустым, если хотите показать глобальную чистку очереди.</li>
+        <li><strong>Limit</strong> — верхняя граница задач за один вызов, хорошо работает 10/20/50.</li>
+        <li><strong>Since</strong> — ISO-8601 метка, помогает рассказать историю «перезапустили только свежие фейлы за последний час».</li>
+        <li><strong>Include poison</strong> — переключатель демонстрирует, что мы явно решаемся трогать poison.</li>
+    </ol>
+    <pre class="mono" style="background:#f9fafb;border-radius:12px;padding:12px 16px;margin-bottom:16px;white-space:pre-wrap;">curl -X POST -H "X-Admin-Token: dev-admin" \
+  "http://localhost:8080/ops/jobs/requeue-failed?limit=20&amp;include_poison=true&amp;dry_run=true"</pre>
+    <form method="post" action="/ops/batch-requeue" class="form ops-form">
+        <label>
+            Tenant (опционально)
+            <span class="muted">Пример: demo — тогда верхний блок покажет отдельную карточку tenant.</span>
+            <input type="text" name="tenant" value="{{ form.tenant }}" placeholder="demo">
+        </label>
+        <label>
+            Limit
+            <span class="muted">1..{{ max_limit }}; реальный API не примет значения выше {{ max_limit }}.</span>
+            <input type="number" min="1" max="{{ max_limit }}" name="limit" value="{{ form.limit }}">
+        </label>
+        <label>
+            Since (ISO-8601, опционально)
+            <span class="muted">Заполните, чтобы показать selective requeue (например, только за последний час).</span>
+            <input type="text" name="since" placeholder="2025-05-10T12:00:00Z" value="{{ form.since }}">
+        </label>
+        <label class="checkbox-field">
+            <input type="checkbox" name="include_poison" value="true" {% if form.include_poison %}checked{% endif %}>
+            Include poison
+        </label>
+        <div class="form-actions">
+            <button class="btn ghost" type="submit" name="action" value="dry_run">Dry-run</button>
+            <button class="btn" type="submit" name="action" value="apply">Apply</button>
+        </div>
+    </form>
+</section>
+
+<section class="panel narrow">
+    <div class="panel-header">
+        <div>
+            <h2>Скачать карантин</h2>
+            <p class="muted">Прокси до /ops/doc/&lt;doc_id&gt;/download. Это финальный штрих демонстрации расследования: нашли документ → скачали копию без захода в базу.</p>
+        </div>
+    </div>
+    <p class="muted">Вставьте trace_id — мы сами резолвим doc_id через jobs и скачиваем тот же blob, что хранится в `document_blobs`. Gateway просто проксирует `/ops/doc/<doc_id>/download`, поэтому файл приезжает как `<doc_id>.bin`; нужно исходное расширение (DOCX/PDF/TXT) — переименовали и передали дальше. Поле doc_id оставлено для ручного ввода, если идентификатор уже известен.</p>
+    <form method="get" action="/ops/doc/download" class="form">
+        <label>
+            Trace ID (опционально)
+            <span class="muted">Вставьте значение из `/replay/&lt;trace&gt;` или UI — мы резолвим doc_id автоматически.</span>
+            <input type="text" name="trace_id" placeholder="3f0e...">
+        </label>
+        <label>
+            Doc ID (UUID)
+            <span class="muted">Заполните, если знаете doc_id заранее или хотите переопределить автоматический поиск.</span>
+            <input type="text" name="doc_id" placeholder="f2c3...">
+        </label>
+        <div class="form-actions">
+            <button class="btn" type="submit">Скачать</button>
+        </div>
+    </form>
+</section>
+{% endblock %}

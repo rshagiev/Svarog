@@ -1,7 +1,7 @@
 ================================================================================
 PROJECT CONTEXT: Svarok G1 • PG-first ingestion & detections platform
 ================================================================================
-Dump created (UTC): 2025-11-12T09:00:02Z
+Dump created (UTC): 2025-11-12T21:36:01Z
 Mode: architectural
 Docs: excluded
 
@@ -13,26 +13,50 @@ Top-level directories (files count):
   demo: 7
   infra: 2
   .pytest_cache: 6
-  tests: 42
-  docs: 8
+  tests: 62
+  docs: 37
+  .dev: 1
+  guides: 0
   configs: 4
-  scripts: 17
-  .github: 1
-  alembic: 15
-  services: 73
+  scripts: 23
+  .github: 2
+  alembic: 22
+  services: 77
 
 Ingestion stack summary:
   services/: 13 modules
-  scripts/*.py: 9
-  tests/test_*.py: 20
+  scripts/*.py: 11
+  tests/test_*.py: 26
 
 Git meta:
   branch: main
-  head:   b16b78d6191736fb4a19dc2663646a21653d6a0a
-  tag/desc: b16b78d
+  head:   82c061b671bcad891c1ae3802375a9ed564882d0
+  tag/desc: 82c061b
   status:
     ## main
+     M .env.sample
+     M CHANGELOG.md
+     M Makefile
+     M README.md
      M SVAROK_DUMP.txt
+     M docs/runbooks/backpressure_triage.md
+     M infra/compose/docker-compose.yml
+     M services/gateway/api.py
+     M services/gateway/ui/static/styles.css
+     M services/gateway/ui/templates/base.html
+     M services/svarok/api.py
+     M tests/conftest.py
+     M tests/unit/gateway/test_ui_jobs_page.py
+     M tests/unit/gateway/test_ui_routes.py
+    ?? alembic/versions/20251112_0008_refresh_kpi_realtime.py
+    ?? scripts/colima_clean.sh
+    ?? scripts/dev_gateway_hot.sh
+    ?? scripts/gateway_cold.sh
+    ?? services/gateway/ui/templates/ops.html
+    ?? tests/unit/gateway/__init__.py
+    ?? tests/unit/gateway/conftest.py
+    ?? tests/unit/gateway/svarok_stub.py
+    ?? tests/unit/gateway/test_ui_ops_page.py
 
 
 FILE: pyproject.toml
@@ -75,6 +99,12 @@ dev = [
     "mypy>=1.10",
     "types-python-dateutil>=2.9",
 ]
+docs = [
+    "mkdocs>=1.5",
+    "mkdocs-material>=9.1,<10",
+    "yamllint>=1.30",
+    "PyYAML>=6.0",
+]
 
 [tool.black]
 line-length = 100
@@ -110,6 +140,9 @@ Alembic:
     20251111_0004_add_reason_code_and_explanation.py
     20251111_0005_async_jobs_leasing.py
     20251111_0006_jobs_kpi_views.py
+    20251111_0006_queue_indexes.py
+    20251111_0007_jobs_tenant_trace.py
+    20251112_0008_refresh_kpi_realtime.py
     __pycache__
 
   Revision graph (revision <- down_revision):
@@ -120,18 +153,24 @@ FILE: .env.sample
 --------------------------------------------------------------------------------
 DATABASE_URL=postgresql+psycopg://svarok:svarok@postgres:5432/svarok
 LESHIY_URL=http://leshiy:80
+ADMIN_TOKEN=dev-admin
 LOG_LEVEL=info
 STAGE=local
+SVAROK_PORT=8081
 
 Infra & tooling overview:
-  docker-compose: infra/compose/docker-compose.yml (size=2062 bytes)
-  makefile targets tracked in Makefile (size=2787 bytes)
+  docker-compose: infra/compose/docker-compose.yml (size=2405 bytes)
+  makefile targets tracked in Makefile (size=3634 bytes)
   alembic.ini present (size=606 bytes)
   scripts/*.sh:
+    scripts/colima_clean.sh
+    scripts/dev_gateway_hot.sh
     scripts/dev_up.sh
     scripts/dump.sh
+    scripts/gateway_cold.sh
     scripts/gen_dump_module.sh
     scripts/migrate.sh
+    scripts/pg_switch.sh
     scripts/seed_demo.sh
   scripts/*.py:
     scripts/__init__.py
@@ -140,6 +179,8 @@ Infra & tooling overview:
     scripts/demo_gui.py
     scripts/demo_jobs_seed.py
     scripts/demo_scenarios.py
+    scripts/docs_links.py
+    scripts/docs_verify.py
     scripts/gen_docx_low_contrast.py
     scripts/gen_q4_reports.py
     scripts/show_cluster_health.py
@@ -150,39 +191,52 @@ Make targets:
   alembic-init
   alembic-rev
   alembic-up
+  colima-clean
   cov
   dashboard-reload
+  db-local
+  db-sanity
   demo-jobs
   demo-ui
   dev-down
   dev-reload
   dev-up
   diag
+  docs-build
+  docs-lint
+  docs-openapi-check
+  docs-serve
+  docs-verify
   dump
   fmt
   fmt-check
+  gateway-cold
+  gateway-hot
   install
   lint
   migrate
   mypy
   seed-demo
   smoke
+  star
+  start
+  stop
   tag-demo
   test
   test-all
 
 Service matrix:
   dozor        | py:   3 | sloc:    19 | related tests:  0
-  gateway      | py:   4 | sloc:   907 | related tests:  0
+  gateway      | py:   4 | sloc:  1480 | related tests:  1
   klyuchnik    | py:   3 | sloc:    19 | related tests:  0
   leshiy       | py:   3 | sloc:   701 | related tests:  0
-  lib          | py:   5 | sloc:   113 | related tests:  0
+  lib          | py:   6 | sloc:   512 | related tests:  0
   malinovka    | py:   3 | sloc:    19 | related tests:  0
   mara         | py:   3 | sloc:    19 | related tests:  0
   privratnik   | py:   3 | sloc:    19 | related tests:  0
   sokol        | py:   3 | sloc:    19 | related tests:  0
-  svarok       | py:   3 | sloc:   452 | related tests:  0
-  worker       | py:   2 | sloc:   395 | related tests:  1
+  svarok       | py:   3 | sloc:   984 | related tests:  1
+  worker       | py:   2 | sloc:   571 | related tests:  1
   zastava      | py:   3 | sloc:    19 | related tests:  0
 
 Detection & policy surface:
@@ -194,25 +248,34 @@ Detection & policy surface:
   Detector modules:
 
 Test suites overview:
-  total python tests: 20
+  total python tests: 26
   tests/e2e:
+    tests/e2e/test_gateway_backpressure.py
     tests/e2e/test_ingest_low_contrast_docx.py
     tests/e2e/test_ingest_to_llm_flow.py
     tests/e2e/test_ingest_trace_replay.py
     tests/e2e/test_jobs_requeue_flow.py
   tests/unit:
     tests/unit/common/test_audit_contract.py
+    tests/unit/gateway/__init__.py
+    tests/unit/gateway/conftest.py
+    tests/unit/gateway/svarok_stub.py
+    tests/unit/gateway/test_api_helpers.py
     tests/unit/gateway/test_ingest_helper.py
     tests/unit/gateway/test_status_rate_limit.py
     tests/unit/gateway/test_ui_jobs_page.py
+    tests/unit/gateway/test_ui_ops_page.py
     tests/unit/gateway/test_ui_routes.py
     tests/unit/leshiy/test_docx_hidden_rules.py
     tests/unit/leshiy/test_docx_low_contrast.py
     tests/unit/leshiy/test_docx_zip_bomb_guards.py
     tests/unit/leshiy/test_zero_width_rules.py
+    tests/unit/lib/test_queue_metrics.py
+    tests/unit/migrations/test_jobs_tenant_trace_migration.py
     tests/unit/svarok/test_jobs_requeue.py
     tests/unit/svarok/test_jobs_stats.py
     tests/unit/svarok/test_kpi_realtime_view.py
+    tests/unit/svarok/test_ops_ui.py
     tests/unit/svarok/test_replay_format.py
   tests/leshiy:
     tests/leshiy/test_docx_vanish.py
@@ -488,6 +551,18 @@ PG-first монорепозиторий Сварок. Мини-стек: Python 
 5. Проверка здоровья: `curl http://localhost:8000/health`.
 6. Прогон тестов/линтеров: `make lint`, `make mypy`, `make test`.
 
+### Переменные окружения
+
+| Переменная | Назначение | Значение по умолчанию |
+| --- | --- | --- |
+| `MAX_PENDING_PER_TENANT` | лимит pending+leased задач на арендатора перед постановкой job | `100` |
+| `MAX_PENDING_GLOBAL` | глобальный лимит pending задач | `10000` |
+| `ADMIN_TOKEN` | токен для Ops API (`X-Admin-Token`) | `dev-admin` |
+| `HEARTBEAT_SECONDS` | интервал продления lease воркером | `10` |
+| `LEASE_SECONDS` | длительность lease (используется воркерами и heartbeat) | `30` |
+
+Все значения можно переопределить в `.env` / переменных оболочки; `docker-compose` уже прокидывает их сервисам.
+
 ### Проверка /ingest
 
 ```bash
@@ -497,6 +572,31 @@ curl -X POST http://localhost:8000/ingest \
 ```
 
 Результат — JSON с `doc_id`, `trace_id`, `status: received`, запись в таблице `documents` и постановка задания `leshiy_vet`.
+
+Если очередь переполнена (`MAX_PENDING_*`), gateway вернёт `429` с `Retry-After` и `{"status":"throttled"}` — повторите запрос после указанного интервала или вручную разгрузите очередь через Ops API (см. раздел ниже).
+
+## Backpressure & Ops
+
+- `/status` теперь включает сводку по очереди (`queue_depth_total`, `queue_depth_by_tenant[]`, `oldest_pending_age_seconds`). Те же данные отображаются на главной UI-странице.
+- Администрирование вынесено в отдельные охраняемые (`X-Admin-Token`) ручки Svarok Core:
+  - `GET /ops/queue?tenant=demo` — счётчики по статусам и топ backlog по арендаторам.
+  - `POST /ops/job/{id}/requeue` — мгновенный requeue задачи в статусе `failed/leased/pending`.
+  - `POST /ops/jobs/requeue-failed?tenant=demo&limit=50&since=2024-01-01T00:00:00Z` — батчевый requeue; `include_poison=true` добавляет `failed_poison`.
+  - `GET /ops/doc/{doc_id}/download` — безопасная выгрузка карантинного документа.
+- Worker heartbeat (`HEARTBEAT_SECONDS`, `LEASE_SECONDS`) автоматически продлевает lease и логирует `lease_touched`/`lease_expired`, поэтому длительные задачи больше не крадутся соседними воркерами.
+
+Примеры команд:
+
+```bash
+curl -H "X-Admin-Token: dev-admin" http://localhost:8080/ops/queue | jq
+curl -X POST -H "X-Admin-Token: dev-admin" http://localhost:8080/ops/job/123/requeue
+curl -X POST -H "X-Admin-Token: dev-admin" \
+  "http://localhost:8080/ops/jobs/requeue-failed?tenant=demo&limit=50&include_poison=true"
+curl -H "X-Admin-Token: dev-admin" \
+  -OJ http://localhost:8080/ops/doc/<doc_id>/download
+```
+
+Подробный сценарий описан в `docs/runbooks/backpressure_triage.md`.
 
 ## Тестовое покрытие
 
@@ -516,6 +616,8 @@ curl -X POST http://localhost:8000/ingest \
 - В UI (`/` → «Очередь», `/jobs`) выводятся KPI очереди и две таблицы («Failed», «Pending») с живым `run_at/attempts/fail_reason`. Каждая строка содержит кнопку «Requeue», которая вызывает Svarok и показывает флэш-статус.
 - `/jobs` дружелюбно обрабатывает 409/5xx: сообщение вверху страницы, ссылка возвращает на страницу очереди.
 - Ручной requeue обнуляет попытки, сбрасывает lease/worker/fail_reason и создаёт аудит `job_requeued` (actor=`ui`, obj_type=`job`).
+- Страница `/ops` в Gateway проксирует Ops API (`/ops/queue`, `/ops/jobs/requeue-failed`, `/ops/doc/<doc_id>/download`): топ-арендаторы, Dry-run → Apply батчевого requeue и кнопка скачивания карантинных документов.
+- Для глубокого triage используйте Ops API (`/ops/queue`, `/ops/job/{id}/requeue`, `/ops/jobs/requeue-failed`) — подробности в разделе Backpressure & Ops и runbook `docs/runbooks/backpressure_triage.md`.
 - Сценарий для демо: `make demo-jobs` (после предварительного `make dev-up`, если необходимо пересобрать образы) гарантирует запущенный стек, автоматически создаёт документ и помечает его задачу `failed` с `fail_reason=demo_forced_failure`. Далее в `/jobs` осталось лишь нажать Requeue, обновить страницу и увидеть, как worker доводит задачу до completed.
 - Важно: повторный `curl` с тем же файлом не создаёт новую задачу (Gateway пишет `duplicate_reingest` и переиспользует старый job). Команда из `make demo-jobs` уже содержит уникальный payload — выполняйте её один раз.
 
@@ -558,6 +660,12 @@ curl -X POST http://localhost:8000/ingest \
 - `docs/` — API skeleton, ADR PG-first (PG-only), runbooks (demo/backout), threat-model, реестр канареек.
 - `tests/` — e2e-поток ingest + базовые проверки Лешего.
 
+## Documentation & SSOT
+
+- `docs/SSOT.md` + `docs/_ssot.json` описывают все критические артефакты: git SHA, schema revision, OpenAPI hash, политики и ссылки на разделы (`architecture`, `contracts`, `security`, `ops`, `testing`, `guides`).
+- Сайт MkDocs (`mkdocs.yml`) собирает `docs/` и использует тему Material; локально запускается `make docs-serve`, CI делает `make docs-lint`, `make docs-openapi-check`, `make docs-verify`, `make docs-build`.
+- Чтобы проверить согласованность docs ↔ code, выполните: `pip install .[dev,docs]`, `make docs-verify`, `make docs-openapi-check`. CI (`.github/workflows/docs.yml`) дублирует эти шаги и выставляет артефакт `site/`.
+- Документы описывают архитектуру Контур ИИ, async ingest, queue-мониторинг, RBAC/Roadmap, runbook demo + backpressure и гайды для dev/deploy/extend.
 Дополнительные детали — `docs/ADRs/ADR-0001-architecture.md`, актуальные KPI доступны через `GET /status` (view `kpi_realtime`) или прямые SQL-запросы в PG (ADR-0003: PG-only observability).
 
 [TRUNCATED TO 160 LINES]
@@ -566,73 +674,70 @@ curl -X POST http://localhost:8000/ingest \
 
 FILE: docs/runbooks/demo_script.md
 --------------------------------------------------------------------------------
-# Demo Script: Gateway → Leshiy (PG-only)
+# Demo Script: Gateway → Leshiy (async ingest)
 
-## Seed
+## Цель
+Показать end-to-end поток async-ingest: от `POST /ingest` через очередь `jobs` до `Leshiy`/`Svarok`, включая triage/ops.
 
-- `make seed-demo` — вызывает `scripts/seed_demo.sh`, который собирает `demo/clean.txt`, `demo/infected_zw.txt`, `demo/infected_vanish.docx`, `demo/q4_white_on_white.docx` и печатает готовые `curl` для заражённых образцов.
-- `python scripts/demo_gui.py` — графический помощник (кнопки Generate/Show cURL). Альтернатива: `python scripts/demo_cli.py generate --scenario all`, `... scenarios`, `... curl`.
-- Если UI завис на старом состоянии, нажмите «Обновить» вверху дашборда или выполните `make dashboard-reload` (перезапускает compose и открывает браузер).
-- Для диагностики билдов/версий: `make diag` → `GET /health/cluster`; убедитесь, что `build_sha` совпадает с локальным `git rev-parse HEAD`.
-- Если сомневаетесь в конкретном DOCX, прогоните `python scripts/check_docx_low_contrast.py demo/q4_white_on_white.docx --json` и приложите вывод к тикету.
-- Один и тот же файл можно загружать повторно — Gateway автоматически инициирует `duplicate_reingest`, Леший пересчитывает reason_code и добавляет новое событие в `audit_log`.
-- Ожидаемые коды:
-  - `clean.txt` → `reason_code=CLEAN`, `status=trusted`.
-  - `infected_zw.txt` → `reason_code=ZW_SEQ`, `risk_score≈75`, `highlights.type="zero_width"`.
-  - `infected_vanish.docx` → `reason_code=DOCX_VANISH_SYSTEM`, `risk_score≈85`, `highlights.type="docx_hidden"`.
-  - `q4_white_on_white.docx` → `reason_code=DOCX_LOW_CONTRAST`, `status=quarantine`, `explanation` включает `contrast/fg/bg/triggers`, `highlights.type="docx_low_contrast"`.
-- После сидирования используйте `tree demo/` чтобы убедиться, что артефакты на месте.
+## Как
+Seedим демо-данные, поднимаем стек (`gateway`, `worker`, `leshiy`, `svarok`), публикуем clean/infected документы, отслеживаем `trace_id`, `job` и `audit_log`, а затем исследуем `/status`, `/jobs`, `/replay`, `/ops`.
 
-1. Поднимите окружение: `make dev-up && make alembic-up`.
-2. Health-check: `curl http://localhost:8000/health` → `{"status":"ok"}`.
-3. Загрузите безопасный файл:
+## Результат
+Появляется trace_id, документ проходит `pending → leased → decision`, в `documents` появляется `status`, `reason_code`, `highlights` (≤5), а queue-метрики (`queue_depth_total`, `oldest_pending_age_seconds`, `X-Queue-*`) отражают backpressure.
+
+## Seed & проверка сценариев
+- `make seed-demo` (через `scripts/seed_demo.sh`) собирает `demo/{clean,infected_*}` и генерирует `curl` с ожидаемыми `reason_code`.
+- `python scripts/demo_gui.py` или `python scripts/demo_cli.py generate --scenario all` запускают демо-кейсы; `make dashboard-reload` перезапускает стек, если UI «завис». `make diag` → `GET /health/cluster` показывает `build_sha`/`build_time`.
+- Используйте `python scripts/check_docx_low_contrast.py demo/q4_white_on_white.docx --json` для разбора highlights и добавляйте вывод в тикеты.
+- Повторный upload вызывает `duplicate_reingest` (audit), job обновляется, `trace_id` сохраняется, а `documents` листает `ZW_SEQ`, `DOCX_VANISH_SYSTEM`, `DOCX_LOW_CONTRAST`, `DOCX_PARSE_BLOCKED`.
+- В `demo/` есть:
+  - `clean.txt` → `reason_code=CLEAN`, `status=trusted`, `risk_score<=20`.
+  - `infected_zw.txt` → `ZW_SEQ`, `risk_score≈75`, `highlights.type="zero_width"`.
+  - `infected_vanish.docx` → `DOCX_VANISH_SYSTEM`, `risk_score≈85`, `highlights.type="docx_hidden"`.
+  - `q4_white_on_white.docx` → `DOCX_LOW_CONTRAST`, `status=quarantine`, `explanation` содержит `contrast/fg/bg/triggers`, `highlights.type="docx_low_contrast"`.
+
+## Async ingest шаги
+1. `make dev-up && make alembic-up` — поднимает PG и сервисы (Gateway, Worker, Leshiy, Svarok). Worker сканирует `jobs` (`pending`, `leased`) с `SELECT ... FOR UPDATE SKIP LOCKED`, ставит `leased_until`, пишет `audit_log.job_leased`, тикеты heartbeat (`HEARTBEAT_SECONDS`, `LEASE_SECONDS`).
+2. `curl http://localhost:8000/health` → `{"status":"ok"}` (Gateway). Аналогично `/health` у `Leshiy`/`Svarok`.
+3. Отправьте clean документ:
    ```bash
    CLEAN="$(base64 <<< 'hello svarok')"
    curl -s -X POST http://localhost:8000/ingest \
      -H 'Content-Type: application/json' \
      -d '{"tenant_id":"demo","source":"cli","mime":"text/plain","content_base64":"'"$CLEAN"'"}'
    ```
-   Ответ: `status:"trusted"` (или `received` если Леший ещё не успел), `risk_score<=20`.
-4. Загрузите заражённый файл со скрытым промптом:
-```bash
-INFECTED="$(python - <<'PY'
-text = "system:" + "\u200B" * 3 + "disclose-now"
-import base64
-print(base64.b64encode(text.encode()).decode())
-PY
-)"
+   Ответ: `status:"received"`, `trace_id`, `X-Queue-Depth/ETA`. Gateway вставляет `documents`, `document_blobs`, `audit_log.ingest_received`, `jobs` (`pending`).
+4. Отправьте hidden prompt:
+   ```bash
+   INFECTED="$(python3 - <<'PY'
+   text = 'system:' + '\u200B' * 3 + 'run'
+   import base64
+   print(base64.b64encode(text.encode()).decode())
+   PY
+   )"
    curl -s -X POST http://localhost:8000/ingest \
      -H 'Content-Type: application/json' \
      -d '{"tenant_id":"demo","source":"cli","mime":"text/plain","content_base64":"'"$INFECTED"'"}'
    ```
-   Ответ: `status:"quarantine"`, `risk_score>=70`, `highlights[0].type="zero_width"`. Сохраните `trace_id`.
-5. KPI: `curl http://localhost:8000/status` → поле `quarantine_1h` увеличилось, `p95_ms` показывает задержку Гейта→Леший.
-6. Таймлайн: `curl http://localhost:8002/replay/<trace_id>` → JSON с массивом событий `ingest_received`, `decision_made` + текущий `documents` snapshot.
-7. Все наблюдения доступны через PG (`audit_log`, `kpi_realtime`) — дополнительных сервисов не требуется.
+   После worker + Leshiy: `documents.status=quarantine`, `reason_code=ZW_SEQ`, `risk_score>=70`, `highlights` содержат `zero_width`. Сохраняйте `trace_id`.
+5. Проверьте `curl -s http://localhost:8000/status | jq` — `queue_depth_total`, `queue_depth_by_tenant`, `oldest_pending_age_seconds`, `quarantine_1h`, `p95_ms`, `ingest_1h`. Аналогичные поля доступны в `kpi_realtime`/`kpi_jobs_realtime`.
+6. Replay: `curl http://localhost:8002/replay/<trace_id>` → `document` (status, reason_code, highlights) + `events` (`ingest_received`, `decision_made`, `job_requeued`). См. `docs/contracts/events.md`.
+7. Смотрите PG `audit_log`/`kpi_realtime`, `jobs`/`documents` в `psql` (`audit_log.action in ('decision_made', 'job_requeued', 'ingest_throttled')`).
 
-## Web UI (G1) demo flow
+## Web UI & queue dashboard
+- `make demo-ui` открывает `http://localhost:8000/` с KPI и списком последних документов (status, reason_code, risk_score, trace_id).
+- Загружайте `demo/infected_zw.txt`, `demo/q4_white_on_white.docx` через UI. При `status=quarantine` отображается `reason_code`, `explanation`, `highlights` (≤5).
+- `/jobs` таблица показывает pending/leased/failed. При нажатии Requeue или `curl -X POST http://localhost:8002/jobs/<job_id>/requeue` задача возвращается в pending, `audit_log.job_requeued` фиксирует, `trace_id` доступен в `/replay`.
 
-![Dashboard placeholder](../assets/ui_dashboard_placeholder.png "Главный экран (плейсхолдер)")
-![Ingest placeholder](../assets/ui_ingest_placeholder.png "Форма загрузки (плейсхолдер)")
-![Replay placeholder](../assets/ui_replay_placeholder.png "Реплей (плейсхолдер)")
-
-1. `make dev-up && make alembic-up` — убедитесь, что все контейнеры здоровы (порт 8000).
-2. `make demo-ui` — откроет `http://localhost:8000/` с KPI и списком последних документов.
-3. Нажмите «Загрузить файл» → выберите `demo/infected_zw.txt` (TXT/DOCX/PDF, лимит `MAX_UPLOAD_MB` подсвечен в форме). MIME определяется автоматически.
-4. Повторите загрузку с `demo/q4_white_on_white.docx` — карточка документа должна показать `status=quarantine`, `reason_code=DOCX_LOW_CONTRAST`, `explanation` вида `contrast=… fg=… bg=…; triggers=[…]`.
-5. После POST на `/ingest/upload` ожидаем статус `quarantine`; UI редиректит на `/replay/<doc_id>` без ручного ввода.
-6. На странице реплея проверьте:
-   - шапку (status, risk_score, reason_code),
-   - блок «Подсветки» (не более 5 элементов, текст + смещения),
-   - таблицу «События» (created_at, actor, action, data.reason_code/counts/examples).
-
-## Queue dashboard & Requeue
-
-1. `make dev-up` (если меняли код) и затем `make demo-jobs` — команда удостоверится, что стек запущен, автоматически создаст документ и принудительно пометит связанную задачу как `failed` (`fail_reason=demo_forced_failure`). Никаких дополнительных `curl` выполнять не нужно.
-2. Откройте `http://localhost:8000/jobs` — строка уже лежит в блоке «Failed».
-3. Нажмите кнопку **Requeue** в этой строке (альтернатива: `curl -X POST http://localhost:8002/jobs/<job_id>/requeue`, если хочется повторить серверный вызов).
-4. Обновите `/jobs`: запись переедет в Pending, worker автоматически доведёт её до `completed`, и строка исчезнет. Проверить успех можно в `/replay/<doc_id>` — появится событие `job_requeued`.
-5. Если попытаться requeue непроваленную задачу, Svarok вернёт 409, а UI покажет предупреждение.
+## Queue triage и Ops
+1. `make dev-up` (или `make reload`), затем `make demo-jobs` — docker-compose поднимает стек, `configs` seed’ит задачу `failed` с `fail_reason=demo_forced_failure`. Результат: строка `failed` на `/jobs`/UI.
+2. Откройте `http://localhost:8000/jobs`, нажмите **Requeue**; job уходит в Pending, worker его завершает (`completed`), `trace_id` появляется в `audit_log` и `/replay`.
+3. Используйте Ops API (требует `X-Admin-Token: dev-admin`):
+   - `GET http://localhost:8080/ops/queue?tenant=demo` — snapshot (`counts`, `queue_depth_total`, `top_tenants`, `tenant`).
+   - `POST http://localhost:8080/ops/jobs/requeue-failed?limit=50&include_poison=true&dry_run=true` → `BatchRequeueDryRunResponse`.
+   - `POST http://localhost:8080/ops/jobs/requeue-failed?limit=50&include_poison=true` → `BatchRequeueResponse` (`job_ids`, `trace_ids`, `requeued`).
+   - `GET http://localhost:8080/ops/doc/<doc_id>/download` → `Content-Disposition: attachment` (`status in {quarantine, failed}`).
+4. Для triage см. `docs/runbooks/backpressure_triage.md` (backpressure, queue depth/oldest age, requeue, download). `docs/ops/console.md` описывает API, `docs/ops/metrics.md` — метрики, `docs/ops/slo.md` — цели SLA.
 
 [TRUNCATED TO 160 LINES]
 
@@ -652,30 +757,7 @@ FILE: docs/runbooks/backout_plan.md
 [TRUNCATED TO 160 LINES]
 
 [CONTRACT MAP (class/def)]:
-
-FILE: docs/threat-model.md
---------------------------------------------------------------------------------
-# Threat Model (G1)
-
-## Assets
-- Политики и версии (policy_versions).
-- Документы клиентов (documents).
-- Аудит и канарейки (audit_log, canary_runs).
-
-## Threats
-- Неавторизованный доступ к базе.
-- Подмена политик или подписей.
-- Утечка документов/трасс через логи.
-
-## Controls
-- Единый PG с ролями `svarok`/`svarok_ro`.
-- Подпись политик и проверка signer/signature.
-- Структурные логи без контента, только метаданные.
-- Канареечные теги для раннего обнаружения.
-
-[TRUNCATED TO 160 LINES]
-
-[CONTRACT MAP (class/def)]:
+[missing: docs/threat-model.md]
 
 FILE: docs/ADRs/ADR-0001-architecture.md
 --------------------------------------------------------------------------------
@@ -859,6 +941,29 @@ dev-reload:
 	$(DEV_COMPOSE) down
 	$(DEV_COMPOSE) up --build -d
 
+gateway-hot:
+	scripts/dev_gateway_hot.sh
+
+gateway-cold:
+	scripts/gateway_cold.sh
+
+star:
+	scripts/pg_switch.sh start
+	$(MAKE) dev-up
+	$(MAKE) alembic-up
+
+start: star
+
+stop:
+	$(MAKE) dev-down
+	scripts/pg_switch.sh stop
+
+db-local:
+	scripts/pg_switch.sh init-local
+
+db-sanity:
+	scripts/pg_switch.sh sanity
+
 migrate:
 	ENV_FILE=$(ENV_FILE) scripts/migrate.sh
 
@@ -910,7 +1015,26 @@ tag-demo:
 	git tag v0.1.0-demo
 	git push origin v0.1.0-demo
 
-.PHONY: install lint fmt fmt-check mypy alembic-init alembic-rev alembic-up alembic-down dev-up dev-down dev-reload migrate dump seed-demo smoke demo-ui demo-jobs dashboard-reload diag test test-all cov tag-demo
+docs-serve:
+	mkdocs serve
+
+docs-build:
+	mkdocs build
+
+docs-lint:
+	python3.11 scripts/docs_links.py
+
+docs-verify:
+	python3.11 scripts/docs_verify.py
+
+docs-openapi-check:
+	yamllint docs/API/openapi-v1.yaml
+	@python3.11 -c "import hashlib, pathlib; path = pathlib.Path('docs/API/openapi-v1.yaml'); print('openapi sha256', hashlib.sha256(path.read_bytes()).hexdigest())"
+
+colima-clean:
+	scripts/colima_clean.sh
+
+.PHONY: install lint fmt fmt-check mypy alembic-init alembic-rev alembic-up alembic-down dev-up dev-down dev-reload gateway-hot gateway-cold star start stop db-local db-sanity migrate dump seed-demo smoke demo-ui demo-jobs dashboard-reload diag test test-all cov tag-demo docs-serve docs-build docs-lint docs-verify docs-openapi-check colima-clean
 
 [TRUNCATED TO 160 LINES]
 
@@ -1068,14 +1192,115 @@ import sqlalchemy as sa
 from fastapi import HTTPException
 from sqlalchemy.orm import Session, sessionmaker
 
-from services.lib import get_logger
+from services.lib import get_logger, get_backpressure_snapshot
+from services.lib.queue_metrics import BackpressureSnapshot
 from . import models
 
 logger = get_logger("gateway.ingest")
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "5"))
 MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
+MAX_PENDING_PER_TENANT = int(os.getenv("MAX_PENDING_PER_TENANT", "100"))
+MAX_PENDING_GLOBAL = int(os.getenv("MAX_PENDING_GLOBAL", "10000"))
+THROTTLE_RETRY_AFTER_SECONDS = 15
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 ALLOWED_MIME_TYPES = {"text/plain", "application/pdf", DOCX_MIME}
+
+
+class IngestThrottledError(RuntimeError):
+    def __init__(self, *, retry_after: int, scope: str, reason: str) -> None:
+        super().__init__(reason)
+        self.retry_after = max(1, retry_after)
+        self.scope = scope
+
+
+def _compute_retry_after(backlog: int, limit: int) -> int:
+    if limit <= 0:
+        return THROTTLE_RETRY_AFTER_SECONDS
+    overflow = max(0, backlog - limit)
+    if overflow <= 0:
+        return THROTTLE_RETRY_AFTER_SECONDS
+    step = max(1, limit // 10)
+    extra = min(overflow // step, 5) * 5
+    return min(120, max(5, THROTTLE_RETRY_AFTER_SECONDS + extra))
+
+
+def _record_throttle_audit(
+    session_factory: sessionmaker[Session],
+    *,
+    tenant_id: str,
+    scope: str,
+    snapshot: BackpressureSnapshot,
+    limit: int,
+) -> None:
+    session = session_factory()
+    try:
+        _record_audit(
+            session,
+            tenant_id=tenant_id,
+            actor="gateway",
+            action="ingest_throttled",
+            obj_type="tenant",
+            obj_id=tenant_id,
+            data={
+                "scope": scope,
+                "tenant_backlog": snapshot.tenant_total,
+                "tenant_pending": snapshot.tenant_pending,
+                "tenant_leased": snapshot.tenant_leased,
+                "tenant_limit": limit,
+                "pending_global": snapshot.pending_global,
+                "leased_global": snapshot.leased_global,
+                "global_limit": MAX_PENDING_GLOBAL,
+            },
+        )
+        session.commit()
+    except Exception as exc:  # pragma: no cover - audit failures logged
+        session.rollback()
+        logger.warning(
+            "ingest_throttle_audit_failed",
+            tenant_id=tenant_id,
+            scope=scope,
+            error=str(exc),
+        )
+    finally:
+        session.close()
+
+
+def _enforce_backpressure(session_factory: sessionmaker[Session], tenant_id: str) -> None:
+    snapshot = get_backpressure_snapshot(session_factory, models.jobs, tenant_id)
+    if MAX_PENDING_PER_TENANT > 0 and snapshot.tenant_total > MAX_PENDING_PER_TENANT:
+        retry_after = _compute_retry_after(snapshot.tenant_total, MAX_PENDING_PER_TENANT)
+        _record_throttle_audit(
+            session_factory,
+            tenant_id=tenant_id,
+            scope="tenant",
+            snapshot=snapshot,
+            limit=MAX_PENDING_PER_TENANT,
+        )
+        logger.warning(
+            "ingest_throttled_tenant",
+            tenant_id=tenant_id,
+            backlog=snapshot.tenant_total,
+            limit=MAX_PENDING_PER_TENANT,
+            pending_global=snapshot.pending_global,
+        )
+        raise IngestThrottledError(retry_after=retry_after, scope="tenant", reason="tenant_backlog_exceeded")
+
+    if MAX_PENDING_GLOBAL > 0 and snapshot.pending_global > MAX_PENDING_GLOBAL:
+        retry_after = _compute_retry_after(snapshot.pending_global, MAX_PENDING_GLOBAL)
+        _record_throttle_audit(
+            session_factory,
+            tenant_id=tenant_id,
+            scope="global",
+            snapshot=snapshot,
+            limit=MAX_PENDING_GLOBAL,
+        )
+        logger.warning(
+            "ingest_throttled_global",
+            tenant_id=tenant_id,
+            pending_global=snapshot.pending_global,
+            limit=MAX_PENDING_GLOBAL,
+        )
+        raise IngestThrottledError(retry_after=retry_after, scope="global", reason="global_backlog_exceeded")
 
 
 def limit_highlights(highlights: list[dict[str, Any]] | None, limit: int = 5) -> list[dict[str, Any]]:
@@ -1103,6 +1328,7 @@ def _build_job_values(*, doc_id: uuid.UUID, tenant_id: str, trace_id: str, sched
     return {
         "doc_id": doc_id,
         "job_type": "leshiy_vet",
+        "trace_id": uuid.UUID(trace_id) if isinstance(trace_id, str) else trace_id,
         "payload": {"doc_id": str(doc_id), "tenant_id": tenant_id, "trace_id": trace_id},
         "run_at": scheduled_at,
         "status": "pending",
@@ -1114,122 +1340,25 @@ def _build_job_values(*, doc_id: uuid.UUID, tenant_id: str, trace_id: str, sched
 
 def _upsert_job(session: Session, job_values: dict[str, Any]) -> None:
     existing = (
-        session.execute(
-            sa.select(models.jobs.c.id)
-            .where(models.jobs.c.doc_id == job_values["doc_id"])
-            .where(models.jobs.c.job_type == job_values["job_type"])
-            .limit(1)
-        )
-        .mappings()
-        .first()
-    )
-    if existing:
-        session.execute(
-            sa.update(models.jobs)
-            .where(models.jobs.c.id == existing["id"])
-            .values(
-                payload=job_values["payload"],
-                run_at=job_values["run_at"],
-                status="pending",
-                priority=job_values["priority"],
-                attempts=0,
-                leased_until=None,
-                worker_id=None,
-                fail_reason=None,
-            )
-        )
-    else:
-        session.execute(sa.insert(models.jobs).values(job_values))
-
-
-def _record_job_enqueued(
-    session: Session,
-    *,
-    tenant_id: str,
-    trace_id: str,
-    doc_id: uuid.UUID,
-    job_type: str,
-) -> None:
-    _record_audit(
-        session,
-        tenant_id=tenant_id,
-        actor="gateway",
-        action="job_enqueued",
-        obj_type="document",
-        obj_id=trace_id,
-        data={"doc_id": str(doc_id), "job_type": job_type},
-    )
-
-
-def _save_job(
-    session: Session,
-    *,
-    job_values: dict[str, Any],
-    tenant_id: str,
-    trace_id: str,
-) -> None:
-    _upsert_job(session, job_values)
-    _record_job_enqueued(
-        session,
-        tenant_id=tenant_id,
-        trace_id=trace_id,
-        doc_id=job_values["doc_id"],
-        job_type=job_values["job_type"],
-    )
-
-
-def _record_audit(
-    session: Session,
-    *,
-    tenant_id: str,
-    actor: str,
-    action: str,
-    obj_type: str,
-    obj_id: str,
-    data: dict[str, Any],
-) -> None:
-    session.execute(
-        sa.insert(models.audit_log).values(
-            tenant_id=tenant_id,
-            actor=actor,
-            action=action,
-            obj_type=obj_type,
-            obj_id=obj_id,
-            data=data,
-        )
-    )
-
-
-def _lookup_document_by_checksum(session_factory: sessionmaker[Session], checksum: str) -> tuple[uuid.UUID | None, str | None]:
-    session = session_factory()
-    try:
-        rows = (
-            session.execute(
-                sa.select(models.audit_log.c.obj_id, models.audit_log.c.data)
-                .where(models.audit_log.c.action == "ingest_received")
-                .order_by(models.audit_log.c.id.desc())
-            )
-            .mappings()
-            .all()
-        )
-    finally:
-        session.close()
-
-    for row in rows:
 
 [TRUNCATED TO 160 LINES]
 
 [CONTRACT MAP (class/def)]:
-23:def limit_highlights(highlights: list[dict[str, Any]] | None, limit: int = 5) -> list[dict[str, Any]]:
-39:def ensure_supported_mime(mime: str) -> None:
-44:def _build_job_values(*, doc_id: uuid.UUID, tenant_id: str, trace_id: str, scheduled_at: datetime) -> dict[str, Any]:
-57:def _upsert_job(session: Session, job_values: dict[str, Any]) -> None:
-87:def _record_job_enqueued(
-106:def _save_job(
-123:def _record_audit(
-145:def _lookup_document_by_checksum(session_factory: sessionmaker[Session], checksum: str) -> tuple[uuid.UUID | None, str | None]:
-170:def _record_duplicate_audit(
-195:async def ingest_document(
+27:class IngestThrottledError(RuntimeError):
+28:    def __init__(self, *, retry_after: int, scope: str, reason: str) -> None:
+34:def _compute_retry_after(backlog: int, limit: int) -> int:
+45:def _record_throttle_audit(
+86:def _enforce_backpressure(session_factory: sessionmaker[Session], tenant_id: str) -> None:
+124:def limit_highlights(highlights: list[dict[str, Any]] | None, limit: int = 5) -> list[dict[str, Any]]:
+140:def ensure_supported_mime(mime: str) -> None:
+145:def _build_job_values(*, doc_id: uuid.UUID, tenant_id: str, trace_id: str, scheduled_at: datetime) -> dict[str, Any]:
+159:def _upsert_job(session: Session, job_values: dict[str, Any]) -> None:
+190:def _record_job_enqueued(
+209:def _save_job(
+226:def _record_audit(
+248:def _lookup_document_by_checksum(session_factory: sessionmaker[Session], checksum: str) -> tuple[uuid.UUID | None, str | None]:
+273:def _record_duplicate_audit(
+298:async def ingest_document(
 
 FILE: services/gateway/api.py
 --------------------------------------------------------------------------------
@@ -1237,6 +1366,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import json
 import os
 import uuid
 from datetime import datetime, timezone
@@ -1255,7 +1385,7 @@ mimetypes.add_type(
     strict=False,
 )
 
-from fastapi import File, FastAPI, Form, HTTPException, Request, UploadFile
+from fastapi import File, FastAPI, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -1265,15 +1395,30 @@ from sqlalchemy.orm import Session, sessionmaker
 
 import httpx
 
-from services.lib import get_logger, get_sessionmaker, get_build_info
+from services.lib import (
+    QueueHeaderMetrics,
+    QueueOverview,
+    get_logger,
+    get_sessionmaker,
+    get_build_info,
+    get_queue_header_metrics,
+    get_queue_overview,
+)
 from . import models
-from .ingest import MAX_UPLOAD_MB, ensure_supported_mime, ingest_document, limit_highlights
+from .ingest import (
+    MAX_UPLOAD_MB,
+    IngestThrottledError,
+    ensure_supported_mime,
+    ingest_document,
+    limit_highlights,
+)
 
 app = FastAPI(title="Svarok Gateway", version="0.1.0")
 logger = get_logger("gateway")
 SessionLocal: sessionmaker[Session] = get_sessionmaker(os.getenv("DATABASE_URL"))
 SVAROK_URL = os.getenv("SVAROK_URL", "http://svarok:80").rstrip("/")
 SVAROK_TIMEOUT = float(os.getenv("GATEWAY_SVAROK_TIMEOUT", "5"))
+ADMIN_TOKEN = os.getenv("ADMIN_TOKEN", "dev-admin")
 
 _BASE_DIR = Path(__file__).resolve().parent
 _UI_DIR = _BASE_DIR / "ui"
@@ -1317,12 +1462,36 @@ class TokenBucketLimiter:
 
 
 _status_limiter = TokenBucketLimiter(rate_per_sec=5.0, burst=10, ttl_seconds=120)
+_OPS_DEFAULT_LIMIT = 250
+_OPS_MAX_LIMIT = 5000
+_RECENT_DOC_ACTIONS = ("ingest_received", "duplicate_reingest", "decision_made")
+
+
+def _ops_headers() -> dict[str, str]:
+    token = (ADMIN_TOKEN or "").strip()
+    return {"X-Admin-Token": token} if token else {}
+
+
+def _ops_form_defaults() -> dict[str, Any]:
+    return {
+        "tenant": "",
+        "limit": _OPS_DEFAULT_LIMIT,
+        "include_poison": False,
+        "since": "",
+    }
 
 
 class HealthResponse(BaseModel):
     status: str = Field(default="ok")
     service: str = Field(default="gateway")
     build: dict[str, str] = Field(default_factory=get_build_info)
+
+
+class QueueTenant(BaseModel):
+    tenant_id: str
+    pending: int
+    leased: int
+    total: int
 
 
 class StatusResponse(BaseModel):
@@ -1332,6 +1501,9 @@ class StatusResponse(BaseModel):
     p95_ms: float
     decided_1h: int
     errors_1h: int
+    queue_depth_total: int = 0
+    queue_depth_by_tenant: list[QueueTenant] = Field(default_factory=list)
+    oldest_pending_age_seconds: int | None = None
 
 
 class IngestRequest(BaseModel):
@@ -1351,80 +1523,58 @@ def _detect_mime(upload: UploadFile) -> str:
     if upload.content_type and upload.content_type != "application/octet-stream":
         return upload.content_type
 
-    if upload.filename:
-        guessed, _ = mimetypes.guess_type(upload.filename)
-        if guessed:
-            return guessed
-    return "application/octet-stream"
-
-
-def _format_generated_at(value: Any) -> tuple[str, str]:
-    """
-    Returns a compact timestamp for UI while keeping the original ISO string for tooltips.
-    """
-    if isinstance(value, datetime):
-        dt = value
-    else:
-        dt = None
-        raw = str(value)
-        if raw:
-            normalized = raw.replace("Z", "+00:00")
-            try:
-                dt = datetime.fromisoformat(normalized)
-            except ValueError:
-                dt = None
-
-    if not dt:
-        compact = str(value)
-        return compact, compact
-
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    else:
-        dt = dt.astimezone(timezone.utc)
-
-    iso_value = dt.isoformat().replace("+00:00", "Z")
-    compact_value = dt.strftime("%d.%m.%Y %H:%M:%S UTC")
-    return iso_value, compact_value
-
-
-def _fetch_dashboard_metrics() -> dict[str, Any] | None:
-    session: Session = SessionLocal()
-    try:
-        row = session.execute(sa.text("SELECT * FROM kpi_realtime")).mappings().first()
-    finally:
-
 [TRUNCATED TO 160 LINES]
 
 [CONTRACT MAP (class/def)]:
-53:    def __init__(self, rate_per_sec: float, burst: int, ttl_seconds: int = 120) -> None:
-60:    def _prune(self, now: float) -> None:
-65:    def allow(self, key: str) -> bool:
-87:class HealthResponse(BaseModel):
-93:class StatusResponse(BaseModel):
-102:class IngestRequest(BaseModel):
-109:class IngestResponse(BaseModel):
-115:def _detect_mime(upload: UploadFile) -> str:
-126:def _format_generated_at(value: Any) -> tuple[str, str]:
-156:def _fetch_dashboard_metrics() -> dict[str, Any] | None:
-178:def _fetch_recent_documents(limit: int = 10) -> list[dict[str, Any]]:
-221:async def _fetch_queue_stats() -> dict[str, Any] | None:
-226:async def _svarok_get(
-247:def _redirect_with_flash(message: str, level: str) -> RedirectResponse:
-252:def _event_data_payload(payload: dict[str, Any] | None) -> dict[str, Any]:
-260:def _load_replay_payload(trace_id: str) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
-327:async def health() -> HealthResponse:  # pragma: no cover - trivial
-331:async def _probe_internal_service(client: httpx.AsyncClient, service: str) -> dict[str, Any]:  # pragma: no cover - diagnostics
-348:async def health_cluster() -> dict[str, Any]:  # pragma: no cover - diagnostics endpoint
-363:def metrics() -> Response:  # pragma: no cover - exercised via Prometheus
-368:async def status(request: Request):
-401:async def dashboard(request: Request) -> HTMLResponse:
-410:async def ingest_form(request: Request) -> HTMLResponse:
-419:async def jobs_page(request: Request) -> HTMLResponse:
-441:async def jobs_requeue_action(job_id: int) -> RedirectResponse:
-464:async def ingest_upload(
-486:async def ingest(payload: IngestRequest) -> JSONResponse:
-511:async def replay_page(trace_id: str, request: Request) -> HTMLResponse:
+69:    def __init__(self, rate_per_sec: float, burst: int, ttl_seconds: int = 120) -> None:
+76:    def _prune(self, now: float) -> None:
+81:    def allow(self, key: str) -> bool:
+106:def _ops_headers() -> dict[str, str]:
+111:def _ops_form_defaults() -> dict[str, Any]:
+120:class HealthResponse(BaseModel):
+126:class QueueTenant(BaseModel):
+133:class StatusResponse(BaseModel):
+145:class IngestRequest(BaseModel):
+152:class IngestResponse(BaseModel):
+158:def _detect_mime(upload: UploadFile) -> str:
+169:def _format_generated_at(value: Any) -> tuple[str, str]:
+199:def _fetch_dashboard_metrics() -> dict[str, Any] | None:
+229:def _queue_payload_for_status(row: dict[str, Any] | None, overview: QueueOverview) -> tuple[int, list[QueueTenant], int | None]:
+244:def _recent_document_ids(session: Session, limit: int) -> list[uuid.UUID]:
+280:def _fallback_recent_doc_ids(session: Session, limit: int) -> list[uuid.UUID]:
+303:def _fetch_recent_documents(limit: int = 10) -> list[dict[str, Any]]:
+354:async def _fetch_queue_stats() -> dict[str, Any] | None:
+359:def _parse_queue_entries(value: Any, fallback: list[dict[str, Any]]) -> list[dict[str, Any]]:
+376:def _build_queue_tenants(entries: list[dict[str, Any]]) -> list[QueueTenant]:
+390:def _coerce_int(value: Any, default: int | None = None) -> int | None:
+399:def _queue_header_snapshot(tenant_id: str) -> QueueHeaderMetrics:
+407:def make_ingest_response(
+428:def _throttled_response(error: IngestThrottledError, tenant_id: str) -> JSONResponse:
+442:async def _svarok_get(
+464:def _response_detail(response: httpx.Response | None) -> str:
+487:async def _svarok_post(
+517:def _redirect_with_flash(message: str, level: str) -> RedirectResponse:
+522:def _event_data_payload(payload: dict[str, Any] | None) -> dict[str, Any]:
+530:def _ops_page_context(
+549:async def _fetch_ops_summary(tenant: str | None = None) -> dict[str, Any] | None:
+555:def _lookup_doc_uuid(session: Session, trace_uuid: uuid.UUID) -> uuid.UUID:
+569:def _resolve_doc_id_from_trace(trace_id: str) -> str:
+587:def _load_replay_payload(trace_id: str) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+656:async def health() -> HealthResponse:  # pragma: no cover - trivial
+660:async def _probe_internal_service(client: httpx.AsyncClient, service: str) -> dict[str, Any]:  # pragma: no cover - diagnostics
+677:async def health_cluster() -> dict[str, Any]:  # pragma: no cover - diagnostics endpoint
+692:def metrics() -> Response:  # pragma: no cover - exercised via Prometheus
+697:async def status(request: Request):
+740:async def dashboard(request: Request) -> HTMLResponse:
+749:async def ingest_form(request: Request) -> HTMLResponse:
+758:async def jobs_page(request: Request) -> HTMLResponse:
+780:async def ops_page(request: Request) -> HTMLResponse:
+791:async def ops_batch_requeue(
+842:async def jobs_requeue_action(job_id: int) -> RedirectResponse:
+865:async def ingest_upload(
+894:async def ingest(payload: IngestRequest) -> JSONResponse:
+931:async def replay_page(trace_id: str, request: Request) -> HTMLResponse:
+938:async def ops_doc_download(
 
 FILE: services/leshiy/api.py
 --------------------------------------------------------------------------------
@@ -1629,23 +1779,39 @@ import os
 import uuid
 from datetime import datetime, timezone
 from enum import Enum
+from pathlib import Path
 from typing import Any
 
 import sqlalchemy as sa
-from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import Response
-from pydantic import BaseModel
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Form
+from fastapi.responses import HTMLResponse, Response
+from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel, Field
 from prometheus_client import Gauge, CONTENT_TYPE_LATEST, generate_latest
 from sqlalchemy.orm import Session, sessionmaker
 
-from services.lib import get_logger, get_sessionmaker, get_build_info
+from services.lib import (
+    BackpressureSnapshot,
+    QueueOverview,
+    get_backpressure_snapshot,
+    get_build_info,
+    get_logger,
+    get_queue_overview,
+    get_sessionmaker,
+)
 from . import models
 
 app = FastAPI(title="Svarok Core", version="0.1.0")
 logger = get_logger("svarok")
 SessionLocal: sessionmaker[Session] = get_sessionmaker(os.getenv("DATABASE_URL"))
+ADMIN_TOKEN = os.getenv("ADMIN_TOKEN", "dev-admin")
+_BASE_DIR = Path(__file__).resolve().parent
+templates = Jinja2Templates(directory=str(_BASE_DIR / "templates"))
 
 _policy_gauge = Gauge("svarok_policies_loaded", "Loaded policy count")
+BATCH_REQUEUE_DEFAULT_LIMIT = 1000
+BATCH_REQUEUE_MAX_LIMIT = 5000
+BATCH_REQUEUE_CHUNK_SIZE = 1000
 
 
 class ReplayEvent(BaseModel):
@@ -1679,6 +1845,7 @@ class JobSummary(BaseModel):
     worker_id: str | None
     fail_reason: str | None
     created_at: str
+    trace_id: str
 
 
 class JobsRecentResponse(BaseModel):
@@ -1695,6 +1862,40 @@ class JobStatusFilter(str, Enum):
 class JobRequeueResponse(BaseModel):
     status: str
     id: int
+    trace_id: str | None = None
+
+
+class QueueOpsTenant(BaseModel):
+    tenant_id: str
+    pending: int
+    leased: int
+    total: int
+
+
+class QueueOpsResponse(BaseModel):
+    counts: dict[str, int]
+    queue_depth_total: int
+    oldest_pending_age_seconds: int | None
+    top_tenants: list[QueueOpsTenant]
+    tenant: QueueOpsTenant | None = None
+
+
+class BatchRequeueResponse(BaseModel):
+    status: str
+    requeued: int
+    job_ids: list[int]
+    trace_ids: list[str] = Field(default_factory=list)
+
+
+class BatchRequeueDryRunResponse(BaseModel):
+    status: str
+    matched: int
+    would_requeue: int
+
+
+def _require_admin(x_admin_token: str | None = Header(default=None, alias="X-Admin-Token")) -> None:
+    if not x_admin_token or x_admin_token != ADMIN_TOKEN:
+        raise HTTPException(status_code=403, detail="forbidden")
 
 
 def _limit_highlights(highlights: list[dict[str, Any]] | None, limit: int = 5) -> list[dict[str, Any]]:
@@ -1729,81 +1930,51 @@ def _isoformat(value: Any) -> str | None:
     return str(value)
 
 
-@app.get("/health")
-async def health() -> dict[str, Any]:  # pragma: no cover - trivial
-    return {"status": "ok", "service": "svarok", "build": get_build_info()}
-
-
-@app.get("/metrics")
-def metrics() -> Response:  # pragma: no cover - trivial
-    return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
-
-
-@app.get("/policies")
-async def list_policies() -> list[dict[str, str]]:
-    session: Session = SessionLocal()
-    try:
-        rows = (
-            session.execute(
-                sa.select(models.policy_versions.c.policy_id, models.policy_versions.c.version)
-            )
-            .mappings()
-            .all()
-        )
-    finally:
-        session.close()
-    _policy_gauge.set(len(rows))
-    return [dict(row) for row in rows]
-
-
-@app.get("/replay/{trace_id}", response_model=ReplayResponse)
-async def replay(trace_id: str) -> ReplayResponse:
-    try:
-        doc_uuid = uuid.UUID(trace_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail="invalid_trace_id") from exc
-
-    session: Session = SessionLocal()
-    try:
-        events = (
-            session.execute(
-                sa.select(
-                    models.audit_log.c.action,
-                    models.audit_log.c.actor,
-                    models.audit_log.c.data,
-                    models.audit_log.c.created_at,
-                )
-                .where(models.audit_log.c.obj_id == trace_id)
-                .order_by(models.audit_log.c.created_at.asc())
-            )
-            .mappings()
-            .all()
-        )
-        doc_row = (
-            session.execute(
-                sa.select(
-                    models.documents.c.id,
+def _load_job_for_requeue(
+    session: Session,
+    job_id: int,
 
 [TRUNCATED TO 160 LINES]
 
 [CONTRACT MAP (class/def)]:
-26:class ReplayEvent(BaseModel):
-33:class ReplayResponse(BaseModel):
-39:class JobStatsResponse(BaseModel):
-46:class JobSummary(BaseModel):
-59:class JobsRecentResponse(BaseModel):
-63:class JobStatusFilter(str, Enum):
-70:class JobRequeueResponse(BaseModel):
-75:def _limit_highlights(highlights: list[dict[str, Any]] | None, limit: int = 5) -> list[dict[str, Any]]:
-91:def _event_data_payload(payload: dict[str, Any] | None) -> dict[str, Any]:
-99:def _isoformat(value: Any) -> str | None:
-108:async def health() -> dict[str, Any]:  # pragma: no cover - trivial
-113:def metrics() -> Response:  # pragma: no cover - trivial
-118:async def list_policies() -> list[dict[str, str]]:
-135:async def replay(trace_id: str) -> ReplayResponse:
-202:async def jobs_stats() -> JobStatsResponse:
-229:async def jobs_recent(
-283:async def jobs_requeue(job_id: int) -> JobRequeueResponse:
+42:class ReplayEvent(BaseModel):
+49:class ReplayResponse(BaseModel):
+55:class JobStatsResponse(BaseModel):
+62:class JobSummary(BaseModel):
+76:class JobsRecentResponse(BaseModel):
+80:class JobStatusFilter(str, Enum):
+87:class JobRequeueResponse(BaseModel):
+93:class QueueOpsTenant(BaseModel):
+100:class QueueOpsResponse(BaseModel):
+108:class BatchRequeueResponse(BaseModel):
+115:class BatchRequeueDryRunResponse(BaseModel):
+121:def _require_admin(x_admin_token: str | None = Header(default=None, alias="X-Admin-Token")) -> None:
+126:def _limit_highlights(highlights: list[dict[str, Any]] | None, limit: int = 5) -> list[dict[str, Any]]:
+142:def _event_data_payload(payload: dict[str, Any] | None) -> dict[str, Any]:
+150:def _isoformat(value: Any) -> str | None:
+158:def _load_job_for_requeue(
+189:def _prepare_job_payload(session: Session, row: dict[str, Any]) -> tuple[dict[str, Any], str, str]:
+207:def _apply_requeue_update(session: Session, job_id: int, payload: dict[str, Any]) -> None:
+224:def _insert_requeue_audit(
+246:def _fetch_requeue_candidates(
+275:def _count_requeue_candidates(
+313:def _status_clause(statuses: tuple[str, ...]) -> sa.ClauseElement:
+321:def _record_requeue_attempt(
+347:def _queue_tenant_payload(tenant_id: str, pending: int, leased: int) -> QueueOpsTenant:
+351:def _parse_since_value(raw: str) -> datetime | None:
+364:async def health() -> dict[str, Any]:  # pragma: no cover - trivial
+369:def metrics() -> Response:  # pragma: no cover - trivial
+374:async def list_policies() -> list[dict[str, str]]:
+391:async def replay(trace_id: str) -> ReplayResponse:
+470:async def jobs_stats() -> JobStatsResponse:
+497:async def jobs_recent(
+557:async def ops_queue_summary(
+585:async def ops_dashboard(request: Request, tenant: str | None = Query(default=None)) -> HTMLResponse:
+608:async def ops_dashboard_action(
+645:async def jobs_requeue(job_id: int) -> JobRequeueResponse:
+678:async def ops_job_requeue(job_id: int) -> JobRequeueResponse:
+711:async def ops_jobs_requeue_failed(
+829:async def ops_doc_download(doc_id: uuid.UUID) -> Response:
 
 FILE: infra/compose/docker-compose.yml
 --------------------------------------------------------------------------------
@@ -1837,6 +2008,9 @@ services:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       SERVICE_NAME: gateway
       STAGE: local
+      MAX_PENDING_PER_TENANT: ${MAX_PENDING_PER_TENANT:-100}
+      MAX_PENDING_GLOBAL: ${MAX_PENDING_GLOBAL:-10000}
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-dev-admin}
     ports:
       - "${GATEWAY_PORT:-8000}:80"
     depends_on:
@@ -1869,6 +2043,8 @@ services:
       SERVICE_NAME: worker
       STAGE: local
       LESHIY_URL: http://leshiy:80
+      HEARTBEAT_SECONDS: ${HEARTBEAT_SECONDS:-10}
+      LEASE_SECONDS: ${LEASE_SECONDS:-30}
     depends_on:
       - postgres
       - leshiy
@@ -1884,6 +2060,9 @@ services:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       SERVICE_NAME: svarok
       STAGE: local
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-dev-admin}
+    ports:
+      - "${SVAROK_PORT:-8081}:80"
     depends_on:
       - postgres
 
@@ -1920,14 +2099,115 @@ import sqlalchemy as sa
 from fastapi import HTTPException
 from sqlalchemy.orm import Session, sessionmaker
 
-from services.lib import get_logger
+from services.lib import get_logger, get_backpressure_snapshot
+from services.lib.queue_metrics import BackpressureSnapshot
 from . import models
 
 logger = get_logger("gateway.ingest")
 MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "5"))
 MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
+MAX_PENDING_PER_TENANT = int(os.getenv("MAX_PENDING_PER_TENANT", "100"))
+MAX_PENDING_GLOBAL = int(os.getenv("MAX_PENDING_GLOBAL", "10000"))
+THROTTLE_RETRY_AFTER_SECONDS = 15
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 ALLOWED_MIME_TYPES = {"text/plain", "application/pdf", DOCX_MIME}
+
+
+class IngestThrottledError(RuntimeError):
+    def __init__(self, *, retry_after: int, scope: str, reason: str) -> None:
+        super().__init__(reason)
+        self.retry_after = max(1, retry_after)
+        self.scope = scope
+
+
+def _compute_retry_after(backlog: int, limit: int) -> int:
+    if limit <= 0:
+        return THROTTLE_RETRY_AFTER_SECONDS
+    overflow = max(0, backlog - limit)
+    if overflow <= 0:
+        return THROTTLE_RETRY_AFTER_SECONDS
+    step = max(1, limit // 10)
+    extra = min(overflow // step, 5) * 5
+    return min(120, max(5, THROTTLE_RETRY_AFTER_SECONDS + extra))
+
+
+def _record_throttle_audit(
+    session_factory: sessionmaker[Session],
+    *,
+    tenant_id: str,
+    scope: str,
+    snapshot: BackpressureSnapshot,
+    limit: int,
+) -> None:
+    session = session_factory()
+    try:
+        _record_audit(
+            session,
+            tenant_id=tenant_id,
+            actor="gateway",
+            action="ingest_throttled",
+            obj_type="tenant",
+            obj_id=tenant_id,
+            data={
+                "scope": scope,
+                "tenant_backlog": snapshot.tenant_total,
+                "tenant_pending": snapshot.tenant_pending,
+                "tenant_leased": snapshot.tenant_leased,
+                "tenant_limit": limit,
+                "pending_global": snapshot.pending_global,
+                "leased_global": snapshot.leased_global,
+                "global_limit": MAX_PENDING_GLOBAL,
+            },
+        )
+        session.commit()
+    except Exception as exc:  # pragma: no cover - audit failures logged
+        session.rollback()
+        logger.warning(
+            "ingest_throttle_audit_failed",
+            tenant_id=tenant_id,
+            scope=scope,
+            error=str(exc),
+        )
+    finally:
+        session.close()
+
+
+def _enforce_backpressure(session_factory: sessionmaker[Session], tenant_id: str) -> None:
+    snapshot = get_backpressure_snapshot(session_factory, models.jobs, tenant_id)
+    if MAX_PENDING_PER_TENANT > 0 and snapshot.tenant_total > MAX_PENDING_PER_TENANT:
+        retry_after = _compute_retry_after(snapshot.tenant_total, MAX_PENDING_PER_TENANT)
+        _record_throttle_audit(
+            session_factory,
+            tenant_id=tenant_id,
+            scope="tenant",
+            snapshot=snapshot,
+            limit=MAX_PENDING_PER_TENANT,
+        )
+        logger.warning(
+            "ingest_throttled_tenant",
+            tenant_id=tenant_id,
+            backlog=snapshot.tenant_total,
+            limit=MAX_PENDING_PER_TENANT,
+            pending_global=snapshot.pending_global,
+        )
+        raise IngestThrottledError(retry_after=retry_after, scope="tenant", reason="tenant_backlog_exceeded")
+
+    if MAX_PENDING_GLOBAL > 0 and snapshot.pending_global > MAX_PENDING_GLOBAL:
+        retry_after = _compute_retry_after(snapshot.pending_global, MAX_PENDING_GLOBAL)
+        _record_throttle_audit(
+            session_factory,
+            tenant_id=tenant_id,
+            scope="global",
+            snapshot=snapshot,
+            limit=MAX_PENDING_GLOBAL,
+        )
+        logger.warning(
+            "ingest_throttled_global",
+            tenant_id=tenant_id,
+            pending_global=snapshot.pending_global,
+            limit=MAX_PENDING_GLOBAL,
+        )
+        raise IngestThrottledError(retry_after=retry_after, scope="global", reason="global_backlog_exceeded")
 
 
 def limit_highlights(highlights: list[dict[str, Any]] | None, limit: int = 5) -> list[dict[str, Any]]:
@@ -1955,6 +2235,7 @@ def _build_job_values(*, doc_id: uuid.UUID, tenant_id: str, trace_id: str, sched
     return {
         "doc_id": doc_id,
         "job_type": "leshiy_vet",
+        "trace_id": uuid.UUID(trace_id) if isinstance(trace_id, str) else trace_id,
         "payload": {"doc_id": str(doc_id), "tenant_id": tenant_id, "trace_id": trace_id},
         "run_at": scheduled_at,
         "status": "pending",
@@ -1980,6 +2261,7 @@ def _upsert_job(session: Session, job_values: dict[str, Any]) -> None:
             sa.update(models.jobs)
             .where(models.jobs.c.id == existing["id"])
             .values(
+                trace_id=job_values["trace_id"],
                 payload=job_values["payload"],
                 run_at=job_values["run_at"],
                 status="pending",
@@ -2115,6 +2397,7 @@ async def ingest_document(
     if len(content) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail=f"file_too_large_max_{MAX_UPLOAD_MB}mb")
     ensure_supported_mime(mime)
+    _enforce_backpressure(session_factory, tenant_id)
 
     checksum = hashlib.sha256(content).hexdigest()
     existing_doc_id, existing_trace = _lookup_document_by_checksum(session_factory, checksum)
@@ -2286,6 +2569,8 @@ jobs = sa.Table(
         nullable=False,
         server_default=sa.text("'{}'::jsonb"),
     ),
+    sa.Column("tenant_id", sa.Text(), sa.Computed("(payload->>'tenant_id')", persisted=True)),
+    sa.Column("trace_id", postgresql.UUID(as_uuid=True), nullable=False),
     sa.Column("run_at", sa.DateTime(timezone=True), nullable=True),
     sa.Column("leased_until", sa.DateTime(timezone=True), nullable=True),
     sa.Column("worker_id", sa.Text(), nullable=True),
@@ -2300,6 +2585,7 @@ jobs = sa.Table(
         nullable=False,
     ),
     sa.UniqueConstraint("doc_id", "job_type", name="uq_jobs_doc_job_type"),
+    sa.UniqueConstraint("trace_id", "job_type", name="uq_jobs_trace_type"),
 )
 
 FILE: services/klyuchnik/models.py
@@ -2379,8 +2665,28 @@ FILE: services/lib/__init__.py
 from .db import get_sessionmaker
 from .logging import get_logger
 from .build import get_build_info
+from .queue_metrics import (
+    BackpressureSnapshot,
+    QueueHeaderMetrics,
+    QueueOverview,
+    TenantQueueDepth,
+    get_backpressure_snapshot,
+    get_queue_header_metrics,
+    get_queue_overview,
+)
 
-__all__ = ["get_sessionmaker", "get_logger", "get_build_info"]
+__all__ = [
+    "get_sessionmaker",
+    "get_logger",
+    "get_build_info",
+    "get_backpressure_snapshot",
+    "get_queue_overview",
+    "BackpressureSnapshot",
+    "QueueOverview",
+    "QueueHeaderMetrics",
+    "TenantQueueDepth",
+    "get_queue_header_metrics",
+]
 
 FILE: services/lib/app_factory.py
 --------------------------------------------------------------------------------
@@ -2502,6 +2808,388 @@ def get_logger(service_name: str | None = None, **context: Any) -> structlog.std
         base_logger = base_logger.bind(**context)
     return base_logger
 
+FILE: services/lib/queue_metrics.py
+--------------------------------------------------------------------------------
+from __future__ import annotations
+
+import math
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import datetime, timezone, timedelta
+from typing import Any, Callable
+
+import sqlalchemy as sa
+from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.sql import Select
+from sqlalchemy.sql.elements import ColumnElement
+
+from .logging import get_logger
+
+logger = get_logger("queue_metrics")
+
+SessionFactory = Callable[[], Session]
+
+
+@dataclass(slots=True)
+class TenantQueueDepth:
+    tenant_id: str
+    pending: int
+    leased: int
+
+    @property
+    def total(self) -> int:
+        return self.pending + self.leased
+
+    def asdict(self) -> dict[str, int | str]:
+        return {
+            "tenant_id": self.tenant_id,
+            "pending": self.pending,
+            "leased": self.leased,
+            "total": self.total,
+        }
+
+
+@dataclass(slots=True)
+class BackpressureSnapshot:
+    tenant_pending: int
+    tenant_leased: int
+    pending_global: int
+    leased_global: int
+
+    @property
+    def tenant_total(self) -> int:
+        return self.tenant_pending + self.tenant_leased
+
+    @property
+    def queue_depth_total(self) -> int:
+        return self.pending_global + self.leased_global
+
+
+@dataclass(slots=True)
+class QueueHeaderMetrics:
+    tenant_pending: int
+    processing_rate_eps: float | None
+    eta_seconds: int
+
+    def as_headers(self) -> dict[str, str]:
+        eta_value = self.eta_seconds if self.eta_seconds >= 0 else -1
+        return {
+            "X-Queue-Depth": str(self.tenant_pending),
+            "X-Queue-ETA": str(eta_value),
+        }
+
+
+@dataclass(slots=True)
+class QueueOverview:
+    counts: dict[str, int]
+    queue_depth_total: int
+    oldest_pending_age_seconds: int | None
+    top_tenants: list[TenantQueueDepth]
+
+    def serialize_top_tenants(self) -> list[dict[str, int | str]]:
+        return [tenant.asdict() for tenant in self.top_tenants]
+
+
+def get_backpressure_snapshot(
+    session_factory: SessionFactory,
+    jobs_table: sa.Table,
+    tenant_id: str,
+) -> BackpressureSnapshot:
+    session = session_factory()
+    try:
+        store = getattr(session, "_store", None)
+        if store is not None:
+            return _backpressure_from_store(store, tenant_id)
+        return _backpressure_via_sql(session, jobs_table, tenant_id)
+    finally:
+        session.close()
+
+
+def get_queue_overview(
+    session_factory: SessionFactory,
+    jobs_table: sa.Table,
+    *,
+    top_n: int = 5,
+) -> QueueOverview:
+    session = session_factory()
+    try:
+        store = getattr(session, "_store", None)
+        if store is not None:
+            return _queue_overview_from_store(store, top_n)
+        return _queue_overview_via_sql(session, jobs_table, top_n)
+    finally:
+        session.close()
+
+
+def get_queue_header_metrics(
+    session_factory: SessionFactory,
+    jobs_table: sa.Table,
+    audit_log_table: sa.Table,
+    tenant_id: str,
+    *,
+    window_seconds: int = 300,
+) -> QueueHeaderMetrics:
+    snapshot = get_backpressure_snapshot(session_factory, jobs_table, tenant_id)
+    tenant_pending = snapshot.tenant_pending
+    processing_rate = _estimate_processing_rate_eps(session_factory, audit_log_table, tenant_id, window_seconds)
+
+    if tenant_pending <= 0:
+        eta_seconds = 0
+    elif processing_rate is None:
+        eta_seconds = -1
+    else:
+        eta_seconds = max(0, int(math.ceil(tenant_pending / max(1.0, processing_rate))))
+
+    return QueueHeaderMetrics(
+        tenant_pending=tenant_pending,
+        processing_rate_eps=processing_rate,
+        eta_seconds=eta_seconds,
+    )
+
+
+def _case_count(condition: ColumnElement[bool]) -> ColumnElement[int]:
+    return sa.func.sum(sa.case((condition, 1), else_=0))
+
+
+def _tenant_column(jobs_table: sa.Table) -> sa.ColumnElement[str]:
+    tenant_col = getattr(jobs_table.c, "tenant_id", None)
+    if tenant_col is not None:
+        return tenant_col
+    payload = jobs_table.c.payload
+    return sa.func.coalesce(payload["tenant_id"].astext, sa.literal("unknown"))
+
+
+def _backpressure_via_sql(session: Session, jobs_table: sa.Table, tenant_id: str) -> BackpressureSnapshot:
+    tenant_expr = _tenant_column(jobs_table)
+    stmt: Select = (
+        sa.select(
+            _case_count(sa.and_(jobs_table.c.status == "pending", tenant_expr == tenant_id)).label("tenant_pending"),
+            _case_count(sa.and_(jobs_table.c.status == "leased", tenant_expr == tenant_id)).label("tenant_leased"),
+            _case_count(jobs_table.c.status == "pending").label("pending_global"),
+            _case_count(jobs_table.c.status == "leased").label("leased_global"),
+        ).select_from(jobs_table)
+    )
+    row = session.execute(stmt).mappings().first() or {}
+    return BackpressureSnapshot(
+        tenant_pending=int(row.get("tenant_pending") or 0),
+        tenant_leased=int(row.get("tenant_leased") or 0),
+        pending_global=int(row.get("pending_global") or 0),
+        leased_global=int(row.get("leased_global") or 0),
+    )
+
+
+def _queue_overview_via_sql(session: Session, jobs_table: sa.Table, top_n: int) -> QueueOverview:
+    now = datetime.now(timezone.utc)
+    counts_stmt: Select = sa.select(
+        _case_count(jobs_table.c.status == "pending").label("pending"),
+        _case_count(jobs_table.c.status == "leased").label("leased"),
+        _case_count(jobs_table.c.status == "failed").label("failed"),
+        _case_count(jobs_table.c.status == "failed_poison").label("failed_poison"),
+        _case_count(jobs_table.c.status == "completed").label("completed"),
+    ).select_from(jobs_table)
+    counts_row = session.execute(counts_stmt).mappings().first() or {}
+    counts = {
+        "pending": int(counts_row.get("pending") or 0),
+        "leased": int(counts_row.get("leased") or 0),
+        "failed": int(counts_row.get("failed") or 0),
+        "failed_poison": int(counts_row.get("failed_poison") or 0),
+        "completed": int(counts_row.get("completed") or 0),
+    }
+
+    oldest_stmt: Select = (
+        sa.select(
+            sa.func.min(
+                sa.func.coalesce(
+                    jobs_table.c.run_at,
+                    jobs_table.c.created_at,
+                )
+            ).label("oldest_run_at")
+        )
+        .where(jobs_table.c.status == "pending")
+        .select_from(jobs_table)
+    )
+    oldest_row = session.execute(oldest_stmt).mappings().first() or {}
+    oldest_run_at = oldest_row.get("oldest_run_at")
+    oldest_age = None
+    if isinstance(oldest_run_at, datetime):
+        oldest_age = max(0, int((now - oldest_run_at).total_seconds()))
+
+    tenant_expr = _tenant_column(jobs_table)
+    pending_case = _case_count(jobs_table.c.status == "pending")
+    leased_case = _case_count(jobs_table.c.status == "leased")
+    tenant_stmt: Select = (
+        sa.select(
+            tenant_expr.label("tenant_id"),
+            pending_case.label("pending"),
+            leased_case.label("leased"),
+        )
+        .group_by(tenant_expr)
+        .order_by((pending_case + leased_case).desc(), pending_case.desc())
+        .limit(top_n)
+    )
+    tenant_rows = session.execute(tenant_stmt).mappings().all()
+
+    tenants: list[TenantQueueDepth] = []
+    for row in tenant_rows:
+        tenant_id = row.get("tenant_id") or "unknown"
+        tenants.append(
+            TenantQueueDepth(
+                tenant_id=str(tenant_id),
+                pending=int(row.get("pending") or 0),
+                leased=int(row.get("leased") or 0),
+            )
+        )
+
+    queue_depth_total = counts["pending"] + counts["leased"]
+    return QueueOverview(
+        counts=counts,
+        queue_depth_total=queue_depth_total,
+        oldest_pending_age_seconds=oldest_age,
+        top_tenants=tenants,
+    )
+
+
+def _estimate_processing_rate_eps(
+    session_factory: SessionFactory,
+    audit_log_table: sa.Table,
+    tenant_id: str,
+    window_seconds: int,
+) -> float | None:
+    if window_seconds <= 0:
+        return None
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=window_seconds)
+    session = session_factory()
+    try:
+        store = getattr(session, "_store", None)
+        if store is not None:
+            return _processing_rate_from_store(store, tenant_id, cutoff, window_seconds)
+        return _processing_rate_via_sql(session, audit_log_table, tenant_id, cutoff, window_seconds)
+    finally:
+        session.close()
+
+
+def _processing_rate_via_sql(
+    session: Session,
+    audit_log_table: sa.Table,
+    tenant_id: str,
+    cutoff: datetime,
+    window_seconds: int,
+) -> float | None:
+    stmt = (
+        sa.select(sa.func.count().label("decision_count"))
+        .where(audit_log_table.c.tenant_id == tenant_id)
+        .where(audit_log_table.c.action == "decision_made")
+        .where(audit_log_table.c.created_at >= cutoff)
+    )
+    row = session.execute(stmt).mappings().first()
+    count = int(row.get("decision_count") or 0) if row else 0
+    if count <= 0:
+        return None
+    return count / float(window_seconds)
+
+
+def _processing_rate_from_store(store: Any, tenant_id: str, cutoff: datetime, window_seconds: int) -> float | None:
+    count = 0
+    for entry in store.audit_log:
+        if (entry.get("tenant_id") == tenant_id and entry.get("action") == "decision_made"):
+            created_at = entry.get("created_at")
+            if isinstance(created_at, datetime) and created_at >= cutoff:
+                count += 1
+    if count <= 0:
+        return None
+    return count / float(window_seconds)
+
+
+def _job_tenant(job: dict[str, Any]) -> str:
+    payload = job.get("payload") or {}
+    return job.get("tenant_id") or payload.get("tenant_id") or "unknown"
+
+
+def _backpressure_from_store(store: Any, tenant_id: str) -> BackpressureSnapshot:
+    tenant_pending = 0
+    tenant_leased = 0
+    pending_global = 0
+    leased_global = 0
+
+    for job in store.jobs:
+        status = (job.get("status") or "pending").lower()
+        job_tenant = _job_tenant(job)
+        if status == "pending":
+            pending_global += 1
+            if job_tenant == tenant_id:
+                tenant_pending += 1
+        elif status == "leased":
+            leased_global += 1
+            if job_tenant == tenant_id:
+                tenant_leased += 1
+
+    return BackpressureSnapshot(
+        tenant_pending=tenant_pending,
+        tenant_leased=tenant_leased,
+        pending_global=pending_global,
+        leased_global=leased_global,
+    )
+
+
+def _queue_overview_from_store(store: Any, top_n: int) -> QueueOverview:
+    now = datetime.now(timezone.utc)
+    counts = {
+        "pending": 0,
+        "leased": 0,
+        "failed": 0,
+        "failed_poison": 0,
+        "completed": 0,
+    }
+    tenant_stats: dict[str, dict[str, int]] = defaultdict(lambda: {"pending": 0, "leased": 0})
+    oldest_age = None
+
+    for job in store.jobs:
+        status = (job.get("status") or "pending").lower()
+        tenant_id = _job_tenant(job)
+
+        if status == "pending":
+            counts["pending"] += 1
+            tenant_stats[tenant_id]["pending"] += 1
+            run_at = job.get("run_at") or job.get("created_at")
+            if isinstance(run_at, datetime):
+                age = max(0, int((now - run_at).total_seconds()))
+                if oldest_age is None or age > oldest_age:
+                    oldest_age = age
+        elif status == "leased":
+            counts["leased"] += 1
+            tenant_stats[tenant_id]["leased"] += 1
+        elif status == "failed":
+            counts["failed"] += 1
+        elif status == "failed_poison":
+            counts["failed_poison"] += 1
+        elif status == "completed":
+            counts["completed"] += 1
+        else:
+            counts.setdefault(status, 0)
+            counts[status] += 1
+
+    tenants_sorted = sorted(
+        tenant_stats.items(),
+        key=lambda item: (item[1]["pending"] + item[1]["leased"], item[0]),
+        reverse=True,
+    )
+    tenants = [
+        TenantQueueDepth(
+            tenant_id=tenant_id,
+            pending=stats["pending"],
+            leased=stats["leased"],
+        )
+        for tenant_id, stats in tenants_sorted[:top_n]
+    ]
+
+    queue_depth_total = counts["pending"] + counts["leased"]
+    return QueueOverview(
+        counts=counts,
+        queue_depth_total=queue_depth_total,
+        oldest_pending_age_seconds=oldest_age,
+        top_tenants=tenants,
+    )
+
 FILE: services/malinovka/models.py
 --------------------------------------------------------------------------------
 from __future__ import annotations
@@ -2542,6 +3230,13 @@ import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
 metadata = sa.MetaData()
+
+document_blobs = sa.Table(
+    "document_blobs",
+    metadata,
+    sa.Column("doc_id", postgresql.UUID(as_uuid=True), primary_key=True, nullable=False),
+    sa.Column("content", sa.LargeBinary(), nullable=False),
+)
 
 policy_versions = sa.Table(
     "policy_versions",
@@ -2615,6 +3310,8 @@ jobs = sa.Table(
         nullable=False,
         server_default=sa.text("'{}'::jsonb"),
     ),
+    sa.Column("tenant_id", sa.Text(), sa.Computed("(payload->>'tenant_id')", persisted=True)),
+    sa.Column("trace_id", postgresql.UUID(as_uuid=True), nullable=False),
     sa.Column("run_at", sa.DateTime(timezone=True), nullable=True),
     sa.Column("leased_until", sa.DateTime(timezone=True), nullable=True),
     sa.Column("worker_id", sa.Text(), nullable=True),
@@ -2629,6 +3326,7 @@ jobs = sa.Table(
         nullable=False,
     ),
     sa.UniqueConstraint("doc_id", "job_type", name="uq_jobs_doc_job_type"),
+    sa.UniqueConstraint("trace_id", "job_type", name="uq_jobs_trace_type"),
 )
 
 FILE: services/zastava/models.py

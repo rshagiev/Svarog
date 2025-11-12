@@ -49,6 +49,12 @@ dev-reload:
 	$(DEV_COMPOSE) down
 	$(DEV_COMPOSE) up --build -d
 
+gateway-hot:
+	scripts/dev_gateway_hot.sh
+
+gateway-cold:
+	scripts/gateway_cold.sh
+
 star:
 	scripts/pg_switch.sh start
 	$(MAKE) dev-up
@@ -133,4 +139,7 @@ docs-openapi-check:
 	yamllint docs/API/openapi-v1.yaml
 	@python3.11 -c "import hashlib, pathlib; path = pathlib.Path('docs/API/openapi-v1.yaml'); print('openapi sha256', hashlib.sha256(path.read_bytes()).hexdigest())"
 
-.PHONY: install lint fmt fmt-check mypy alembic-init alembic-rev alembic-up alembic-down dev-up dev-down dev-reload star start stop db-local db-sanity migrate dump seed-demo smoke demo-ui demo-jobs dashboard-reload diag test test-all cov tag-demo docs-serve docs-build docs-lint docs-verify docs-openapi-check
+colima-clean:
+	scripts/colima_clean.sh
+
+.PHONY: install lint fmt fmt-check mypy alembic-init alembic-rev alembic-up alembic-down dev-up dev-down dev-reload gateway-hot gateway-cold star start stop db-local db-sanity migrate dump seed-demo smoke demo-ui demo-jobs dashboard-reload diag test test-all cov tag-demo docs-serve docs-build docs-lint docs-verify docs-openapi-check colima-clean

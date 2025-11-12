@@ -9,6 +9,7 @@
 - Worker heartbeat (`HEARTBEAT_SECONDS`, `LEASE_SECONDS`) продлевает lease, логирует `lease_touched`/`lease_expired`, помечает `failed_poison` и пишет соответствующие audit-события, поэтому долгие HTTP-вызовы больше не "теряются" другим воркером.
 - Добавлена миграция `20251111_0007_jobs_tenant_trace`: материализованный `jobs.tenant_id`, явный `jobs.trace_id`, новый индекс `idx_jobs_tenant_status_runат`, уникальный `uq_jobs_trace_type` и проверенный unit-тестом сценарий upgrade/downgrade.
 - Минимальный Ops UI (`GET/POST /ops`) в Svarok с защитой `X-Admin-Token`: таблица топ-тенантов и формы Dry-run → Apply для батчевого requeue с отображением результата.
+- Gateway UI получил страницу `/ops`, которая использует `ADMIN_TOKEN` и проксирует Ops API: отображает счётчики/топ арендаторов, выполняет Dry-run/Apply батчевого requeue и даёт кнопку скачивания quarantine-документов.
 
 ### Changed
 - README, runbook `docs/runbooks/demo_script.md` и новый triage-guide описывают поведение backpressure/queue dashboard, Ops-команды и новые переменные окружения (`MAX_PENDING_*`, `ADMIN_TOKEN`, `HEARTBEAT_SECONDS`, `LEASE_SECONDS`), включая команды `curl`/make для демонстрации triage.

@@ -9,6 +9,12 @@
 ## Результат
 Оператор получает безопасный путь triage без доступа к БД: dry-run > apply > `doc_downloaded`, все операции фиксируются в `audit_log` и запускаются heartbeat/retry.
 
+### Ops UI
+- Gateway теперь включает `/ops`: страница берёт `ADMIN_TOKEN`, делает запросы к Svarok `/ops/*` и показывает очередь.
+- Блок «Batch requeue» даёт форму (tenant/limit/since/include_poison) и кнопки **Dry-run** / **Apply**, которые вызывают `/ops/jobs/requeue-failed`.
+- Таблица «Top Tenants» и snapshot по отдельному арендатору соответствуют `GET /ops/queue`.
+- Форма «Скачать карантин» проксирует `/ops/doc/<doc_id>/download`, поэтому можно получить документ без `curl`.
+
 ### 1. Проверка /status
 ```bash
 curl -s http://localhost:8000/status | jq
@@ -24,6 +30,7 @@ curl -s -H "X-Admin-Token: dev-admin" "http://localhost:8080/ops/queue?tenant=de
 ```
 - Ответ содержит `counts` (`pending`, `leased`, `failed`, `failed_poison`, `completed`), `queue_depth_total`, `oldest_pending_age_seconds`, топ-тенантов.
 - `get_backpressure_snapshot` выдаёт `tenant_pending`, `tenant_leased` (см. `QueueOpsTenant`).
+- UI `/ops` показывает те же данные и автоматически обновляет блок snapshot при передаче `?tenant=...`.
 
 ### 3. Requeue сценарии
 #### Один job
@@ -42,6 +49,7 @@ curl -X POST -H "X-Admin-Token: dev-admin" \
 - Dry-run: считает `matched` и `would_requeue`, записывает `jobs_requeue_dry_run`;
 - Apply (`dry_run=false`): разбивает на chunki по 1000, манипулирует `jobs` (pending, attempts, fail_reason) и логирует `jobs_requeue` (`trace_ids`, `job_ids`).
 - При необходимости `include_poison=true` включает `failed_poison` (описано в `scripts/worker/main.py`).
+- На UI `/ops` Dry-run/Apply выполняются кнопками, а результат отображается во флэш-блоке (количество, job/trace IDs).
 
 ### 4. Скачивание карантинных документов
 ```bash
@@ -50,6 +58,7 @@ curl -H "X-Admin-Token: dev-admin" -OJ http://localhost:8080/ops/doc/<doc_id>/do
 - Доступно только если `documents.status in ('quarantine', 'failed')`.
 - Логируется `audit_log.doc_downloaded` с `tenant`, `status`.
 - Используйте для forensic-анализа (`DOCX_LOW_CONTRAST`, `ZW_SEQ`).
+- В UI `/ops` достаточно ввести `doc_id` и нажать «Скачать» — Gateway проксирует запрос и вернёт файл.
 
 ### 5. Observability
 - Heartbeat: `Worker` пишет `lease_touched`/`lease_expired`, `jobs` переходят из `leased` в `failed`/`pending`.

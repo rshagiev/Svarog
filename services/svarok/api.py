@@ -728,6 +728,7 @@ async def ops_jobs_requeue_failed(
         if dry_run:
             matched = _count_requeue_candidates(session, statuses, tenant, since)
             would_requeue = min(matched, cap)
+            session.rollback()
             with session.begin():
                 _record_requeue_attempt(
                     session,

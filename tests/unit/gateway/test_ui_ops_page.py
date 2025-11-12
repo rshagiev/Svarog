@@ -1,0 +1,254 @@
+from __future__ import annotations
+
+import os
+from datetime import datetime, timezone
+import uuid
+
+import pytest
+
+from services.gateway import api as gateway_api
+from .svarok_stub import StubResponse
+
+EXPECTED_TOKEN = os.getenv("ADMIN_TOKEN", "dev-admin")
+
+
+@pytest.mark.asyncio
+async def test_ops_page_renders_summary(gateway_client, svarok_stub):
+    summary_payload = {
+        "counts": {"pending": 5, "leased": 2, "failed": 1, "failed_poison": 0, "completed": 10},
+        "queue_depth_total": 7,
+        "oldest_pending_age_seconds": 42,
+        "top_tenants": [
+            {"tenant_id": "demo", "pending": 4, "leased": 1, "total": 5},
+        ],
+        "tenant": None,
+    }
+    paths = [getattr(route, "path", None) for route in gateway_api.app.routes if hasattr(route, "path")]
+    assert "/ops" in paths, paths
+    svarok_stub.enqueue("GET", "/ops/queue", StubResponse(payload=summary_payload))
+
+    response = await gateway_client.get("/ops")
+
+    assert response.status_code == 200, response.text
+    assert "Ops / Queue Control" in response.text
+    assert "Демо-сценарий" in response.text
+    assert 'name="trace_id"' in response.text
+    assert any(call[3] and call[3].get("X-Admin-Token") == EXPECTED_TOKEN for call in svarok_stub.calls)
+
+
+@pytest.mark.asyncio
+async def test_ops_page_supports_tenant_query(gateway_client, svarok_stub):
+    summary_payload = {
+        "counts": {"pending": 1, "leased": 0, "failed": 0, "failed_poison": 0, "completed": 2},
+        "queue_depth_total": 1,
+        "oldest_pending_age_seconds": 5,
+        "top_tenants": [],
+        "tenant": {"tenant_id": "demo", "pending": 1, "leased": 0, "total": 1},
+    }
+    svarok_stub.enqueue(
+        "GET",
+        "/ops/queue",
+        StubResponse(payload=summary_payload),
+        params={"tenant": "demo"},
+    )
+
+    response = await gateway_client.get("/ops?tenant=demo")
+
+    assert response.status_code == 200, response.text
+    assert "demo" in response.text
+    assert any(call[2] == {"tenant": "demo"} for call in svarok_stub.calls)
+
+
+@pytest.mark.asyncio
+async def test_ops_batch_requeue_dry_run_shows_result(gateway_client, svarok_stub):
+    svarok_stub.enqueue(
+        "POST",
+        "/ops/jobs/requeue-failed",
+        StubResponse(payload={"status": "dry_run", "matched": 4, "would_requeue": 2}),
+        params={"limit": 5, "dry_run": "true", "tenant": "demo"},
+    )
+    summary_payload = {
+        "counts": {"pending": 3, "leased": 1, "failed": 0, "failed_poison": 0, "completed": 5},
+        "queue_depth_total": 4,
+        "oldest_pending_age_seconds": 12,
+        "top_tenants": [],
+        "tenant": {"tenant_id": "demo", "pending": 3, "leased": 1, "total": 4},
+    }
+    svarok_stub.enqueue(
+        "GET",
+        "/ops/queue",
+        StubResponse(payload=summary_payload),
+        params={"tenant": "demo"},
+    )
+
+    response = await gateway_client.post(
+        "/ops/batch-requeue",
+        data={"tenant": "demo", "limit": "5", "since": "", "action": "dry_run"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert "Dry-run" in response.text
+    # first call is POST
+    first_call = svarok_stub.calls[0]
+    assert first_call[0] == "POST"
+    assert first_call[3]["X-Admin-Token"] == EXPECTED_TOKEN
+
+
+@pytest.mark.asyncio
+async def test_ops_batch_requeue_apply_flow(gateway_client, svarok_stub):
+    svarok_stub.enqueue(
+        "POST",
+        "/ops/jobs/requeue-failed",
+        StubResponse(payload={"status": "ok", "requeued": 1, "job_ids": [42], "trace_ids": ["abc"]}),
+        params={
+            "limit": 3,
+            "dry_run": "false",
+            "include_poison": "true",
+            "since": "2025-01-01T00:00:00Z",
+        },
+    )
+    summary_payload = {
+        "counts": {"pending": 0, "leased": 0, "failed": 0, "failed_poison": 0, "completed": 1},
+        "queue_depth_total": 0,
+        "oldest_pending_age_seconds": 0,
+        "top_tenants": [],
+        "tenant": None,
+    }
+    svarok_stub.enqueue(
+        "GET",
+        "/ops/queue",
+        StubResponse(payload=summary_payload),
+    )
+
+    response = await gateway_client.post(
+        "/ops/batch-requeue",
+        data={
+            "tenant": "",
+            "limit": "3",
+            "since": "2025-01-01T00:00:00Z",
+            "include_poison": "true",
+            "action": "apply",
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    assert "Job IDs" in response.text, response.text
+    assert "42" in response.text
+    post_call = svarok_stub.calls[0]
+    assert post_call[2]["include_poison"] == "true"
+    assert post_call[2]["dry_run"] == "false"
+
+
+@pytest.mark.asyncio
+async def test_ops_batch_requeue_shows_error_detail(gateway_client, svarok_stub):
+    svarok_stub.enqueue(
+        "POST",
+        "/ops/jobs/requeue-failed",
+        StubResponse(status_code=500, payload={"detail": "include_poison disabled"}),
+        params={"limit": 10, "dry_run": "true"},
+    )
+    summary_payload = {
+        "counts": {"pending": 0, "leased": 0, "failed": 2, "failed_poison": 1, "completed": 0},
+        "queue_depth_total": 2,
+        "oldest_pending_age_seconds": 0,
+        "top_tenants": [],
+        "tenant": None,
+    }
+    svarok_stub.enqueue("GET", "/ops/queue", StubResponse(payload=summary_payload))
+
+    response = await gateway_client.post(
+        "/ops/batch-requeue",
+        data={"tenant": "", "limit": "10", "since": "", "action": "dry_run"},
+    )
+
+    assert response.status_code == 200
+    assert "Svarok вернул 500: include_poison disabled" in response.text
+
+
+@pytest.mark.asyncio
+async def test_ops_doc_download_proxies_file(gateway_client, svarok_stub):
+    doc_id = uuid.uuid4()
+    svarok_stub.enqueue(
+        "GET",
+        f"/ops/doc/{doc_id}/download",
+        StubResponse(
+            content=b"payload",
+            headers={"Content-Type": "text/plain", "Content-Disposition": 'attachment; filename="demo.bin"'},
+        ),
+    )
+
+    response = await gateway_client.get(f"/ops/doc/download?doc_id={doc_id}")
+
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("text/plain")
+    assert response.headers["content-disposition"] == 'attachment; filename="demo.bin"'
+    assert response.content == b"payload"
+    last_call = svarok_stub.calls[-1]
+    assert last_call[0] == "GET"
+    assert last_call[3]["X-Admin-Token"] == EXPECTED_TOKEN
+
+
+@pytest.mark.asyncio
+async def test_ops_doc_download_validates_uuid(gateway_client):
+    response = await gateway_client.get("/ops/doc/download?doc_id=not-a-uuid")
+    assert response.status_code == 400
+    assert response.json()["detail"] == "doc_id_invalid"
+
+
+@pytest.mark.asyncio
+async def test_ops_doc_download_requires_selector(gateway_client):
+    response = await gateway_client.get("/ops/doc/download")
+    assert response.status_code == 400
+    assert response.json()["detail"] == "doc_id_or_trace_required"
+
+
+@pytest.mark.asyncio
+async def test_ops_doc_download_accepts_trace_id(gateway_client, in_memory_db, svarok_stub):
+    trace_id = uuid.uuid4()
+    doc_id = uuid.uuid4()
+    now = datetime.now(timezone.utc)
+    in_memory_db.jobs.append(
+        {
+            "id": 1,
+            "trace_id": trace_id,
+            "doc_id": doc_id,
+            "tenant_id": "demo",
+            "status": "failed",
+            "run_at": now,
+        }
+    )
+    svarok_stub.enqueue(
+        "GET",
+        f"/ops/doc/{doc_id}/download",
+        StubResponse(content=b"payload", headers={"Content-Type": "application/octet-stream"}),
+    )
+
+    response = await gateway_client.get(f"/ops/doc/download?trace_id={trace_id}")
+
+    assert response.status_code == 200
+    assert response.content == b"payload"
+    first_call = svarok_stub.calls[0]
+    assert first_call[2] is None
+    assert first_call[1] == f"/ops/doc/{doc_id}/download"
+    assert first_call[3]["X-Admin-Token"] == EXPECTED_TOKEN
+
+
+@pytest.mark.asyncio
+async def test_ops_doc_download_validates_trace_id(gateway_client):
+    response = await gateway_client.get("/ops/doc/download?trace_id=not-a-uuid")
+    assert response.status_code == 400
+    assert response.json()["detail"] == "trace_id_invalid"
+
+
+@pytest.mark.asyncio
+async def test_ops_doc_download_passes_through_errors(gateway_client, svarok_stub):
+    doc_id = uuid.uuid4()
+    svarok_stub.enqueue(
+        "GET",
+        f"/ops/doc/{doc_id}/download",
+        StubResponse(status_code=404, text="missing"),
+    )
+
+    response = await gateway_client.get(f"/ops/doc/download?doc_id={doc_id}")
+
+    assert response.status_code == 404
