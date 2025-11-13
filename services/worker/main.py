@@ -27,7 +27,6 @@ from services.lib import (
 
 logger = get_logger("worker")
 
-LESHIY_URL = os.getenv("LESHIY_URL", "http://leshiy:80").rstrip("/")
 POLL_SECONDS = float(os.getenv("WORKER_POLL_SECONDS", os.getenv("WORKER_POLL_INTERVAL", "3")))
 MAX_ATTEMPTS = int(os.getenv("WORKER_MAX_ATTEMPTS", "3"))
 RETRY_DELAY_SECONDS = int(os.getenv("WORKER_RETRY_DELAY_SECONDS", "10"))
@@ -36,6 +35,9 @@ LEASE_SECONDS = int(os.getenv("LEASE_SECONDS", os.getenv("WORKER_LEASE_SECONDS",
 HEARTBEAT_SECONDS = int(os.getenv("HEARTBEAT_SECONDS", os.getenv("WORKER_HEARTBEAT_SECONDS", "10")))
 JITTER_FACTOR = float(os.getenv("WORKER_JITTER_FACTOR", "0.3"))
 HTTP_TIMEOUT = float(os.getenv("WORKER_HTTP_TIMEOUT", "10"))
+TOOLGATE_URL = os.getenv("TOOLGATE_URL", "http://toolgate:8080").rstrip("/")
+TOOLGATE_TOKEN = os.getenv("TOOLGATE_TOKEN", "dev-toolgate")
+WORKER_ACTOR_ID = os.getenv("WORKER_ACTOR_ID", "64656d6f-2d61-646d-696e-000000000000")
 POISON_REASON_CODES = {"DOCX_PARSE_BLOCKED", "ZIP_BOMB"}
 
 
@@ -354,8 +356,10 @@ class JobWorker:
         lease_seconds: int = LEASE_SECONDS,
         heartbeat_seconds: int = HEARTBEAT_SECONDS,
         http_timeout: float = HTTP_TIMEOUT,
-        leshiy_url: str = LESHIY_URL,
+        toolgate_url: str = TOOLGATE_URL,
+        toolgate_token: str = TOOLGATE_TOKEN,
         worker_id: str | None = None,
+        worker_actor_id: str | None = None,
         clock: Callable[[], datetime] | None = None,
         rand: random.Random | None = None,
         repository: BaseJobRepository | None = None,
@@ -373,8 +377,10 @@ class JobWorker:
         self._lease_seconds = max(5, lease_seconds)
         self._heartbeat_seconds = max(0, heartbeat_seconds)
         self._http_timeout = http_timeout
-        self._leshiy_url = leshiy_url.rstrip("/")
+        self._toolgate_url = toolgate_url.rstrip("/")
+        self._toolgate_token = toolgate_token
         self._worker_id = worker_id or os.getenv("WORKER_ID") or f"{socket.gethostname()}-{os.getpid()}"
+        self._worker_actor_id = (worker_actor_id or WORKER_ACTOR_ID).strip() or WORKER_ACTOR_ID
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._rand = rand or random.Random()
         self._jitter_factor = max(0.0, JITTER_FACTOR)
@@ -481,6 +487,43 @@ class JobWorker:
                 raise LeaseLostError("lease_expired")
             logger.info("lease_extend_count", job_id=job.id, worker_id=self._worker_id, leased_until=leased_until.isoformat())
 
+    async def _call_toolgate(
+        self,
+        *,
+        job_type: str,
+        tenant_id: str,
+        trace_id: str,
+        payload: dict[str, Any],
+        actor_id: str,
+    ) -> dict[str, Any]:
+        url = f"{self._toolgate_url}/v1/jobs/execute"
+        headers = {"X-Service-Token": self._toolgate_token}
+        body = {
+            "job_type": job_type,
+            "trace_id": trace_id,
+            "tenant_id": tenant_id,
+            "payload": payload,
+            "actor_id": actor_id,
+        }
+        async with httpx.AsyncClient(timeout=self._http_timeout) as client:
+            response = await client.post(url, json=body, headers=headers)
+            if response.status_code == 404:
+                try:
+                    error_payload = response.json()
+                except ValueError:
+                    error_payload = {}
+                if (error_payload or {}).get("error") == "job_type_not_routable":
+                    raise PoisonJobError("job_type_not_routable")
+            response.raise_for_status()
+        try:
+            result = response.json()
+        except ValueError as exc:
+            raise RuntimeError("toolgate_invalid_response") from exc
+        if not result.get("ok"):
+            error = result.get("error") or "toolgate_error"
+            raise RuntimeError(f"toolgate_error:{error}")
+        return result
+
     async def _process_leshiy_job(self, job: JobRecord) -> None:
         doc_id = str(job.doc_id)
         tenant_id = job.tenant_id or job.payload.get("tenant_id")
@@ -488,28 +531,44 @@ class JobWorker:
             raise ValueError("leshiy_vet payload missing doc_id or tenant_id")
         actor_payload = job.actor or coerce_actor_envelope(job.payload.get("actor"))
 
-        logger.info("leshiy_call_started", job_id=job.id, doc_id=doc_id)
-        async with httpx.AsyncClient(timeout=self._http_timeout) as client:
-            try:
-                request_payload: dict[str, Any] = {"tenant_id": tenant_id}
-                if actor_payload:
-                    request_payload["actor"] = actor_payload
-                response = await client.post(f"{self._leshiy_url}/vet/{doc_id}", json=request_payload)
-                response.raise_for_status()
-            except httpx.HTTPStatusError as exc:
-                reason = self._poison_reason_from_http_error(exc)
-                if reason:
-                    raise PoisonJobError(reason) from exc
-                raise
-        payload: dict[str, Any] = {}
+        logger.info(
+            "tool_call_started",
+            job_id=job.id,
+            doc_id=doc_id,
+            job_type=job.job_type,
+        )
+        request_payload: dict[str, Any] = {"tenant_id": tenant_id, "doc_id": doc_id}
+        if actor_payload:
+            request_payload["actor"] = actor_payload
+        actor_id = self._resolve_tool_actor(actor_payload)
         try:
-            payload = response.json()
-        except ValueError:
-            payload = {}
+            result = await self._call_toolgate(
+                job_type=job.job_type,
+                tenant_id=tenant_id,
+                trace_id=job.trace_id,
+                payload=request_payload,
+                actor_id=actor_id,
+            )
+        except httpx.HTTPStatusError as exc:
+            reason = self._poison_reason_from_http_error(exc)
+            if reason:
+                raise PoisonJobError(reason) from exc
+            raise
+        payload = result.get("data") or {}
+        if not isinstance(payload, dict):
+            payload = {"raw": payload}
         poison_reason = self._poison_reason_from_payload(payload)
         if poison_reason:
             raise PoisonJobError(poison_reason)
-        logger.info("leshiy_call_finished", job_id=job.id, doc_id=doc_id, status_code=response.status_code)
+        resolved_tool = result.get("tool_name") or job.job_type
+        logger.info(
+            "tool_call_finished",
+            job_id=job.id,
+            doc_id=doc_id,
+            job_type=job.job_type,
+            tool_name=resolved_tool,
+            status_code=result.get("status_code"),
+        )
 
     def _handle_failure(self, job: JobRecord, error: Exception) -> None:
         attempts = job.attempts + 1
@@ -544,6 +603,14 @@ class JobWorker:
         if isinstance(reason_code, str) and reason_code in self._poison_codes:
             return reason_code
         return None
+
+    def _resolve_tool_actor(self, actor_payload: ActorEnvelope | None) -> str:
+        if actor_payload:
+            actor_id = actor_payload.get("actor_id")
+            actor_type = actor_payload.get("actor_type")
+            if actor_id and actor_type in {"app", "integration", "service"}:
+                return actor_id
+        return self._worker_actor_id
 
     def _poison_reason_from_http_error(self, exc: httpx.HTTPStatusError) -> str | None:
         try:

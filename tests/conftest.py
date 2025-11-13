@@ -15,6 +15,8 @@ from sqlalchemy.sql import dml, selectable, operators as sqla_operators
 from sqlalchemy.sql.elements import BooleanClauseList, BinaryExpression
 
 import sys
+import uuid
+from urllib.parse import urlparse
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
@@ -22,8 +24,12 @@ if str(ROOT_DIR) not in sys.path:
 
 from services.gateway import api as gateway_api
 from services.leshiy import api as leshiy_api
+from services.test_echo import main as test_echo_main
 from services.svarok import api as svarok_api
+from services.toolgate import main as toolgate_main
 from services.worker import main as worker_main
+
+DEMO_ACTOR_ID = uuid.UUID("64656d6f-2d61-646d-696e-000000000000")
 
 
 @dataclass
@@ -35,9 +41,101 @@ class InMemoryDB:
     audit_seq: int = 0
     kpi_row: dict[str, Any] | None = None
     policy_versions: list[dict[str, Any]] = field(default_factory=list)
+    actors: dict[str, dict[str, Any]] = field(default_factory=dict)
+    tool_permissions: list[dict[str, Any]] = field(default_factory=list)
+    job_tool_router: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def session_factory(self) -> "FakeSession":
         return FakeSession(self)
+
+
+class ToolRegistryStub:
+    def __init__(self) -> None:
+        now = datetime.now(timezone.utc)
+        self.records: dict[str, toolgate_main.ToolRecord] = {
+            "leshiy_vet": toolgate_main.ToolRecord(
+                name="leshiy_vet",
+                description="stub",
+                endpoint_url="http://leshiy:80/vet/{doc_id}",
+                http_method="POST",
+                request_schema={
+                    "type": "object",
+                    "required": ["doc_id", "tenant_id"],
+                    "properties": {
+                        "doc_id": {"type": "string"},
+                        "tenant_id": {"type": "string"},
+                    },
+                    "additionalProperties": True,
+                },
+                timeout_ms=5000,
+                max_retries=0,
+                retry_backoff_ms=1000,
+                max_concurrency=0,
+                qps_limit=0,
+                updated_at=now,
+            ),
+            "test_echo": toolgate_main.ToolRecord(
+                name="test_echo",
+                description="Echo tool for testing RBAC and multi-tool pipeline",
+                endpoint_url="http://test-echo:8080/echo",
+                http_method="POST",
+                request_schema={
+                    "type": "object",
+                    "required": ["payload"],
+                    "properties": {"payload": {"type": "object"}},
+                },
+                timeout_ms=2000,
+                max_retries=0,
+                retry_backoff_ms=0,
+                max_concurrency=0,
+                qps_limit=0,
+                updated_at=now,
+            ),
+        }
+
+    async def get(self, tool_name: str) -> toolgate_main.ToolRecord | None:
+        return self.records.get(tool_name)
+
+    async def list_all(self) -> list[toolgate_main.ToolRecord]:
+        return list(self.records.values())
+
+    def cache_size(self) -> int:
+        return len(self.records)
+
+
+class JobRouterStub:
+    def __init__(self, store: InMemoryDB) -> None:
+        self._store = store
+
+    async def get_tool(self, job_type: str) -> tuple[toolgate_main.JobRouteRecord | None, toolgate_main.ToolRecord | None]:
+        entry = self._store.job_tool_router.get(job_type)
+        if not entry or not entry.get("enabled", True):
+            return None, None
+        tool = self._store.tool_registry.records.get(entry["tool_name"])
+        if not tool:
+            return None, None
+        updated_at = entry.get("updated_at") or datetime.now(timezone.utc)
+        route = toolgate_main.JobRouteRecord(
+            job_type=entry["job_type"],
+            tool_name=entry["tool_name"],
+            enabled=bool(entry.get("enabled", True)),
+            updated_at=updated_at,
+        )
+        return route, tool
+
+    async def list_routes(self) -> list[toolgate_main.JobRouteRecord]:
+        routes: list[toolgate_main.JobRouteRecord] = []
+        for job_type in sorted(self._store.job_tool_router.keys()):
+            entry = self._store.job_tool_router[job_type]
+            routes.append(
+                toolgate_main.JobRouteRecord(
+                    job_type=entry["job_type"],
+                    tool_name=entry["tool_name"],
+                    enabled=bool(entry.get("enabled", True)),
+                    updated_at=entry.get("updated_at") or datetime.now(timezone.utc),
+                )
+            )
+        return routes
 
 
 def _hydrate_job_entry(entry: dict[str, Any]) -> None:
@@ -164,6 +262,31 @@ class FakeResult:
     def __iter__(self) -> Iterator[dict[str, Any]]:
         return iter(self._rows)
 
+    def scalars(self) -> "FakeScalarResult":
+        return FakeScalarResult(self._rows)
+
+
+class FakeScalarResult:
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self._rows = rows
+
+    def all(self) -> list[Any]:
+        values: list[Any] = []
+        for row in self._rows:
+            if isinstance(row, dict):
+                if row:
+                    values.append(next(iter(row.values())))
+            else:
+                values.append(row)
+        return values
+
+    def first(self) -> Any | None:
+        values = self.all()
+        return values[0] if values else None
+
+    def __iter__(self) -> Iterator[Any]:
+        return iter(self.all())
+
 
 class FakeSession:
     def __init__(self, store: InMemoryDB) -> None:
@@ -225,6 +348,23 @@ class FakeSession:
             entry = values.copy()
             entry.setdefault("created_at", datetime.now(timezone.utc))
             self._store.policy_versions.append(entry)
+        elif table == "actors":
+            entry = values.copy()
+            entry.setdefault("created_at", datetime.now(timezone.utc))
+            actor_id = entry.get("actor_id")
+            if isinstance(actor_id, str):
+                actor_id = uuid.UUID(actor_id)
+                entry["actor_id"] = actor_id
+            if actor_id is not None:
+                self._store.actors[str(actor_id)] = entry
+        elif table == "tool_permissions":
+            entry = values.copy()
+            entry.setdefault("id", len(self._store.tool_permissions) + 1)
+            entry.setdefault("created_at", datetime.now(timezone.utc))
+            actor_id = entry.get("actor_id")
+            if isinstance(actor_id, str):
+                entry["actor_id"] = uuid.UUID(actor_id)
+            self._store.tool_permissions.append(entry)
         return FakeResult([])
 
     def _handle_update(self, statement: dml.Update) -> FakeResult:
@@ -271,6 +411,10 @@ class FakeSession:
             rows = list(self._store.policy_versions)
         elif table == "jobs":
             rows = list(self._store.jobs)
+        elif table == "actors":
+            rows = list(self._store.actors.values())
+        elif table == "tool_permissions":
+            rows = list(self._store.tool_permissions)
         else:
             rows = []
         criteria = getattr(statement, "_where_criteria", [])
@@ -311,12 +455,108 @@ def in_memory_db(monkeypatch: pytest.MonkeyPatch) -> InMemoryDB:
     monkeypatch.setattr(gateway_api, "SessionLocal", store.session_factory)
     monkeypatch.setattr(leshiy_api, "SessionLocal", store.session_factory)
     monkeypatch.setattr(svarok_api, "SessionLocal", store.session_factory)
+    monkeypatch.setattr(toolgate_main, "SessionLocal", store.session_factory)
+    registry_stub = ToolRegistryStub()
+    monkeypatch.setattr(toolgate_main, "registry", registry_stub)
+    monkeypatch.setattr(toolgate_main, "audit_logger", toolgate_main.AuditLogger(toolgate_main.SessionLocal))
+    monkeypatch.setattr(toolgate_main, "limiter", toolgate_main.TokenBucketLimiter())
+    monkeypatch.setattr(toolgate_main, "concurrency_guard", toolgate_main.ConcurrencyGuard())
+    monkeypatch.setattr(toolgate_main, "stats_store", toolgate_main.ToolStatsStore())
+    monkeypatch.setattr(toolgate_main, "schema_validator", toolgate_main.SchemaValidator())
+    job_router_stub = JobRouterStub(store)
+    monkeypatch.setattr(toolgate_main, "job_router", job_router_stub)
+    setattr(store, "tool_registry", registry_stub)
+    setattr(store, "job_router", job_router_stub)
+    store.actors[str(DEMO_ACTOR_ID)] = {
+        "actor_id": DEMO_ACTOR_ID,
+        "actor_type": "service",
+        "display_name": "Demo Admin",
+        "created_at": datetime.now(timezone.utc),
+    }
+    store.tool_permissions.append(
+        {
+            "id": 1,
+            "actor_id": DEMO_ACTOR_ID,
+            "tool_name": "leshiy_vet",
+            "effect": "allow",
+            "created_at": datetime.now(timezone.utc),
+        }
+    )
+    store.tool_permissions.append(
+        {
+            "id": 2,
+            "actor_id": DEMO_ACTOR_ID,
+            "tool_name": "test_echo",
+            "effect": "allow",
+            "created_at": datetime.now(timezone.utc),
+        }
+    )
+    now = datetime.now(timezone.utc)
+    store.job_tool_router["leshiy_vet"] = {
+        "job_type": "leshiy_vet",
+        "tool_name": "leshiy_vet",
+        "enabled": True,
+        "created_at": now,
+        "updated_at": now,
+    }
+    store.job_tool_router["echo_test"] = {
+        "job_type": "echo_test",
+        "tool_name": "test_echo",
+        "enabled": True,
+        "created_at": now,
+        "updated_at": now,
+    }
     return store
 
 
 @pytest.fixture
 def leshiy_sync_client(in_memory_db: InMemoryDB) -> Iterator[TestClient]:  # noqa: ARG001
     client = TestClient(leshiy_api.app)
+    try:
+        yield client
+    finally:
+        client.close()
+
+
+@pytest.fixture
+def test_echo_sync_client(in_memory_db: InMemoryDB) -> Iterator[TestClient]:  # noqa: ARG001
+    client = TestClient(test_echo_main.app)
+    try:
+        yield client
+    finally:
+        client.close()
+
+
+@pytest.fixture
+def toolgate_sync_client(
+    monkeypatch: pytest.MonkeyPatch,
+    in_memory_db: InMemoryDB,  # noqa: ARG001
+    leshiy_sync_client: TestClient,
+    test_echo_sync_client: TestClient,
+) -> Iterator[TestClient]:
+    async def _call_tool_stub(
+        tool: toolgate_main.ToolRecord,
+        payload: dict[str, Any],
+        *,
+        trace_id: str,
+        tenant_id: str,
+    ) -> tuple[bool, int, dict[str, Any] | None, str | None, int]:
+        target = toolgate_main._resolve_endpoint(tool.endpoint_url, payload)
+        path = urlparse(target).path or "/"
+        if tool.name == "leshiy_vet":
+            client = leshiy_sync_client
+        elif tool.name == "test_echo":
+            client = test_echo_sync_client
+        else:
+            return False, 400, None, f"unknown_tool:{tool.name}", 1
+        resp = client.post(path, json=payload)
+        if resp.status_code >= 400:
+            return False, resp.status_code, None, resp.text, 1
+        return True, resp.status_code, resp.json(), None, 1
+
+    monkeypatch.setattr(toolgate_main, "_call_tool", _call_tool_stub)
+
+    client = TestClient(toolgate_main.app)
     try:
         yield client
     finally:
@@ -337,39 +577,71 @@ def worker_runner(
     monkeypatch: pytest.MonkeyPatch,
     in_memory_db: InMemoryDB,  # noqa: ARG001
     leshiy_sync_client: TestClient,
+    test_echo_sync_client: TestClient,
+    toolgate_sync_client: TestClient,
 ) -> Callable[[int], Awaitable[None]]:
-    class _StubAsyncClient:
-        def __init__(self, *args: Any, **kwargs: Any) -> None:  # noqa: D401
-            self._timeout = kwargs.get("timeout")
-
-        async def __aenter__(self) -> "_StubAsyncClient":
-            return self
-
-        async def __aexit__(self, exc_type, exc, tb) -> None:  # noqa: D401
-            return None
-
-        async def post(self, url: str, json: dict[str, Any]) -> Any:
-            doc_id = url.rstrip("/").split("/")[-1]
-            response = leshiy_sync_client.post(f"/vet/{doc_id}", json=json)
-
-            class _StubResponse:
-                def __init__(self, resp: Any) -> None:
-                    self._resp = resp
-                    self.status_code = resp.status_code
-
-                def raise_for_status(self) -> None:
-                    if self._resp.status_code >= 400:
-                        request = httpx.Request("POST", url)
-                        raise httpx.HTTPStatusError(
-                            "leshiy error",
-                            request=request,
-                            response=httpx.Response(status_code=self._resp.status_code, request=request),
-                        )
-
-            return _StubResponse(response)
-
-    monkeypatch.setattr(worker_main.httpx, "AsyncClient", _StubAsyncClient)
     worker = worker_main.JobWorker(gateway_api.SessionLocal, heartbeat_seconds=0)
+
+    async def _call_toolgate_via_app(
+        self: worker_main.JobWorker,
+        *,
+        job_type: str,
+        tenant_id: str,
+        trace_id: str,
+        payload: dict[str, Any],
+        actor_id: str,
+    ) -> dict[str, Any]:
+        body = {
+            "job_type": job_type,
+            "trace_id": trace_id,
+            "tenant_id": tenant_id,
+            "payload": payload,
+            "actor_id": actor_id,
+        }
+        response = toolgate_sync_client.post(
+            "/v1/jobs/execute",
+            json=body,
+            headers={"X-Service-Token": toolgate_main.TOOLGATE_TOKEN},
+        )
+        if response.status_code == 404:
+            payload_json = response.json()
+            if payload_json.get("error") == "job_type_not_routable":
+                raise worker_main.PoisonJobError("job_type_not_routable")
+        if response.status_code >= 400:
+            request = httpx.Request("POST", "/v1/jobs/execute")
+            raise httpx.HTTPStatusError(
+                "toolgate stub error",
+                request=request,
+                response=httpx.Response(status_code=response.status_code, request=request, content=response.content),
+            )
+        result = response.json()
+        if not result.get("ok"):
+            error = result.get("error") or "toolgate_error"
+            raise RuntimeError(error)
+        return result
+
+    async def _call_tool_stub(
+        tool: toolgate_main.ToolRecord,
+        payload: dict[str, Any],
+        *,
+        trace_id: str,
+        tenant_id: str,
+    ) -> tuple[bool, int, dict[str, Any] | None, str | None, int]:
+        target = toolgate_main._resolve_endpoint(tool.endpoint_url, payload)
+        path = urlparse(target).path or "/"
+        if tool.name == "leshiy_vet":
+            client = leshiy_sync_client
+        elif tool.name == "test_echo":
+            client = test_echo_sync_client
+        else:
+            return False, 400, None, f"unknown_tool:{tool.name}", 1
+        resp = client.post(path, json=payload)
+        if resp.status_code >= 400:
+            return False, resp.status_code, None, resp.text, 1
+        return True, resp.status_code, resp.json(), None, 1
+
+    worker._call_toolgate = _call_toolgate_via_app.__get__(worker, worker_main.JobWorker)
+    monkeypatch.setattr(toolgate_main, "_call_tool", _call_tool_stub)
 
     async def _run(max_cycles: int = 5) -> None:
         for _ in range(max_cycles):

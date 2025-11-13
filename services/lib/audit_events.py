@@ -16,6 +16,13 @@ _AUDIT_ACTIONS: tuple[str, ...] = (
     "jobs_requeue",
     "jobs_requeue_dry_run",
     "doc_downloaded",
+    "tool_call_started",
+    "tool_call_completed",
+    "tool_call_failed",
+    "tool_call_denied",
+    "job_route_started",
+    "job_route_resolved",
+    "job_route_failed",
 )
 
 

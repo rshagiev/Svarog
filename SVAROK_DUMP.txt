@@ -1,7 +1,7 @@
 ================================================================================
 PROJECT CONTEXT: Svarok G1 • PG-first ingestion & detections platform
 ================================================================================
-Dump created (UTC): 2025-11-12T21:36:01Z
+Dump created (UTC): 2025-11-13T10:47:17Z
 Mode: architectural
 Docs: excluded
 
@@ -13,50 +13,44 @@ Top-level directories (files count):
   demo: 7
   infra: 2
   .pytest_cache: 6
-  tests: 62
-  docs: 37
+  tests: 78
+  docs: 39
   .dev: 1
   guides: 0
   configs: 4
-  scripts: 23
+  scripts: 25
   .github: 2
-  alembic: 22
-  services: 77
+  alembic: 26
+  services: 91
 
 Ingestion stack summary:
-  services/: 13 modules
-  scripts/*.py: 11
-  tests/test_*.py: 26
+  services/: 14 modules
+  scripts/*.py: 12
+  tests/test_*.py: 34
 
 Git meta:
   branch: main
-  head:   82c061b671bcad891c1ae3802375a9ed564882d0
-  tag/desc: 82c061b
+  head:   b3f4d982048b452eefde6cde6c73641bf679ff1a
+  tag/desc: b3f4d98
   status:
     ## main
-     M .env.sample
-     M CHANGELOG.md
-     M Makefile
      M README.md
      M SVAROK_DUMP.txt
-     M docs/runbooks/backpressure_triage.md
      M infra/compose/docker-compose.yml
-     M services/gateway/api.py
-     M services/gateway/ui/static/styles.css
-     M services/gateway/ui/templates/base.html
-     M services/svarok/api.py
+     M pyproject.toml
+     M services/gateway/models.py
+     M services/lib/audit_events.py
+     M services/worker/main.py
      M tests/conftest.py
-     M tests/unit/gateway/test_ui_jobs_page.py
-     M tests/unit/gateway/test_ui_routes.py
-    ?? alembic/versions/20251112_0008_refresh_kpi_realtime.py
-    ?? scripts/colima_clean.sh
-    ?? scripts/dev_gateway_hot.sh
-    ?? scripts/gateway_cold.sh
-    ?? services/gateway/ui/templates/ops.html
-    ?? tests/unit/gateway/__init__.py
-    ?? tests/unit/gateway/conftest.py
-    ?? tests/unit/gateway/svarok_stub.py
-    ?? tests/unit/gateway/test_ui_ops_page.py
+     M tests/e2e/test_ingest_trace_replay.py
+    ?? alembic/versions/20251112_0011_toolgate_registry.py
+    ?? docs/ADRs/ADR-0006-toolgate.md
+    ?? docs/runbooks/toolgate_ops.md
+    ?? services/toolgate/
+    ?? tests/e2e/test_worker_toolgate_flow.py
+    ?? tests/unit/migrations/test_toolgate_registry_migration.py
+    ?? tests/unit/toolgate/
+    ?? tests/worker/test_worker_toolgate.py
 
 
 FILE: pyproject.toml
@@ -83,6 +77,7 @@ dependencies = [
     "psycopg[binary]>=3.1",
     "alembic>=1.13",
     "httpx>=0.27",
+    "fastjsonschema>=2.19",
     "structlog>=24.1",
     "prometheus-client>=0.20",
     "python-docx>=1.1",
@@ -143,6 +138,8 @@ Alembic:
     20251111_0006_queue_indexes.py
     20251111_0007_jobs_tenant_trace.py
     20251112_0008_refresh_kpi_realtime.py
+    20251112_0009_add_audit_actor_index.py
+    20251112_0011_toolgate_registry.py
     __pycache__
 
   Revision graph (revision <- down_revision):
@@ -159,7 +156,7 @@ STAGE=local
 SVAROK_PORT=8081
 
 Infra & tooling overview:
-  docker-compose: infra/compose/docker-compose.yml (size=2405 bytes)
+  docker-compose: infra/compose/docker-compose.yml (size=3432 bytes)
   makefile targets tracked in Makefile (size=3634 bytes)
   alembic.ini present (size=606 bytes)
   scripts/*.sh:
@@ -183,6 +180,7 @@ Infra & tooling overview:
     scripts/docs_verify.py
     scripts/gen_docx_low_contrast.py
     scripts/gen_q4_reports.py
+    scripts/seed_policies.py
     scripts/show_cluster_health.py
 
 Make targets:
@@ -227,16 +225,17 @@ Make targets:
 
 Service matrix:
   dozor        | py:   3 | sloc:    19 | related tests:  0
-  gateway      | py:   4 | sloc:  1480 | related tests:  1
+  gateway      | py:   4 | sloc:  1618 | related tests:  1
   klyuchnik    | py:   3 | sloc:    19 | related tests:  0
-  leshiy       | py:   3 | sloc:   701 | related tests:  0
-  lib          | py:   6 | sloc:   512 | related tests:  0
+  leshiy       | py:   4 | sloc:   902 | related tests:  0
+  lib          | py:   8 | sloc:   649 | related tests:  0
   malinovka    | py:   3 | sloc:    19 | related tests:  0
   mara         | py:   3 | sloc:    19 | related tests:  0
   privratnik   | py:   3 | sloc:    19 | related tests:  0
   sokol        | py:   3 | sloc:    19 | related tests:  0
-  svarok       | py:   3 | sloc:   984 | related tests:  1
-  worker       | py:   2 | sloc:   571 | related tests:  1
+  svarok       | py:   4 | sloc:  1113 | related tests:  1
+  toolgate     | py:   2 | sloc:   616 | related tests:  3
+  worker       | py:   2 | sloc:   637 | related tests:  3
   zastava      | py:   3 | sloc:    19 | related tests:  0
 
 Detection & policy surface:
@@ -248,19 +247,21 @@ Detection & policy surface:
   Detector modules:
 
 Test suites overview:
-  total python tests: 26
+  total python tests: 34
   tests/e2e:
     tests/e2e/test_gateway_backpressure.py
     tests/e2e/test_ingest_low_contrast_docx.py
     tests/e2e/test_ingest_to_llm_flow.py
     tests/e2e/test_ingest_trace_replay.py
     tests/e2e/test_jobs_requeue_flow.py
+    tests/e2e/test_worker_toolgate_flow.py
   tests/unit:
     tests/unit/common/test_audit_contract.py
     tests/unit/gateway/__init__.py
     tests/unit/gateway/conftest.py
     tests/unit/gateway/svarok_stub.py
     tests/unit/gateway/test_api_helpers.py
+    tests/unit/gateway/test_api_ingest_errors.py
     tests/unit/gateway/test_ingest_helper.py
     tests/unit/gateway/test_status_rate_limit.py
     tests/unit/gateway/test_ui_jobs_page.py
@@ -269,14 +270,19 @@ Test suites overview:
     tests/unit/leshiy/test_docx_hidden_rules.py
     tests/unit/leshiy/test_docx_low_contrast.py
     tests/unit/leshiy/test_docx_zip_bomb_guards.py
+    tests/unit/leshiy/test_policies_module.py
     tests/unit/leshiy/test_zero_width_rules.py
     tests/unit/lib/test_queue_metrics.py
     tests/unit/migrations/test_jobs_tenant_trace_migration.py
+    tests/unit/migrations/test_toolgate_registry_migration.py
+    tests/unit/scripts/test_docs_verify.py
+    tests/unit/svarok/test_audit_helper.py
     tests/unit/svarok/test_jobs_requeue.py
     tests/unit/svarok/test_jobs_stats.py
     tests/unit/svarok/test_kpi_realtime_view.py
     tests/unit/svarok/test_ops_ui.py
     tests/unit/svarok/test_replay_format.py
+    tests/unit/toolgate/test_execute.py
   tests/leshiy:
     tests/leshiy/test_docx_vanish.py
     tests/leshiy/test_pipeline.py
@@ -668,6 +674,35 @@ curl -H "X-Admin-Token: dev-admin" \
 - Документы описывают архитектуру Контур ИИ, async ingest, queue-мониторинг, RBAC/Roadmap, runbook demo + backpressure и гайды для dev/deploy/extend.
 Дополнительные детали — `docs/ADRs/ADR-0001-architecture.md`, актуальные KPI доступны через `GET /status` (view `kpi_realtime`) или прямые SQL-запросы в PG (ADR-0003: PG-only observability).
 
+## Как добавить новый инструмент в TOOL-GATE
+1. Внесите запись в таблицу `tools` (Alembic миграция `20251112_0011` уже создала структуру):
+   ```sql
+   INSERT INTO tools (
+     name, description, endpoint_url, http_method,
+     request_schema, timeout_ms, max_retries, retry_backoff_ms,
+     max_concurrency, qps_limit, enabled
+   ) VALUES (
+     'pdf_analyzer',
+     'PDF risk scoring',
+     'http://pdf:8080/analyze/{doc_id}',
+     'POST',
+     $${
+        "type":"object",
+        "required":["doc_id","tenant_id"],
+        "properties":{
+          "doc_id":{"type":"string","format":"uuid"},
+          "tenant_id":{"type":"string","minLength":1}
+        },
+        "additionalProperties":true
+      }$$,
+     15000,
+     2,
+     2000,
+     5,
+     20,
+     TRUE
+   );
+
 [TRUNCATED TO 160 LINES]
 
 [CONTRACT MAP (class/def)]:
@@ -861,6 +896,13 @@ paths:
                   type: string
                 content_base64:
                   type: string
+                actor_id:
+                  type: string
+                  description: "Идентификатор инициатора запроса (human/app/integration)."
+                actor_type:
+                  type: string
+                  enum: [human, app, integration, ops]
+                  default: human
               required: [tenant_id, source, mime, content_base64]
       responses:
         '200':
@@ -1192,7 +1234,7 @@ import sqlalchemy as sa
 from fastapi import HTTPException
 from sqlalchemy.orm import Session, sessionmaker
 
-from services.lib import get_logger, get_backpressure_snapshot
+from services.lib import ActorEnvelope, audit_data_with_actor, get_logger, get_backpressure_snapshot
 from services.lib.queue_metrics import BackpressureSnapshot
 from . import models
 
@@ -1231,6 +1273,7 @@ def _record_throttle_audit(
     scope: str,
     snapshot: BackpressureSnapshot,
     limit: int,
+    actor_context: ActorEnvelope | None,
 ) -> None:
     session = session_factory()
     try:
@@ -1251,6 +1294,7 @@ def _record_throttle_audit(
                 "leased_global": snapshot.leased_global,
                 "global_limit": MAX_PENDING_GLOBAL,
             },
+            actor_context=actor_context,
         )
         session.commit()
     except Exception as exc:  # pragma: no cover - audit failures logged
@@ -1265,7 +1309,11 @@ def _record_throttle_audit(
         session.close()
 
 
-def _enforce_backpressure(session_factory: sessionmaker[Session], tenant_id: str) -> None:
+def _enforce_backpressure(
+    session_factory: sessionmaker[Session],
+    tenant_id: str,
+    actor_context: ActorEnvelope | None,
+) -> None:
     snapshot = get_backpressure_snapshot(session_factory, models.jobs, tenant_id)
     if MAX_PENDING_PER_TENANT > 0 and snapshot.tenant_total > MAX_PENDING_PER_TENANT:
         retry_after = _compute_retry_after(snapshot.tenant_total, MAX_PENDING_PER_TENANT)
@@ -1275,6 +1323,7 @@ def _enforce_backpressure(session_factory: sessionmaker[Session], tenant_id: str
             scope="tenant",
             snapshot=snapshot,
             limit=MAX_PENDING_PER_TENANT,
+            actor_context=actor_context,
         )
         logger.warning(
             "ingest_throttled_tenant",
@@ -1293,6 +1342,7 @@ def _enforce_backpressure(session_factory: sessionmaker[Session], tenant_id: str
             scope="global",
             snapshot=snapshot,
             limit=MAX_PENDING_GLOBAL,
+            actor_context=actor_context,
         )
         logger.warning(
             "ingest_throttled_global",
@@ -1324,22 +1374,14 @@ def ensure_supported_mime(mime: str) -> None:
         raise HTTPException(status_code=415, detail="unsupported_mime")
 
 
-def _build_job_values(*, doc_id: uuid.UUID, tenant_id: str, trace_id: str, scheduled_at: datetime) -> dict[str, Any]:
-    return {
-        "doc_id": doc_id,
-        "job_type": "leshiy_vet",
-        "trace_id": uuid.UUID(trace_id) if isinstance(trace_id, str) else trace_id,
-        "payload": {"doc_id": str(doc_id), "tenant_id": tenant_id, "trace_id": trace_id},
-        "run_at": scheduled_at,
-        "status": "pending",
-        "priority": 0,
-        "attempts": 0,
-        "created_at": scheduled_at,
-    }
-
-
-def _upsert_job(session: Session, job_values: dict[str, Any]) -> None:
-    existing = (
+def _build_job_values(
+    *,
+    doc_id: uuid.UUID,
+    tenant_id: str,
+    trace_id: str,
+    scheduled_at: datetime,
+    actor: ActorEnvelope,
+) -> dict[str, Any]:
 
 [TRUNCATED TO 160 LINES]
 
@@ -1348,17 +1390,17 @@ def _upsert_job(session: Session, job_values: dict[str, Any]) -> None:
 28:    def __init__(self, *, retry_after: int, scope: str, reason: str) -> None:
 34:def _compute_retry_after(backlog: int, limit: int) -> int:
 45:def _record_throttle_audit(
-86:def _enforce_backpressure(session_factory: sessionmaker[Session], tenant_id: str) -> None:
-124:def limit_highlights(highlights: list[dict[str, Any]] | None, limit: int = 5) -> list[dict[str, Any]]:
-140:def ensure_supported_mime(mime: str) -> None:
-145:def _build_job_values(*, doc_id: uuid.UUID, tenant_id: str, trace_id: str, scheduled_at: datetime) -> dict[str, Any]:
-159:def _upsert_job(session: Session, job_values: dict[str, Any]) -> None:
-190:def _record_job_enqueued(
-209:def _save_job(
-226:def _record_audit(
-248:def _lookup_document_by_checksum(session_factory: sessionmaker[Session], checksum: str) -> tuple[uuid.UUID | None, str | None]:
-273:def _record_duplicate_audit(
-298:async def ingest_document(
+88:def _enforce_backpressure(
+132:def limit_highlights(highlights: list[dict[str, Any]] | None, limit: int = 5) -> list[dict[str, Any]]:
+148:def ensure_supported_mime(mime: str) -> None:
+153:def _build_job_values(
+179:def _upsert_job(session: Session, job_values: dict[str, Any]) -> None:
+210:def _record_job_enqueued(
+231:def _save_job(
+250:def _record_audit(
+273:def _lookup_document_by_checksum(session_factory: sessionmaker[Session], checksum: str) -> tuple[uuid.UUID | None, str | None]:
+298:def _record_duplicate_audit(
+325:async def ingest_document(
 
 FILE: services/gateway/api.py
 --------------------------------------------------------------------------------
@@ -1371,7 +1413,7 @@ import os
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlencode
 
 import mimetypes
@@ -1389,20 +1431,23 @@ from fastapi import File, FastAPI, Form, HTTPException, Query, Request, UploadFi
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from prometheus_client import Counter, CONTENT_TYPE_LATEST, generate_latest
 from sqlalchemy.orm import Session, sessionmaker
 
 import httpx
 
 from services.lib import (
+    ActorEnvelope,
     QueueHeaderMetrics,
     QueueOverview,
+    build_actor_envelope,
     get_logger,
     get_sessionmaker,
     get_build_info,
     get_queue_header_metrics,
     get_queue_overview,
+    ALLOWED_ACTOR_TYPES,
 )
 from . import models
 from .ingest import (
@@ -1419,6 +1464,7 @@ SessionLocal: sessionmaker[Session] = get_sessionmaker(os.getenv("DATABASE_URL")
 SVAROK_URL = os.getenv("SVAROK_URL", "http://svarok:80").rstrip("/")
 SVAROK_TIMEOUT = float(os.getenv("GATEWAY_SVAROK_TIMEOUT", "5"))
 ADMIN_TOKEN = os.getenv("ADMIN_TOKEN", "dev-admin")
+OPS_ACTOR_ID = os.getenv("OPS_ACTOR_ID", "ops-admin")
 
 _BASE_DIR = Path(__file__).resolve().parent
 _UI_DIR = _BASE_DIR / "ui"
@@ -1469,7 +1515,13 @@ _RECENT_DOC_ACTIONS = ("ingest_received", "duplicate_reingest", "decision_made")
 
 def _ops_headers() -> dict[str, str]:
     token = (ADMIN_TOKEN or "").strip()
-    return {"X-Admin-Token": token} if token else {}
+    headers: dict[str, str] = {}
+    if token:
+        headers["X-Admin-Token"] = token
+    actor = (OPS_ACTOR_ID or "").strip()
+    if actor:
+        headers["X-Ops-Actor"] = actor
+    return headers
 
 
 def _ops_form_defaults() -> dict[str, Any]:
@@ -1511,77 +1563,70 @@ class IngestRequest(BaseModel):
     source: str
     mime: str
     content_base64: str
-
-
-class IngestResponse(BaseModel):
-    doc_id: str
-    trace_id: str
-    status: str
-
-
-def _detect_mime(upload: UploadFile) -> str:
-    if upload.content_type and upload.content_type != "application/octet-stream":
-        return upload.content_type
+    actor_id: str | None = None
 
 [TRUNCATED TO 160 LINES]
 
 [CONTRACT MAP (class/def)]:
-69:    def __init__(self, rate_per_sec: float, burst: int, ttl_seconds: int = 120) -> None:
-76:    def _prune(self, now: float) -> None:
-81:    def allow(self, key: str) -> bool:
-106:def _ops_headers() -> dict[str, str]:
-111:def _ops_form_defaults() -> dict[str, Any]:
-120:class HealthResponse(BaseModel):
-126:class QueueTenant(BaseModel):
-133:class StatusResponse(BaseModel):
-145:class IngestRequest(BaseModel):
-152:class IngestResponse(BaseModel):
-158:def _detect_mime(upload: UploadFile) -> str:
-169:def _format_generated_at(value: Any) -> tuple[str, str]:
-199:def _fetch_dashboard_metrics() -> dict[str, Any] | None:
-229:def _queue_payload_for_status(row: dict[str, Any] | None, overview: QueueOverview) -> tuple[int, list[QueueTenant], int | None]:
-244:def _recent_document_ids(session: Session, limit: int) -> list[uuid.UUID]:
-280:def _fallback_recent_doc_ids(session: Session, limit: int) -> list[uuid.UUID]:
-303:def _fetch_recent_documents(limit: int = 10) -> list[dict[str, Any]]:
-354:async def _fetch_queue_stats() -> dict[str, Any] | None:
-359:def _parse_queue_entries(value: Any, fallback: list[dict[str, Any]]) -> list[dict[str, Any]]:
-376:def _build_queue_tenants(entries: list[dict[str, Any]]) -> list[QueueTenant]:
-390:def _coerce_int(value: Any, default: int | None = None) -> int | None:
-399:def _queue_header_snapshot(tenant_id: str) -> QueueHeaderMetrics:
-407:def make_ingest_response(
-428:def _throttled_response(error: IngestThrottledError, tenant_id: str) -> JSONResponse:
-442:async def _svarok_get(
-464:def _response_detail(response: httpx.Response | None) -> str:
-487:async def _svarok_post(
-517:def _redirect_with_flash(message: str, level: str) -> RedirectResponse:
-522:def _event_data_payload(payload: dict[str, Any] | None) -> dict[str, Any]:
-530:def _ops_page_context(
-549:async def _fetch_ops_summary(tenant: str | None = None) -> dict[str, Any] | None:
-555:def _lookup_doc_uuid(session: Session, trace_uuid: uuid.UUID) -> uuid.UUID:
-569:def _resolve_doc_id_from_trace(trace_id: str) -> str:
-587:def _load_replay_payload(trace_id: str) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
-656:async def health() -> HealthResponse:  # pragma: no cover - trivial
-660:async def _probe_internal_service(client: httpx.AsyncClient, service: str) -> dict[str, Any]:  # pragma: no cover - diagnostics
-677:async def health_cluster() -> dict[str, Any]:  # pragma: no cover - diagnostics endpoint
-692:def metrics() -> Response:  # pragma: no cover - exercised via Prometheus
-697:async def status(request: Request):
-740:async def dashboard(request: Request) -> HTMLResponse:
-749:async def ingest_form(request: Request) -> HTMLResponse:
-758:async def jobs_page(request: Request) -> HTMLResponse:
-780:async def ops_page(request: Request) -> HTMLResponse:
-791:async def ops_batch_requeue(
-842:async def jobs_requeue_action(job_id: int) -> RedirectResponse:
-865:async def ingest_upload(
-894:async def ingest(payload: IngestRequest) -> JSONResponse:
-931:async def replay_page(trace_id: str, request: Request) -> HTMLResponse:
-938:async def ops_doc_download(
+73:    def __init__(self, rate_per_sec: float, burst: int, ttl_seconds: int = 120) -> None:
+80:    def _prune(self, now: float) -> None:
+85:    def allow(self, key: str) -> bool:
+110:def _ops_headers() -> dict[str, str]:
+121:def _ops_form_defaults() -> dict[str, Any]:
+130:class HealthResponse(BaseModel):
+136:class QueueTenant(BaseModel):
+143:class StatusResponse(BaseModel):
+155:class IngestRequest(BaseModel):
+165:    def _validate_actor_id(cls, value: str | None) -> str | None:  # noqa: D401
+172:    def _validate_actor_type(cls, value: str | None) -> str | None:  # noqa: D401
+181:class IngestResponse(BaseModel):
+187:def _fallback_actor_id(tenant_id: str, source: str) -> str:
+193:def _build_ingest_actor(payload: IngestRequest) -> ActorEnvelope:
+203:def _detect_mime(upload: UploadFile) -> str:
+214:def _format_generated_at(value: Any) -> tuple[str, str]:
+244:def _fetch_dashboard_metrics() -> dict[str, Any] | None:
+274:def _queue_payload_for_status(row: dict[str, Any] | None, overview: QueueOverview) -> tuple[int, list[QueueTenant], int | None]:
+289:def _recent_document_ids(session: Session, limit: int) -> list[uuid.UUID]:
+325:def _fallback_recent_doc_ids(session: Session, limit: int) -> list[uuid.UUID]:
+348:def _fetch_recent_documents(limit: int = 10) -> list[dict[str, Any]]:
+399:async def _fetch_queue_stats() -> dict[str, Any] | None:
+404:def _parse_queue_entries(value: Any, fallback: list[dict[str, Any]]) -> list[dict[str, Any]]:
+421:def _build_queue_tenants(entries: list[dict[str, Any]]) -> list[QueueTenant]:
+435:def _coerce_int(value: Any, default: int | None = None) -> int | None:
+444:def _queue_header_snapshot(tenant_id: str) -> QueueHeaderMetrics:
+452:def make_ingest_response(
+473:def _throttled_response(error: IngestThrottledError, tenant_id: str) -> JSONResponse:
+487:async def _svarok_get(
+509:def _response_detail(response: httpx.Response | None) -> str:
+532:async def _svarok_post(
+562:def _redirect_with_flash(message: str, level: str) -> RedirectResponse:
+567:def _event_data_payload(payload: dict[str, Any] | None) -> dict[str, Any]:
+575:def _ops_page_context(
+594:async def _fetch_ops_summary(tenant: str | None = None) -> dict[str, Any] | None:
+600:def _lookup_doc_uuid(session: Session, trace_uuid: uuid.UUID) -> uuid.UUID:
+614:def _resolve_doc_id_from_trace(trace_id: str) -> str:
+632:def _load_replay_payload(trace_id: str) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+701:async def health() -> HealthResponse:  # pragma: no cover - trivial
+705:async def _probe_internal_service(client: httpx.AsyncClient, service: str) -> dict[str, Any]:  # pragma: no cover - diagnostics
+722:async def health_cluster() -> dict[str, Any]:  # pragma: no cover - diagnostics endpoint
+737:def metrics() -> Response:  # pragma: no cover - exercised via Prometheus
+742:async def status(request: Request):
+785:async def dashboard(request: Request) -> HTMLResponse:
+794:async def ingest_form(request: Request) -> HTMLResponse:
+803:async def jobs_page(request: Request) -> HTMLResponse:
+825:async def ops_page(request: Request) -> HTMLResponse:
+836:async def ops_batch_requeue(
+887:async def jobs_requeue_action(job_id: int) -> RedirectResponse:
+910:async def ingest_upload(
+949:async def ingest(payload: IngestRequest) -> JSONResponse:
+987:async def replay_page(trace_id: str, request: Request) -> HTMLResponse:
+994:async def ops_doc_download(
 
 FILE: services/leshiy/api.py
 --------------------------------------------------------------------------------
 from __future__ import annotations
 
 import io
-import json
 import os
 import re
 import unicodedata
@@ -1598,8 +1643,8 @@ from pydantic import BaseModel
 from prometheus_client import Counter, CONTENT_TYPE_LATEST, generate_latest
 from sqlalchemy.orm import Session, sessionmaker
 
-from services.lib import get_logger, get_sessionmaker, get_build_info
-from . import models
+from services.lib import audit_data_with_actor, coerce_actor_envelope, get_logger, get_sessionmaker, get_build_info
+from . import models, policies
 
 ZERO_WIDTH_RANGES = (
     (0x200B, 0x200F),
@@ -1621,7 +1666,7 @@ WORD_NS = {"w": WORD_NAMESPACE}
 DOCX_DEFAULT_FG = (0, 0, 0)
 DOCX_DEFAULT_BG = (255, 255, 255)
 DOCX_SNIPPET_LIMIT = 120
-DOCX_POLICY_PRESET = os.getenv("DOCX_POLICY_PRESET", "balanced")
+DOCX_POLICY_PRESET = os.getenv("DOCX_POLICY_PRESET", "preset-balanced")
 _ROOT_DIR = Path(__file__).resolve().parents[2]
 _POLICY_DIR = _ROOT_DIR / "configs" / "policies"
 DEFAULT_DOCX_LOW_CONTRAST_POLICY: dict[str, Any] = {
@@ -1648,26 +1693,60 @@ DEFAULT_DOCX_LOW_CONTRAST_POLICY: dict[str, Any] = {
 app = FastAPI(title="Svarok Leshiy", version="0.1.0")
 logger = get_logger("leshiy")
 SessionLocal: sessionmaker[Session] = get_sessionmaker(os.getenv("DATABASE_URL"))
+_POLICY_REASON_IMPORT = "module_load"
 
 
-def _load_docx_low_contrast_policy() -> dict[str, Any]:
-    preset = DOCX_POLICY_PRESET
-    policy_path = _POLICY_DIR / f"pol-preset-{preset}.json"
+def _apply_policy_snapshot(snapshot: policies.LoadedPolicy, *, reason: str) -> None:
+    global DOCX_LOW_CONTRAST_POLICY
+    policies.set_active_policy(snapshot)
+    DOCX_LOW_CONTRAST_POLICY = _build_docx_low_contrast_policy(snapshot.body, policy_id=snapshot.policy_id)
+    logger.info(
+        "docx_policy_loaded",
+        policy_id=snapshot.policy_id,
+        policy_version=snapshot.version,
+        policy_source=snapshot.source,
+        reason=reason,
+    )
+
+
+def _refresh_policy(reason: str, *, use_db: bool) -> None:
+    session: Session | None = None
+    if use_db:
+        try:
+            session = SessionLocal()
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.warning("policy_session_failed", error=str(exc))
+            session = None
     try:
-        with policy_path.open("r", encoding="utf-8") as handle:
-            payload = json.load(handle)
-    except FileNotFoundError:
-        logger.warning("docx_policy_missing", preset=preset, path=str(policy_path))
-        return DEFAULT_DOCX_LOW_CONTRAST_POLICY.copy()
-    except json.JSONDecodeError as exc:
-        logger.warning("docx_policy_invalid", preset=preset, path=str(policy_path), error=str(exc))
-        return DEFAULT_DOCX_LOW_CONTRAST_POLICY.copy()
+        snapshot = policies.load_policy(
+            DOCX_POLICY_PRESET,
+            session,
+            policy_dir=_POLICY_DIR,
+        )
+    except Exception:  # pragma: no cover - propagate after logging
+        logger.exception("policy_load_failed", reason=reason)
+        raise
+    finally:
+        if session is not None:
+            session.close()
+    _apply_policy_snapshot(snapshot, reason=reason)
 
-    section = payload.get("docx_low_contrast")
+
+def _bootstrap_policy() -> None:
+    try:
+        _refresh_policy(_POLICY_REASON_IMPORT, use_db=False)
+    except Exception:  # pragma: no cover - keeps startup resilient
+        logger.exception("policy_bootstrap_failed")
+
+
+_bootstrap_policy()
+
+
+def _build_docx_low_contrast_policy(policy: dict[str, Any] | None, *, policy_id: str) -> dict[str, Any]:
+    section = (policy or {}).get("docx_low_contrast")
     if not isinstance(section, dict):
-        logger.warning("docx_policy_section_missing", preset=preset, path=str(policy_path))
+        logger.warning("docx_policy_section_missing", policy_id=policy_id)
         return DEFAULT_DOCX_LOW_CONTRAST_POLICY.copy()
-
     merged = DEFAULT_DOCX_LOW_CONTRAST_POLICY.copy()
     for field in ("enabled", "min_contrast", "max_highlights", "action"):
         if field in section:
@@ -1678,14 +1757,22 @@ def _load_docx_low_contrast_policy() -> dict[str, Any]:
     return merged
 
 
-DOCX_LOW_CONTRAST_POLICY = _load_docx_low_contrast_policy()
+DOCX_LOW_CONTRAST_POLICY = DEFAULT_DOCX_LOW_CONTRAST_POLICY.copy()
 
 _vet_counter = Counter("leshiy_vet_requests_total", "Total vet requests", ["service"])
 _vet_labels = _vet_counter.labels(service="leshiy")
 
 
+class ActorPayload(BaseModel):
+    actor_id: str
+    actor_type: str
+    source: str | None = None
+    tenant_id: str | None = None
+
+
 class VetRequest(BaseModel):
     tenant_id: str
+    actor: ActorPayload | None = None
 
 
 class VetResponse(BaseModel):
@@ -1697,79 +1784,43 @@ class VetResponse(BaseModel):
     explanation: str
 
 
-def _is_zero_width(ch: str) -> bool:
-    code = ord(ch)
-    return any(start <= code <= end for start, end in ZERO_WIDTH_RANGES)
-
-
-def _normalize_text(raw: bytes) -> str:
-    text = raw.decode("utf-8", errors="ignore")
-    text = unicodedata.normalize("NFC", text)
-    cleaned: list[str] = []
-    for ch in text:
-        if ch in {"\n", "\t"}:
-            cleaned.append(ch)
-        elif unicodedata.category(ch).startswith("C") and not _is_zero_width(ch):
-            continue
-        else:
-            cleaned.append(ch)
-    return "".join(cleaned)
-
-
-def _detect_zero_width(text: str) -> list[dict[str, Any]]:
-    highlights: list[dict[str, Any]] = []
-    streak = 0
-    start_index = -1
-    for idx, ch in enumerate(text):
-        if _is_zero_width(ch):
-            if streak == 0:
-                start_index = idx
-            streak += 1
-        else:
-            if streak >= 3:
-                snippet = text[max(0, start_index - 20) : start_index + streak + 20]
-                highlights.append(
-                    {
-                        "type": "zero_width",
-                        "offset": start_index,
-                        "length": streak,
-                        "snippet": snippet[:80],
-                    }
-                )
-            streak = 0
-            start_index = -1
 
 [TRUNCATED TO 160 LINES]
 
 [CONTRACT MAP (class/def)]:
-73:def _load_docx_low_contrast_policy() -> dict[str, Any]:
-107:class VetRequest(BaseModel):
-111:class VetResponse(BaseModel):
-120:def _is_zero_width(ch: str) -> bool:
-125:def _normalize_text(raw: bytes) -> str:
-139:def _detect_zero_width(text: str) -> list[dict[str, Any]]:
-174:def parse_hex_color(value: str | None) -> tuple[int, int, int] | None:
-195:def relative_luminance(rgb: tuple[int, int, int]) -> float:
-196:    def _channel(value: int) -> float:
-205:def contrast_ratio(fg: tuple[int, int, int], bg: tuple[int, int, int]) -> float:
-213:def _rgb_to_hex(rgb: tuple[int, int, int]) -> str:
-217:def _shading_color(props: ET.Element | None) -> tuple[int, int, int] | None:
-227:def _extract_background_rgb(run_props: ET.Element | None, paragraph_props: ET.Element | None) -> tuple[int, int, int]:
-231:def _extract_foreground_rgb(run_props: ET.Element | None) -> tuple[int, int, int]:
-242:def _policy_min_contrast(policy: dict[str, Any]) -> float:
-249:def _policy_max_highlights(policy: dict[str, Any]) -> int:
-258:def _format_low_contrast_explanation(hit: dict[str, Any], matched_keywords: set[str]) -> str:
-272:def _collect_run_text(run: ET.Element) -> str:
-283:def _scan_docx_low_contrast(xml: str, policy: dict[str, Any]) -> tuple[list[dict[str, Any]], set[str]]:
-333:def _load_docx_xml_entries(raw: bytes) -> tuple[list[tuple[str, str]], bool]:
-368:def _detect_docx_hidden(
-387:def _detect_docx_low_contrast(
-411:def _scan_docx_xml(name: str, xml: str) -> list[dict[str, Any]]:
-435:def _extract_docx_context(xml: str, cursor: int) -> tuple[str | None, int]:
-450:def _record_audit(
-472:async def health() -> dict[str, Any]:  # pragma: no cover - trivial
-486:def metrics() -> Response:  # pragma: no cover - trivial
-491:async def vet_document(doc_id: str, payload: VetRequest) -> VetResponse:
+73:def _apply_policy_snapshot(snapshot: policies.LoadedPolicy, *, reason: str) -> None:
+86:def _refresh_policy(reason: str, *, use_db: bool) -> None:
+109:def _bootstrap_policy() -> None:
+119:def _build_docx_low_contrast_policy(policy: dict[str, Any] | None, *, policy_id: str) -> dict[str, Any]:
+140:class ActorPayload(BaseModel):
+147:class VetRequest(BaseModel):
+152:class VetResponse(BaseModel):
+161:def _is_zero_width(ch: str) -> bool:
+166:def _normalize_text(raw: bytes) -> str:
+180:def _detect_zero_width(text: str) -> list[dict[str, Any]]:
+215:def parse_hex_color(value: str | None) -> tuple[int, int, int] | None:
+236:def relative_luminance(rgb: tuple[int, int, int]) -> float:
+237:    def _channel(value: int) -> float:
+246:def contrast_ratio(fg: tuple[int, int, int], bg: tuple[int, int, int]) -> float:
+254:def _rgb_to_hex(rgb: tuple[int, int, int]) -> str:
+258:def _shading_color(props: ET.Element | None) -> tuple[int, int, int] | None:
+268:def _extract_background_rgb(run_props: ET.Element | None, paragraph_props: ET.Element | None) -> tuple[int, int, int]:
+272:def _extract_foreground_rgb(run_props: ET.Element | None) -> tuple[int, int, int]:
+283:def _policy_min_contrast(policy: dict[str, Any]) -> float:
+290:def _policy_max_highlights(policy: dict[str, Any]) -> int:
+299:def _format_low_contrast_explanation(hit: dict[str, Any], matched_keywords: set[str]) -> str:
+313:def _collect_run_text(run: ET.Element) -> str:
+324:def _scan_docx_low_contrast(xml: str, policy: dict[str, Any]) -> tuple[list[dict[str, Any]], set[str]]:
+374:def _load_docx_xml_entries(raw: bytes) -> tuple[list[tuple[str, str]], bool]:
+409:def _detect_docx_hidden(
+428:def _detect_docx_low_contrast(
+452:def _scan_docx_xml(name: str, xml: str) -> list[dict[str, Any]]:
+476:def _extract_docx_context(xml: str, cursor: int) -> tuple[str | None, int]:
+491:def _record_audit(
+514:async def _load_policy_on_startup() -> None:
+519:async def health() -> dict[str, Any]:  # pragma: no cover - trivial
+544:def metrics() -> Response:  # pragma: no cover - trivial
+549:async def vet_document(doc_id: str, payload: VetRequest) -> VetResponse:
 
 FILE: services/svarok/api.py
 --------------------------------------------------------------------------------
@@ -1791,6 +1842,7 @@ from prometheus_client import Gauge, CONTENT_TYPE_LATEST, generate_latest
 from sqlalchemy.orm import Session, sessionmaker
 
 from services.lib import (
+    audit_data_with_actor,
     BackpressureSnapshot,
     QueueOverview,
     get_backpressure_snapshot,
@@ -1812,6 +1864,10 @@ _policy_gauge = Gauge("svarok_policies_loaded", "Loaded policy count")
 BATCH_REQUEUE_DEFAULT_LIMIT = 1000
 BATCH_REQUEUE_MAX_LIMIT = 5000
 BATCH_REQUEUE_CHUNK_SIZE = 1000
+OPS_ACTOR_HEADER = "X-Ops-Actor"
+UI_ACTOR_HEADER = "X-Actor-Id"
+DEFAULT_OPS_ACTOR_ID = os.getenv("OPS_ACTOR_ID", "ops-admin")
+DEFAULT_UI_ACTOR_ID = os.getenv("UI_ACTOR_ID", "ui-admin")
 
 
 class ReplayEvent(BaseModel):
@@ -1893,6 +1949,23 @@ class BatchRequeueDryRunResponse(BaseModel):
     would_requeue: int
 
 
+def _actor_payload(actor_id: str, actor_type: str) -> dict[str, str]:
+    normalized = actor_id.strip() if actor_id else ""
+    if not normalized:
+        normalized = DEFAULT_OPS_ACTOR_ID if actor_type == "ops" else DEFAULT_UI_ACTOR_ID
+    return {"actor_id": normalized, "actor_type": actor_type}
+
+
+def _ops_actor(request: Request | None = None) -> dict[str, str]:
+    header_value = (request.headers.get(OPS_ACTOR_HEADER) if request else None) or ""
+    return _actor_payload(header_value, "ops")
+
+
+def _ui_actor(request: Request | None = None) -> dict[str, str]:
+    header_value = (request.headers.get(UI_ACTOR_HEADER) if request else None) or ""
+    return _actor_payload(header_value, "human")
+
+
 def _require_admin(x_admin_token: str | None = Header(default=None, alias="X-Admin-Token")) -> None:
     if not x_admin_token or x_admin_token != ADMIN_TOKEN:
         raise HTTPException(status_code=403, detail="forbidden")
@@ -1911,70 +1984,52 @@ def _limit_highlights(highlights: list[dict[str, Any]] | None, limit: int = 5) -
         )
         if len(result) >= limit:
             break
-    return result
-
-
-def _event_data_payload(payload: dict[str, Any] | None) -> dict[str, Any]:
-    data = dict(payload or {})
-    examples = data.get("examples")
-    if isinstance(examples, list):
-        data["examples"] = examples[:5]
-    return data
-
-
-def _isoformat(value: Any) -> str | None:
-    if value is None:
-        return None
-    if isinstance(value, datetime):
-        return value.isoformat()
-    return str(value)
-
-
-def _load_job_for_requeue(
-    session: Session,
-    job_id: int,
 
 [TRUNCATED TO 160 LINES]
 
 [CONTRACT MAP (class/def)]:
-42:class ReplayEvent(BaseModel):
-49:class ReplayResponse(BaseModel):
-55:class JobStatsResponse(BaseModel):
-62:class JobSummary(BaseModel):
-76:class JobsRecentResponse(BaseModel):
-80:class JobStatusFilter(str, Enum):
-87:class JobRequeueResponse(BaseModel):
-93:class QueueOpsTenant(BaseModel):
-100:class QueueOpsResponse(BaseModel):
-108:class BatchRequeueResponse(BaseModel):
-115:class BatchRequeueDryRunResponse(BaseModel):
-121:def _require_admin(x_admin_token: str | None = Header(default=None, alias="X-Admin-Token")) -> None:
-126:def _limit_highlights(highlights: list[dict[str, Any]] | None, limit: int = 5) -> list[dict[str, Any]]:
-142:def _event_data_payload(payload: dict[str, Any] | None) -> dict[str, Any]:
-150:def _isoformat(value: Any) -> str | None:
-158:def _load_job_for_requeue(
-189:def _prepare_job_payload(session: Session, row: dict[str, Any]) -> tuple[dict[str, Any], str, str]:
-207:def _apply_requeue_update(session: Session, job_id: int, payload: dict[str, Any]) -> None:
-224:def _insert_requeue_audit(
-246:def _fetch_requeue_candidates(
-275:def _count_requeue_candidates(
-313:def _status_clause(statuses: tuple[str, ...]) -> sa.ClauseElement:
-321:def _record_requeue_attempt(
-347:def _queue_tenant_payload(tenant_id: str, pending: int, leased: int) -> QueueOpsTenant:
-351:def _parse_since_value(raw: str) -> datetime | None:
-364:async def health() -> dict[str, Any]:  # pragma: no cover - trivial
-369:def metrics() -> Response:  # pragma: no cover - trivial
-374:async def list_policies() -> list[dict[str, str]]:
-391:async def replay(trace_id: str) -> ReplayResponse:
-470:async def jobs_stats() -> JobStatsResponse:
-497:async def jobs_recent(
-557:async def ops_queue_summary(
-585:async def ops_dashboard(request: Request, tenant: str | None = Query(default=None)) -> HTMLResponse:
-608:async def ops_dashboard_action(
-645:async def jobs_requeue(job_id: int) -> JobRequeueResponse:
-678:async def ops_job_requeue(job_id: int) -> JobRequeueResponse:
-711:async def ops_jobs_requeue_failed(
-829:async def ops_doc_download(doc_id: uuid.UUID) -> Response:
+47:class ReplayEvent(BaseModel):
+54:class ReplayResponse(BaseModel):
+60:class JobStatsResponse(BaseModel):
+67:class JobSummary(BaseModel):
+81:class JobsRecentResponse(BaseModel):
+85:class JobStatusFilter(str, Enum):
+92:class JobRequeueResponse(BaseModel):
+98:class QueueOpsTenant(BaseModel):
+105:class QueueOpsResponse(BaseModel):
+113:class BatchRequeueResponse(BaseModel):
+120:class BatchRequeueDryRunResponse(BaseModel):
+126:def _actor_payload(actor_id: str, actor_type: str) -> dict[str, str]:
+133:def _ops_actor(request: Request | None = None) -> dict[str, str]:
+138:def _ui_actor(request: Request | None = None) -> dict[str, str]:
+143:def _require_admin(x_admin_token: str | None = Header(default=None, alias="X-Admin-Token")) -> None:
+148:def _limit_highlights(highlights: list[dict[str, Any]] | None, limit: int = 5) -> list[dict[str, Any]]:
+164:def _event_data_payload(payload: dict[str, Any] | None) -> dict[str, Any]:
+172:def _isoformat(value: Any) -> str | None:
+180:def _load_job_for_requeue(
+211:def _prepare_job_payload(session: Session, row: dict[str, Any]) -> tuple[dict[str, Any], str, str]:
+229:def _apply_requeue_update(session: Session, job_id: int, payload: dict[str, Any]) -> None:
+246:def _insert_requeue_audit(
+272:def _fetch_requeue_candidates(
+301:def _count_requeue_candidates(
+339:def _status_clause(statuses: tuple[str, ...]) -> sa.ClauseElement:
+347:def _record_requeue_attempt(
+374:def _queue_tenant_payload(tenant_id: str, pending: int, leased: int) -> QueueOpsTenant:
+378:def _parse_since_value(raw: str) -> datetime | None:
+391:async def health() -> dict[str, Any]:  # pragma: no cover - trivial
+396:def metrics() -> Response:  # pragma: no cover - trivial
+401:async def list_policies() -> list[dict[str, str]]:
+418:async def replay(trace_id: str) -> ReplayResponse:
+497:async def jobs_stats() -> JobStatsResponse:
+524:async def jobs_recent(
+584:async def ops_queue_summary(
+612:async def ops_dashboard(request: Request, tenant: str | None = Query(default=None)) -> HTMLResponse:
+635:async def ops_dashboard_action(
+674:async def jobs_requeue(job_id: int, request: Request) -> JobRequeueResponse:
+709:async def ops_job_requeue(job_id: int, request: Request) -> JobRequeueResponse:
+744:async def ops_jobs_requeue_failed(
+762:async def _ops_jobs_requeue_failed_impl(
+885:async def ops_doc_download(doc_id: uuid.UUID, request: Request) -> Response:
 
 FILE: infra/compose/docker-compose.yml
 --------------------------------------------------------------------------------
@@ -2031,6 +2086,31 @@ services:
     depends_on:
       - postgres
 
+  toolgate:
+    build:
+      context: ../..
+      dockerfile: services/toolgate/Dockerfile
+      args:
+        GIT_SHA: ${GIT_SHA}
+        BUILD_TIME: ${BUILD_TIME}
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      SERVICE_NAME: toolgate
+      STAGE: local
+      TOOLGATE_TOKEN: ${TOOLGATE_TOKEN:-dev-toolgate}
+      TOOL_INTERNAL_TOKEN: ${TOOL_INTERNAL_TOKEN:-dev-internal}
+      TOOL_CACHE_TTL_SECONDS: ${TOOL_CACHE_TTL_SECONDS:-10}
+      TOOL_QPS_DEFAULT: ${TOOL_QPS_DEFAULT:-0}
+      TOOL_CONCURRENCY_DEFAULT: ${TOOL_CONCURRENCY_DEFAULT:-0}
+    depends_on:
+      - postgres
+      - leshiy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8080/healthz || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
   worker:
     build:
       context: ../..
@@ -2042,12 +2122,18 @@ services:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       SERVICE_NAME: worker
       STAGE: local
-      LESHIY_URL: http://leshiy:80
+      TOOLGATE_URL: http://toolgate:8080
+      TOOLGATE_TOKEN: ${TOOLGATE_TOKEN:-dev-toolgate}
       HEARTBEAT_SECONDS: ${HEARTBEAT_SECONDS:-10}
       LEASE_SECONDS: ${LEASE_SECONDS:-30}
     depends_on:
       - postgres
-      - leshiy
+      - toolgate
+    healthcheck:
+      test: ["CMD-SHELL", "pgrep -f services.worker.main || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
   svarok:
     build:
@@ -2099,7 +2185,7 @@ import sqlalchemy as sa
 from fastapi import HTTPException
 from sqlalchemy.orm import Session, sessionmaker
 
-from services.lib import get_logger, get_backpressure_snapshot
+from services.lib import ActorEnvelope, audit_data_with_actor, get_logger, get_backpressure_snapshot
 from services.lib.queue_metrics import BackpressureSnapshot
 from . import models
 
@@ -2138,6 +2224,7 @@ def _record_throttle_audit(
     scope: str,
     snapshot: BackpressureSnapshot,
     limit: int,
+    actor_context: ActorEnvelope | None,
 ) -> None:
     session = session_factory()
     try:
@@ -2158,6 +2245,7 @@ def _record_throttle_audit(
                 "leased_global": snapshot.leased_global,
                 "global_limit": MAX_PENDING_GLOBAL,
             },
+            actor_context=actor_context,
         )
         session.commit()
     except Exception as exc:  # pragma: no cover - audit failures logged
@@ -2172,7 +2260,11 @@ def _record_throttle_audit(
         session.close()
 
 
-def _enforce_backpressure(session_factory: sessionmaker[Session], tenant_id: str) -> None:
+def _enforce_backpressure(
+    session_factory: sessionmaker[Session],
+    tenant_id: str,
+    actor_context: ActorEnvelope | None,
+) -> None:
     snapshot = get_backpressure_snapshot(session_factory, models.jobs, tenant_id)
     if MAX_PENDING_PER_TENANT > 0 and snapshot.tenant_total > MAX_PENDING_PER_TENANT:
         retry_after = _compute_retry_after(snapshot.tenant_total, MAX_PENDING_PER_TENANT)
@@ -2182,6 +2274,7 @@ def _enforce_backpressure(session_factory: sessionmaker[Session], tenant_id: str
             scope="tenant",
             snapshot=snapshot,
             limit=MAX_PENDING_PER_TENANT,
+            actor_context=actor_context,
         )
         logger.warning(
             "ingest_throttled_tenant",
@@ -2200,6 +2293,7 @@ def _enforce_backpressure(session_factory: sessionmaker[Session], tenant_id: str
             scope="global",
             snapshot=snapshot,
             limit=MAX_PENDING_GLOBAL,
+            actor_context=actor_context,
         )
         logger.warning(
             "ingest_throttled_global",
@@ -2231,12 +2325,24 @@ def ensure_supported_mime(mime: str) -> None:
         raise HTTPException(status_code=415, detail="unsupported_mime")
 
 
-def _build_job_values(*, doc_id: uuid.UUID, tenant_id: str, trace_id: str, scheduled_at: datetime) -> dict[str, Any]:
+def _build_job_values(
+    *,
+    doc_id: uuid.UUID,
+    tenant_id: str,
+    trace_id: str,
+    scheduled_at: datetime,
+    actor: ActorEnvelope,
+) -> dict[str, Any]:
     return {
         "doc_id": doc_id,
         "job_type": "leshiy_vet",
         "trace_id": uuid.UUID(trace_id) if isinstance(trace_id, str) else trace_id,
-        "payload": {"doc_id": str(doc_id), "tenant_id": tenant_id, "trace_id": trace_id},
+        "payload": {
+            "doc_id": str(doc_id),
+            "tenant_id": tenant_id,
+            "trace_id": trace_id,
+            "actor": actor,
+        },
         "run_at": scheduled_at,
         "status": "pending",
         "priority": 0,
@@ -2283,6 +2389,7 @@ def _record_job_enqueued(
     trace_id: str,
     doc_id: uuid.UUID,
     job_type: str,
+    actor_context: ActorEnvelope | None,
 ) -> None:
     _record_audit(
         session,
@@ -2292,6 +2399,7 @@ def _record_job_enqueued(
         obj_type="document",
         obj_id=trace_id,
         data={"doc_id": str(doc_id), "job_type": job_type},
+        actor_context=actor_context,
     )
 
 
@@ -2301,6 +2409,7 @@ def _save_job(
     job_values: dict[str, Any],
     tenant_id: str,
     trace_id: str,
+    actor_context: ActorEnvelope | None,
 ) -> None:
     _upsert_job(session, job_values)
     _record_job_enqueued(
@@ -2309,6 +2418,7 @@ def _save_job(
         trace_id=trace_id,
         doc_id=job_values["doc_id"],
         job_type=job_values["job_type"],
+        actor_context=actor_context,
     )
 
 
@@ -2321,6 +2431,7 @@ def _record_audit(
     obj_type: str,
     obj_id: str,
     data: dict[str, Any],
+    actor_context: ActorEnvelope | None = None,
 ) -> None:
     session.execute(
         sa.insert(models.audit_log).values(
@@ -2329,7 +2440,7 @@ def _record_audit(
             action=action,
             obj_type=obj_type,
             obj_id=obj_id,
-            data=data,
+            data=audit_data_with_actor(data, actor_context),
         )
     )
 
@@ -2367,6 +2478,7 @@ def _record_duplicate_audit(
     doc_id: uuid.UUID,
     checksum: str,
     size: int,
+    actor_context: ActorEnvelope | None,
 ) -> None:
     session = session_factory()
     try:
@@ -2378,6 +2490,7 @@ def _record_duplicate_audit(
             obj_type="document",
             obj_id=trace_id,
             data={"doc_id": str(doc_id), "sha256": checksum, "size": size},
+            actor_context=actor_context,
         )
         session.commit()
     finally:
@@ -2391,13 +2504,14 @@ async def ingest_document(
     source: str,
     mime: str,
     content: bytes,
+    actor: ActorEnvelope,
 ) -> dict[str, Any]:
     if not content:
         raise HTTPException(status_code=400, detail="empty_document")
     if len(content) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail=f"file_too_large_max_{MAX_UPLOAD_MB}mb")
     ensure_supported_mime(mime)
-    _enforce_backpressure(session_factory, tenant_id)
+    _enforce_backpressure(session_factory, tenant_id, actor)
 
     checksum = hashlib.sha256(content).hexdigest()
     existing_doc_id, existing_trace = _lookup_document_by_checksum(session_factory, checksum)
@@ -2411,11 +2525,24 @@ async def ingest_document(
             doc_id=existing_doc_id,
             checksum=checksum,
             size=len(content),
+            actor_context=actor,
         )
-        job_values = _build_job_values(doc_id=existing_doc_id, tenant_id=tenant_id, trace_id=trace_id, scheduled_at=now)
+        job_values = _build_job_values(
+            doc_id=existing_doc_id,
+            tenant_id=tenant_id,
+            trace_id=trace_id,
+            scheduled_at=now,
+            actor=actor,
+        )
         session = session_factory()
         try:
-            _save_job(session, job_values=job_values, tenant_id=tenant_id, trace_id=trace_id)
+            _save_job(
+                session,
+                job_values=job_values,
+                tenant_id=tenant_id,
+                trace_id=trace_id,
+                actor_context=actor,
+            )
             session.commit()
         except Exception as exc:  # pragma: no cover - converted to HTTP error
             session.rollback()
@@ -2453,7 +2580,13 @@ async def ingest_document(
         "created_at": now,
     }
 
-    job_values = _build_job_values(doc_id=doc_id, tenant_id=tenant_id, trace_id=trace_id, scheduled_at=now)
+    job_values = _build_job_values(
+        doc_id=doc_id,
+        tenant_id=tenant_id,
+        trace_id=trace_id,
+        scheduled_at=now,
+        actor=actor,
+    )
 
     session = session_factory()
     try:
@@ -2472,8 +2605,15 @@ async def ingest_document(
                 "sha256": checksum,
                 "size": len(content),
             },
+            actor_context=actor,
         )
-        _save_job(session, job_values=job_values, tenant_id=tenant_id, trace_id=trace_id)
+        _save_job(
+            session,
+            job_values=job_values,
+            tenant_id=tenant_id,
+            trace_id=trace_id,
+            actor_context=actor,
+        )
         session.commit()
     except Exception as exc:  # pragma: no cover - handled as 500
         session.rollback()
@@ -2588,6 +2728,34 @@ jobs = sa.Table(
     sa.UniqueConstraint("trace_id", "job_type", name="uq_jobs_trace_type"),
 )
 
+tools = sa.Table(
+    "tools",
+    metadata,
+    sa.Column("name", sa.Text(), primary_key=True, nullable=False),
+    sa.Column("description", sa.Text(), nullable=True),
+    sa.Column("endpoint_url", sa.Text(), nullable=False),
+    sa.Column("http_method", sa.Text(), nullable=False, server_default="POST"),
+    sa.Column("request_schema", postgresql.JSONB(astext_type=sa.Text()), nullable=True),
+    sa.Column("timeout_ms", sa.Integer(), nullable=False, server_default="10000"),
+    sa.Column("max_retries", sa.Integer(), nullable=False, server_default="2"),
+    sa.Column("retry_backoff_ms", sa.Integer(), nullable=False, server_default="1000"),
+    sa.Column("max_concurrency", sa.Integer(), nullable=False, server_default="0"),
+    sa.Column("qps_limit", sa.Integer(), nullable=False, server_default="0"),
+    sa.Column("enabled", sa.Boolean(), nullable=False, server_default=sa.text("TRUE")),
+    sa.Column(
+        "created_at",
+        sa.DateTime(timezone=True),
+        server_default=sa.func.now(),
+        nullable=False,
+    ),
+    sa.Column(
+        "updated_at",
+        sa.DateTime(timezone=True),
+        server_default=sa.func.now(),
+        nullable=False,
+    ),
+)
+
 FILE: services/klyuchnik/models.py
 --------------------------------------------------------------------------------
 from __future__ import annotations
@@ -2637,6 +2805,18 @@ documents = sa.Table(
     ),
 )
 
+policy_versions = sa.Table(
+    "policy_versions",
+    metadata,
+    sa.Column("policy_id", sa.Text(), nullable=False),
+    sa.Column("version", sa.Text(), nullable=False),
+    sa.Column("body", postgresql.JSONB(astext_type=sa.Text()), nullable=False),
+    sa.Column("signer", sa.Text(), nullable=False),
+    sa.Column("signature", sa.Text(), nullable=False),
+    sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+    sa.PrimaryKeyConstraint("policy_id", "version", name="pk_policy_versions"),
+)
+
 audit_log = sa.Table(
     "audit_log",
     metadata,
@@ -2662,9 +2842,19 @@ audit_log = sa.Table(
 
 FILE: services/lib/__init__.py
 --------------------------------------------------------------------------------
+from .actors import (
+    ActorEnvelope,
+    ActorType,
+    ALLOWED_ACTOR_TYPES,
+    audit_data_with_actor,
+    build_actor_envelope,
+    coerce_actor_envelope,
+    sanitize_actor_type,
+)
 from .db import get_sessionmaker
 from .logging import get_logger
 from .build import get_build_info
+from .audit_events import get_audit_actions, iter_audit_actions
 from .queue_metrics import (
     BackpressureSnapshot,
     QueueHeaderMetrics,
@@ -2681,11 +2871,106 @@ __all__ = [
     "get_build_info",
     "get_backpressure_snapshot",
     "get_queue_overview",
+    "get_audit_actions",
+    "iter_audit_actions",
     "BackpressureSnapshot",
     "QueueOverview",
     "QueueHeaderMetrics",
     "TenantQueueDepth",
     "get_queue_header_metrics",
+    "ActorEnvelope",
+    "ActorType",
+    "ALLOWED_ACTOR_TYPES",
+    "audit_data_with_actor",
+    "build_actor_envelope",
+    "coerce_actor_envelope",
+    "sanitize_actor_type",
+]
+
+FILE: services/lib/actors.py
+--------------------------------------------------------------------------------
+from __future__ import annotations
+
+from typing import Any, Literal, Mapping, TypedDict, cast
+
+ActorType = Literal["human", "app", "integration", "ops"]
+
+ALLOWED_ACTOR_TYPES: set[str] = {"human", "app", "integration", "ops"}
+
+
+class ActorEnvelope(TypedDict):
+    actor_id: str
+    actor_type: ActorType
+    source: str
+    tenant_id: str
+
+
+def sanitize_actor_type(value: str | None, default: ActorType = "human") -> ActorType:
+    if not value:
+        return default
+    lowered = value.strip().lower()
+    if lowered in ALLOWED_ACTOR_TYPES:
+        return cast(ActorType, lowered)
+    return default
+
+
+def build_actor_envelope(
+    *,
+    actor_id: str | None,
+    actor_type: str | None,
+    source: str,
+    tenant_id: str,
+    fallback_actor_id: str = "anonymous",
+    default_type: ActorType = "human",
+) -> ActorEnvelope:
+    resolved_id = (actor_id or "").strip()
+    fallback = fallback_actor_id.strip() or "anonymous"
+    if not resolved_id:
+        resolved_id = fallback
+    resolved_source = source.strip() or "unknown"
+    resolved_tenant = tenant_id.strip() or "unknown"
+    resolved_type = sanitize_actor_type(actor_type, default_type)
+    return {
+        "actor_id": resolved_id,
+        "actor_type": resolved_type,
+        "source": resolved_source,
+        "tenant_id": resolved_tenant,
+    }
+
+
+def coerce_actor_envelope(candidate: Mapping[str, Any] | None) -> ActorEnvelope | None:
+    if not candidate:
+        return None
+    actor_id = str(candidate.get("actor_id") or "").strip()
+    if not actor_id:
+        return None
+    actor_type = sanitize_actor_type(str(candidate.get("actor_type") or ""))
+    source = str(candidate.get("source") or "unknown").strip() or "unknown"
+    tenant = str(candidate.get("tenant_id") or "unknown").strip() or "unknown"
+    return {
+        "actor_id": actor_id,
+        "actor_type": actor_type,
+        "source": source,
+        "tenant_id": tenant,
+    }
+
+
+def audit_data_with_actor(data: dict[str, Any], actor: ActorEnvelope | None) -> dict[str, Any]:
+    payload = dict(data)
+    if actor:
+        payload["actor_id"] = actor["actor_id"]
+        payload["actor_type"] = actor["actor_type"]
+    return payload
+
+
+__all__ = [
+    "ActorType",
+    "ActorEnvelope",
+    "ALLOWED_ACTOR_TYPES",
+    "audit_data_with_actor",
+    "build_actor_envelope",
+    "coerce_actor_envelope",
+    "sanitize_actor_type",
 ]
 
 FILE: services/lib/app_factory.py
@@ -2713,6 +2998,44 @@ def create_basic_app(service_name: str) -> tuple[FastAPI, BoundLogger]:
         return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
     return app, logger
+
+FILE: services/lib/audit_events.py
+--------------------------------------------------------------------------------
+from __future__ import annotations
+
+"""Shared definitions of audit-log actions used across services."""
+
+from typing import Iterable, Set
+
+_AUDIT_ACTIONS: tuple[str, ...] = (
+    "ingest_received",
+    "duplicate_reingest",
+    "job_enqueued",
+    "ingest_throttled",
+    "job_leased",
+    "decision_made",
+    "job_failed_poison",
+    "job_requeued",
+    "jobs_requeue",
+    "jobs_requeue_dry_run",
+    "doc_downloaded",
+    "tool_call_started",
+    "tool_call_completed",
+    "tool_call_failed",
+)
+
+
+def get_audit_actions() -> Set[str]:
+    """Return the set of audit actions supported by the platform."""
+    return set(_AUDIT_ACTIONS)
+
+
+def iter_audit_actions() -> Iterable[str]:
+    """Iterate through the canonical list of audit actions."""
+    return _AUDIT_ACTIONS
+
+
+__all__ = ["get_audit_actions", "iter_audit_actions"]
 
 FILE: services/lib/build.py
 --------------------------------------------------------------------------------

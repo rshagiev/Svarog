@@ -40,4 +40,13 @@ async def test_trace_replay_exposes_reason_codes(
     assert len(document["highlights"]) <= 5
 
     actions = [event["action"] for event in replay["events"]]
-    assert actions == ["ingest_received", "job_enqueued", "job_leased", "decision_made"]
+    assert actions == [
+        "ingest_received",
+        "job_enqueued",
+        "job_leased",
+        "job_route_started",
+        "job_route_resolved",
+        "tool_call_started",
+        "decision_made",
+        "tool_call_completed",
+    ]

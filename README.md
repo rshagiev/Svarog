@@ -22,6 +22,7 @@ PG-first монорепозиторий Сварок. Мини-стек: Python 
 | `ADMIN_TOKEN` | токен для Ops API (`X-Admin-Token`) | `dev-admin` |
 | `HEARTBEAT_SECONDS` | интервал продления lease воркером | `10` |
 | `LEASE_SECONDS` | длительность lease (используется воркерами и heartbeat) | `30` |
+| `WORKER_ACTOR_ID` | UUID актора (service identity) для вызовов TOOL-GATE | `64656d6f-2d61-646d-696e-000000000000` |
 
 Все значения можно переопределить в `.env` / переменных оболочки; `docker-compose` уже прокидывает их сервисам.
 
@@ -129,3 +130,60 @@ curl -H "X-Admin-Token: dev-admin" \
 - Чтобы проверить согласованность docs ↔ code, выполните: `pip install .[dev,docs]`, `make docs-verify`, `make docs-openapi-check`. CI (`.github/workflows/docs.yml`) дублирует эти шаги и выставляет артефакт `site/`.
 - Документы описывают архитектуру Контур ИИ, async ingest, queue-мониторинг, RBAC/Roadmap, runbook demo + backpressure и гайды для dev/deploy/extend.
 Дополнительные детали — `docs/ADRs/ADR-0001-architecture.md`, актуальные KPI доступны через `GET /status` (view `kpi_realtime`) или прямые SQL-запросы в PG (ADR-0003: PG-only observability).
+
+## Как добавить новый инструмент в TOOL-GATE
+1. Внесите запись в таблицу `tools` (Alembic миграция `20251112_0011` уже создала структуру):
+   ```sql
+   INSERT INTO tools (
+     name, description, endpoint_url, http_method,
+     request_schema, timeout_ms, max_retries, retry_backoff_ms,
+     max_concurrency, qps_limit, enabled
+   ) VALUES (
+     'pdf_analyzer',
+     'PDF risk scoring',
+     'http://pdf:8080/analyze/{doc_id}',
+     'POST',
+     $${
+        "type":"object",
+        "required":["doc_id","tenant_id"],
+        "properties":{
+          "doc_id":{"type":"string","format":"uuid"},
+          "tenant_id":{"type":"string","minLength":1}
+        },
+        "additionalProperties":true
+      }$$,
+     15000,
+     2,
+     2000,
+     5,
+     20,
+     TRUE
+   );
+   ```
+2. Выдайте право актору (RBAC хранится в `tool_permissions`). Demo-актор для локальной среды — `64656d6f-2d61-646d-696e-000000000000` (`Demo Admin`):
+   ```sql
+   INSERT INTO tool_permissions (actor_id, tool_name, effect)
+   VALUES ('64656d6f-2d61-646d-696e-000000000000', 'pdf_analyzer', 'allow');
+   ```
+   Один `actor_id` может иметь allow/deny только на один инструмент благодаря UNIQUE(actor_id, tool_name).
+3. Зарегистрируйте job_type в `job_tool_router` — с этого момента worker перестанет указывать `tool_name` вручную:
+   ```sql
+   INSERT INTO job_tool_router (job_type, tool_name, enabled)
+   VALUES ('pdf_analyzer_job', 'pdf_analyzer', TRUE);
+
+   -- при смене маршрута обновляйте tool_name и updated_at
+   UPDATE job_tool_router
+   SET tool_name = 'pdf_analyzer_v2', updated_at = now()
+   WHERE job_type = 'pdf_analyzer_job';
+   ```
+4. Убедитесь, что сервис инструмента принимает заголовки `X-Trace-Id`, `X-Tenant-Id`, `X-Service-Token` и тело из `payload`.
+5. Протестируйте вызов:
+   ```bash
+   curl -X POST $TOOLGATE_URL/v1/execute \
+     -H "X-Service-Token: ${TOOLGATE_TOKEN:-dev-toolgate}" \
+     -H "Content-Type: application/json" \
+     -d '{"tool_name":"pdf_analyzer","actor_id":"64656d6f-2d61-646d-696e-000000000000","trace_id":"<uuid>","tenant_id":"demo","payload":{"doc_id":"<uuid>","tenant_id":"demo"}}'
+   ```
+6. Посмотрите `/status` TOOL-GATE — там должны появиться `calls_ok/calls_err`, `p95_ms` и новая запись в `job_router`. Если попадания в лимиты (`rate_limited`), скорректируйте `max_concurrency`/`qps_limit`.
+
+Подробные операции (toggle инструмента, разбор 429, обновление таймаутов) описаны в `docs/runbooks/toolgate_ops.md`.

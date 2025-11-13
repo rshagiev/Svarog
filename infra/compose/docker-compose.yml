@@ -36,6 +36,11 @@ services:
     depends_on:
       - postgres
       - leshiy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
   leshiy:
     build:
@@ -51,6 +56,48 @@ services:
     depends_on:
       - postgres
 
+  test-echo:
+    build:
+      context: ../..
+      dockerfile: services/test_echo/Dockerfile
+      args:
+        GIT_SHA: ${GIT_SHA}
+        BUILD_TIME: ${BUILD_TIME}
+    environment:
+      SERVICE_NAME: test-echo
+      STAGE: local
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8080/healthz || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  toolgate:
+    build:
+      context: ../..
+      dockerfile: services/toolgate/Dockerfile
+      args:
+        GIT_SHA: ${GIT_SHA}
+        BUILD_TIME: ${BUILD_TIME}
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      SERVICE_NAME: toolgate
+      STAGE: local
+      TOOLGATE_TOKEN: ${TOOLGATE_TOKEN:-dev-toolgate}
+      TOOL_INTERNAL_TOKEN: ${TOOL_INTERNAL_TOKEN:-dev-internal}
+      TOOL_CACHE_TTL_SECONDS: ${TOOL_CACHE_TTL_SECONDS:-10}
+      TOOL_QPS_DEFAULT: ${TOOL_QPS_DEFAULT:-0}
+      TOOL_CONCURRENCY_DEFAULT: ${TOOL_CONCURRENCY_DEFAULT:-0}
+    depends_on:
+      - postgres
+      - leshiy
+      - test-echo
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8080/healthz || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
   worker:
     build:
       context: ../..
@@ -62,12 +109,19 @@ services:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       SERVICE_NAME: worker
       STAGE: local
-      LESHIY_URL: http://leshiy:80
+      TOOLGATE_URL: http://toolgate:8080
+      TOOLGATE_TOKEN: ${TOOLGATE_TOKEN:-dev-toolgate}
+      WORKER_ACTOR_ID: ${WORKER_ACTOR_ID:-64656d6f-2d61-646d-696e-000000000000}
       HEARTBEAT_SECONDS: ${HEARTBEAT_SECONDS:-10}
       LEASE_SECONDS: ${LEASE_SECONDS:-30}
     depends_on:
       - postgres
-      - leshiy
+      - toolgate
+    healthcheck:
+      test: ["CMD-SHELL", "pgrep -f services.worker.main || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
   svarok:
     build:
