@@ -12,6 +12,7 @@ import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import exc as sa_exc
 from sqlalchemy.sql import dml, selectable, operators as sqla_operators
 from sqlalchemy.sql.elements import BooleanClauseList, BinaryExpression
 
@@ -58,6 +59,8 @@ class InMemoryDB:
     policies: dict[str, dict[str, Any]] = field(default_factory=dict)
     policy_versions: list[dict[str, Any]] = field(default_factory=list)
     actors: dict[str, dict[str, Any]] = field(default_factory=dict)
+    data_domains: dict[str, dict[str, Any]] = field(default_factory=dict)
+    data_domain_access: list[dict[str, Any]] = field(default_factory=list)
     tool_permissions: list[dict[str, Any]] = field(default_factory=list)
     job_tool_router: dict[str, dict[str, Any]] = field(default_factory=dict)
     tools: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -207,6 +210,46 @@ def _seed_chat_guarded_pipeline(store: InMemoryDB) -> None:
         "created_at": now,
         "updated_at": now,
     }
+
+def _seed_data_domains(store: InMemoryDB) -> None:
+    if store.data_domains:
+        return
+    now = datetime.now(timezone.utc)
+    seeds = (
+        ("generic", "Default data domain"),
+        ("accounting", "Accounting and finance data"),
+        ("hr", "HR and staffing"),
+    )
+    for key, description in seeds:
+        normalized_key = key.strip().lower()
+        domain_id = uuid.uuid4()
+        store.data_domains[str(domain_id)] = {
+            "id": domain_id,
+            "key": normalized_key,
+            "description": description,
+            "created_at": now,
+        }
+
+
+def _grant_domain_access_entry(store: InMemoryDB, *, actor_id: uuid.UUID, domain_key: str) -> None:
+    domain_row = next((row for row in store.data_domains.values() if row.get("key") == domain_key), None)
+    if not domain_row:
+        return
+    exists = any(
+        entry.get("actor_id") == actor_id and entry.get("data_domain_id") == domain_row["id"]
+        for entry in store.data_domain_access
+    )
+    if exists:
+        return
+    store.data_domain_access.append(
+        {
+            "id": uuid.uuid4(),
+            "actor_id": actor_id,
+            "data_domain_id": domain_row["id"],
+            "effect": "allow",
+            "created_at": datetime.now(timezone.utc),
+        }
+    )
 
 
 def _seed_policy_defaults(store: InMemoryDB) -> None:
@@ -748,6 +791,36 @@ class FakeSession:
                 entry["actor_id"] = actor_id
             if actor_id is not None:
                 self._store.actors[str(actor_id)] = entry
+        elif table == "data_domains":
+            entry = values.copy()
+            entry.setdefault("id", uuid.uuid4())
+            entry.setdefault("created_at", datetime.now(timezone.utc))
+            domain_id = entry.get("id")
+            if isinstance(domain_id, str):
+                domain_id = uuid.UUID(domain_id)
+                entry["id"] = domain_id
+            entry["key"] = (entry.get("key") or "").strip().lower()
+            if any(existing.get("key") == entry["key"] for existing in self._store.data_domains.values()):
+                raise sa_exc.IntegrityError("duplicate key", params=None, orig=None)
+            self._store.data_domains[str(domain_id)] = entry
+        elif table == "data_domain_access":
+            entry = values.copy()
+            entry.setdefault("id", uuid.uuid4())
+            entry.setdefault("created_at", datetime.now(timezone.utc))
+            for key in ("id", "actor_id", "data_domain_id"):
+                value = entry.get(key)
+                if isinstance(value, str):
+                    entry[key] = uuid.UUID(value)
+            existing = [
+                row
+                for row in self._store.data_domain_access
+                if not (
+                    row.get("actor_id") == entry["actor_id"]
+                    and row.get("data_domain_id") == entry["data_domain_id"]
+                )
+            ]
+            existing.append(entry)
+            self._store.data_domain_access = existing
         elif table == "tool_permissions":
             entry = values.copy()
             entry.setdefault("id", len(self._store.tool_permissions) + 1)
@@ -772,6 +845,9 @@ class FakeSession:
             owner_actor_id = entry.get("owner_actor_id")
             if isinstance(owner_actor_id, str):
                 entry["owner_actor_id"] = uuid.UUID(owner_actor_id)
+            domain_id = entry.get("data_domain_id")
+            if isinstance(domain_id, str):
+                entry["data_domain_id"] = uuid.UUID(domain_id)
             entry.setdefault("vet_status", "uploaded")
             entry.setdefault("vet_reason", None)
             file_id = entry["id"]
@@ -816,6 +892,10 @@ class FakeSession:
             records = self._store.jobs
         elif table == "actors":
             records = list(self._store.actors.values())
+        elif table == "data_domains":
+            records = list(self._store.data_domains.values())
+        elif table == "data_domain_access":
+            records = self._store.data_domain_access
         elif table == "tool_permissions":
             records = self._store.tool_permissions
         elif table == "users":
@@ -868,6 +948,27 @@ class FakeSession:
                     continue
                 remaining.append(entry)
             self._store.tool_permissions = remaining
+        elif table == "data_domains":
+            keys_to_remove = [key for key, row in self._store.data_domains.items() if row.get(column) == value]
+            for key in keys_to_remove:
+                domain_row = self._store.data_domains.pop(key, None)
+                if not domain_row:
+                    continue
+                removed += 1
+                domain_id = domain_row.get("id")
+                if not domain_id:
+                    continue
+                self._store.data_domain_access = [
+                    entry for entry in self._store.data_domain_access if entry.get("data_domain_id") != domain_id
+                ]
+        elif table == "data_domain_access":
+            remaining = []
+            for entry in self._store.data_domain_access:
+                if entry.get(column) == value:
+                    removed += 1
+                    continue
+                remaining.append(entry)
+            self._store.data_domain_access = remaining
         elif table == "job_tool_router":
             job_type = value if column == "job_type" else None
             if job_type and job_type in self._store.job_tool_router:
@@ -970,6 +1071,10 @@ class FakeSession:
             rows = list(self._store.jobs)
         elif table == "actors":
             rows = list(self._store.actors.values())
+        elif table == "data_domains":
+            rows = list(self._store.data_domains.values())
+        elif table == "data_domain_access":
+            rows = list(self._store.data_domain_access)
         elif table == "tool_permissions":
             rows = list(self._store.tool_permissions)
         elif table == "users":
@@ -1032,6 +1137,7 @@ class FakeSession:
 @pytest.fixture
 def in_memory_db(monkeypatch: pytest.MonkeyPatch) -> InMemoryDB:
     store = InMemoryDB()
+    _seed_data_domains(store)
     monkeypatch.setattr(gateway_api, "SessionLocal", store.session_factory)
     monkeypatch.setattr(leshiy_api, "SessionLocal", store.session_factory)
     monkeypatch.setattr(svarok_api, "SessionLocal", store.session_factory)
@@ -1065,6 +1171,7 @@ def in_memory_db(monkeypatch: pytest.MonkeyPatch) -> InMemoryDB:
         "display_name": "Demo Admin",
         "created_at": datetime.now(timezone.utc),
     }
+    _grant_domain_access_entry(store, actor_id=DEMO_ACTOR_ID, domain_key="generic")
     permission_names = ["leshiy_vet", "test_echo", *ALL_CHAT_TOOL_NAMES]
     for idx, tool_name in enumerate(permission_names, start=1):
         store.tool_permissions.append(
@@ -1103,6 +1210,19 @@ def in_memory_db(monkeypatch: pytest.MonkeyPatch) -> InMemoryDB:
     return store
 
 
+def _data_domain_id(session: Any, key: str) -> uuid.UUID:
+    row = (
+        session.execute(
+            sa.select(gateway_models.data_domains.c.id).where(gateway_models.data_domains.c.key == key)
+        )
+        .scalars()
+        .first()
+    )
+    if not row:
+        raise AssertionError(f"data domain {key} not found")
+    return row if isinstance(row, uuid.UUID) else uuid.UUID(str(row))
+
+
 @pytest.fixture
 def user_factory(in_memory_db: InMemoryDB):  # noqa: ARG001
     def _create_user(
@@ -1130,6 +1250,26 @@ def user_factory(in_memory_db: InMemoryDB):  # noqa: ARG001
                     actor_id=actor_uuid,
                 )
             )
+            domain_id = _data_domain_id(session, "generic")
+            existing_access = (
+                session.execute(
+                    sa.select(gateway_models.data_domain_access.c.id).where(
+                        gateway_models.data_domain_access.c.actor_id == actor_uuid,
+                        gateway_models.data_domain_access.c.data_domain_id == domain_id,
+                    )
+                )
+                .scalars()
+                .first()
+            )
+            if not existing_access:
+                session.execute(
+                    sa.insert(gateway_models.data_domain_access).values(
+                        id=uuid.uuid4(),
+                        actor_id=actor_uuid,
+                        data_domain_id=domain_id,
+                        effect="allow",
+                    )
+                )
             session.commit()
         except Exception:
             session.rollback()
@@ -1157,14 +1297,17 @@ def chat_file_factory(in_memory_db: InMemoryDB):  # noqa: ARG001
         size_bytes: int = 5,
         vet_status: str = "uploaded",
         vet_reason: str | None = None,
+        data_domain_key: str = "generic",
     ) -> uuid.UUID:
         session = gateway_api.SessionLocal()
         file_id = uuid.uuid4()
         try:
+            domain_id = _data_domain_id(session, data_domain_key)
             session.execute(
                 sa.insert(gateway_models.chat_files).values(
                     id=file_id,
                     owner_actor_id=owner_actor_id,
+                    data_domain_id=domain_id,
                     original_name=original_name,
                     stored_path=stored_path or f"/tmp/{file_id}",
                     mime_type=mime_type,
@@ -1182,6 +1325,47 @@ def chat_file_factory(in_memory_db: InMemoryDB):  # noqa: ARG001
         return file_id
 
     return _create_chat_file
+
+
+@pytest.fixture
+def grant_domain_access(in_memory_db: InMemoryDB):  # noqa: ARG001
+    def _grant(
+        *,
+        actor_id: uuid.UUID | str,
+        domain_key: str,
+    ) -> None:
+        actor_uuid = actor_id if isinstance(actor_id, uuid.UUID) else uuid.UUID(str(actor_id))
+        session = gateway_api.SessionLocal()
+        try:
+            domain_id = _data_domain_id(session, domain_key)
+            existing = (
+                session.execute(
+                    sa.select(gateway_models.data_domain_access.c.id).where(
+                        gateway_models.data_domain_access.c.actor_id == actor_uuid,
+                        gateway_models.data_domain_access.c.data_domain_id == domain_id,
+                    )
+                )
+                .scalars()
+                .first()
+            )
+            if existing:
+                return
+            session.execute(
+                sa.insert(gateway_models.data_domain_access).values(
+                    id=uuid.uuid4(),
+                    actor_id=actor_uuid,
+                    data_domain_id=domain_id,
+                    effect="allow",
+                )
+            )
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    return _grant
 
 
 @pytest.fixture

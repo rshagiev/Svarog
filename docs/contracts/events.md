@@ -22,6 +22,8 @@
 | `jobs_requeue` | Svarok | job/batch | `tenant`, `include_poison`, `limit`, `requeued`, `job_ids`, `trace_ids`, `since` | При `dry_run=false` (иначе `jobs_requeue_dry_run`). |
 | `jobs_requeue_dry_run` | Svarok | job/batch | `tenant`, `include_poison`, `limit`, `matched`, `would_requeue`, `since` | `dry_run=true`. |
 | `doc_downloaded` | Svarok | document/doc_id | `status` | только для `status` in (`quarantine`, `failed`). |
+| `data_domain_access_granted` | Gateway | chat_file/trace_id | `actor_id`, `file_ids`, `domains[]` | Записывается при успешной проверке доменного доступа перед `/chat/send`. |
+| `data_domain_access_denied` | Gateway | chat_file/trace_id | `actor_id`, `file_ids`, `domains[]` | Если у актора нет `allow` на домен вложения, пайплайн не стартует, в ответе выдаётся `data_access_denied`. |
 
 > **Note:** `obj_id` всегда `trace_id`, даже если данные лежат в `documents.id`/`jobs.doc_id`, чтобы replay возвращал единую цепочку.
 
@@ -193,6 +195,26 @@
       ],
       "obj_type": "document",
       "obj_id_source": "doc_id"
+    },
+    {
+      "action": "data_domain_access_granted",
+      "required_fields": [
+        "actor_id",
+        "file_ids",
+        "domains"
+      ],
+      "obj_type": "chat_file",
+      "obj_id_source": "trace_id"
+    },
+    {
+      "action": "data_domain_access_denied",
+      "required_fields": [
+        "actor_id",
+        "file_ids",
+        "domains"
+      ],
+      "obj_type": "chat_file",
+      "obj_id_source": "trace_id"
     }
   ]
 }

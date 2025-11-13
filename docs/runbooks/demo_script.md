@@ -62,3 +62,15 @@ Seedим демо-данные, поднимаем стек (`gateway`, `worker`
    - `POST http://localhost:8080/ops/jobs/requeue-failed?limit=50&include_poison=true` → `BatchRequeueResponse` (`job_ids`, `trace_ids`, `requeued`).
    - `GET http://localhost:8080/ops/doc/<doc_id>/download` → `Content-Disposition: attachment` (`status in {quarantine, failed}`).
 4. Для triage см. `docs/runbooks/backpressure_triage.md` (backpressure, queue depth/oldest age, requeue, download). `docs/ops/console.md` описывает API, `docs/ops/metrics.md` — метрики, `docs/ops/slo.md` — цели SLA.
+
+## Data domain guard (chat)
+1. Через Admin API добавьте домен (если нужно) и выдайте `allow` актору-бухгалтеру:
+   ```bash
+   curl -H "X-Admin-Token: $SVAROK_ADMIN_TOKEN" \
+     -d '{"actor_id":"<accountant_actor_id>","data_domain_id":"<accounting_domain_id>","effect":"allow"}' \
+     http://localhost:8000/admin/data-access
+   ```
+2. Зайдите под бухгалтером, загрузите файл `/chat/upload` с `data_domain_key=accounting`, дождитесь vet (`worker_runner`).
+3. `/chat/send` с этим файлом проходит `file_analysis_guarded_v1`, а `/ops` в секции *Data domains* показывает, что `accounting` привязан к бухгалтеру.
+4. Зайдите под оператором без доступа, загрузите файл с тем же доменом и вызовите `/chat/send` — Gateway мгновенно вернёт `{"ok":false,"reason":"data_access_denied","trace_id":...}`.
+5. Откройте `/replay/<trace_id>`: появится событие `data_domain_access_denied` с `domains: ["accounting"]`, что подтверждает, что доменные ограничения сработали до запуска пайплайна.

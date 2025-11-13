@@ -34,6 +34,7 @@
 - Показывает queue summary, форму `tenant/limit/include_poison/since`, результат dry-run/apply.
 - При `POST /ops` с dry-run/apply вызывает ту же логику, что `/ops/jobs/requeue-failed`, и обновляет контекст шаблона `ops.html`.
 - `make demo-jobs` и `docs/runbooks/backpressure_triage.md` рекомендуют эту форму для triage.
+- Отдельные панели выводят `data_domains` (ключ/описание/сколько акторов имеют доступ) и последние биндинги `data_domain_access`. Это помогает сразу объяснить, почему бухгалтер может анализировать `accounting`, а оператор без доступа — нет (см. события `data_domain_access_{granted,denied}` в `/replay`).
 
 ### Known gaps
 - Нет RBAC сложнее `ADMIN_TOKEN`; предполагается, что secret хранится в secrets manager.

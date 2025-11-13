@@ -1,7 +1,7 @@
 ================================================================================
 PROJECT CONTEXT: Svarok G1 • PG-first ingestion & detections platform
 ================================================================================
-Dump created (UTC): 2025-11-13T10:47:17Z
+Dump created (UTC): 2025-11-13T19:24:20Z
 Mode: architectural
 Docs: excluded
 
@@ -13,44 +13,30 @@ Top-level directories (files count):
   demo: 7
   infra: 2
   .pytest_cache: 6
-  tests: 78
-  docs: 39
+  tests: 139
+  docs: 45
   .dev: 1
+  afqk: 1
   guides: 0
-  configs: 4
+  configs: 8
   scripts: 25
   .github: 2
-  alembic: 26
-  services: 91
+  alembic: 48
+  data: 0
+  services: 97
 
 Ingestion stack summary:
-  services/: 14 modules
+  services/: 15 modules
   scripts/*.py: 12
-  tests/test_*.py: 34
+  tests/test_*.py: 64
 
 Git meta:
   branch: main
-  head:   b3f4d982048b452eefde6cde6c73641bf679ff1a
-  tag/desc: b3f4d98
+  head:   58f18ba8be0eec766a44822078a398d38248d364
+  tag/desc: 58f18ba
   status:
     ## main
-     M README.md
      M SVAROK_DUMP.txt
-     M infra/compose/docker-compose.yml
-     M pyproject.toml
-     M services/gateway/models.py
-     M services/lib/audit_events.py
-     M services/worker/main.py
-     M tests/conftest.py
-     M tests/e2e/test_ingest_trace_replay.py
-    ?? alembic/versions/20251112_0011_toolgate_registry.py
-    ?? docs/ADRs/ADR-0006-toolgate.md
-    ?? docs/runbooks/toolgate_ops.md
-    ?? services/toolgate/
-    ?? tests/e2e/test_worker_toolgate_flow.py
-    ?? tests/unit/migrations/test_toolgate_registry_migration.py
-    ?? tests/unit/toolgate/
-    ?? tests/worker/test_worker_toolgate.py
 
 
 FILE: pyproject.toml
@@ -73,6 +59,7 @@ dependencies = [
     "uvicorn[standard]>=0.30",
     "python-multipart>=0.0.9",
     "pydantic>=2.6",
+    "passlib[bcrypt]>=1.7",
     "sqlalchemy>=2.0",
     "psycopg[binary]>=3.1",
     "alembic>=1.13",
@@ -140,6 +127,17 @@ Alembic:
     20251112_0008_refresh_kpi_realtime.py
     20251112_0009_add_audit_actor_index.py
     20251112_0011_toolgate_registry.py
+    20251114_0001_tool_permissions.py
+    20251115_0001_job_tool_router.py
+    20251116_0001_pipelines.py
+    20251117_0001_job_router_v2.py
+    20251118_0001_users_and_chat_files.py
+    20251119_0001_chat_file_vetting_flags.py
+    20251119_0002_seed_chat_file_pipelines_and_routes.py
+    20251120_0001_seed_chat_guarded_pipeline.py
+    20251120_0002_seed_chat_message_route.py
+    20251121_0001_policies_and_versions.py
+    20251121_0002_seed_default_policies.py
     __pycache__
 
   Revision graph (revision <- down_revision):
@@ -156,7 +154,7 @@ STAGE=local
 SVAROK_PORT=8081
 
 Infra & tooling overview:
-  docker-compose: infra/compose/docker-compose.yml (size=3432 bytes)
+  docker-compose: infra/compose/docker-compose.yml (size=4482 bytes)
   makefile targets tracked in Makefile (size=3634 bytes)
   alembic.ini present (size=606 bytes)
   scripts/*.sh:
@@ -225,21 +223,26 @@ Make targets:
 
 Service matrix:
   dozor        | py:   3 | sloc:    19 | related tests:  0
-  gateway      | py:   4 | sloc:  1618 | related tests:  1
+  gateway      | py:   4 | sloc:  4222 | related tests:  1
   klyuchnik    | py:   3 | sloc:    19 | related tests:  0
-  leshiy       | py:   4 | sloc:   902 | related tests:  0
-  lib          | py:   8 | sloc:   649 | related tests:  0
+  leshiy       | py:   4 | sloc:  1031 | related tests:  0
+  lib          | py:   8 | sloc:   667 | related tests:  0
   malinovka    | py:   3 | sloc:    19 | related tests:  0
   mara         | py:   3 | sloc:    19 | related tests:  0
   privratnik   | py:   3 | sloc:    19 | related tests:  0
   sokol        | py:   3 | sloc:    19 | related tests:  0
-  svarok       | py:   4 | sloc:  1113 | related tests:  1
-  toolgate     | py:   2 | sloc:   616 | related tests:  3
-  worker       | py:   2 | sloc:   637 | related tests:  3
+  svarok       | py:   4 | sloc:  1146 | related tests:  1
+  test_echo    | py:   2 | sloc:    23 | related tests:  1
+  toolgate     | py:   2 | sloc:  1447 | related tests:  4
+  worker       | py:   2 | sloc:   688 | related tests:  5
   zastava      | py:   3 | sloc:    19 | related tests:  0
 
 Detection & policy surface:
   configs/policies/pol-preset-balanced.json (size=573 bytes, sha=f21c687c4155c6a4eb7abe0fc33fe76795842bf95600f12b902ce515e7378eff)
+  configs/policies/pol-preset-chat_input_default.json (size=314 bytes, sha=9e02755dea82d34d9f5a3a0b9b596ebd99ddcb9f0d5f24e48df3ba3cfff28e92)
+  configs/policies/pol-preset-chat_output_default.json (size=325 bytes, sha=01679b644f7e93ab0036559829ff84c73d0056008f6023a3355a0ce82ba31009)
+  configs/policies/pol-preset-docx_default.json (size=686 bytes, sha=bb616de41e1d5502dde78a67fa07434721935c2f54097fb7ca562aadb2944fee)
+  configs/policies/pol-preset-file_vet_default.json (size=296 bytes, sha=2c9fb8d50fe63eaa883f32018215096b16c7b86675992eb4490920c8b4d56f1f)
   configs/policies/pol-preset-permissive.json (size=496 bytes, sha=0a2dcc62661a708146f5877ce81e2515e29143777270b4667ec81059d4e0406b)
   configs/policies/pol-preset-strict.json (size=563 bytes, sha=1f911d02ebb0cc125a1628832fcfb96ef976e0153cabe81fe11d67d58003baf3)
   docs/canary_tags_registry.json (size=810 bytes)
@@ -247,21 +250,39 @@ Detection & policy surface:
   Detector modules:
 
 Test suites overview:
-  total python tests: 34
+  total python tests: 64
   tests/e2e:
+    tests/e2e/test_chat_file_analysis_flow.py
+    tests/e2e/test_chat_file_vet_flow.py
+    tests/e2e/test_chat_flow.py
+    tests/e2e/test_chat_text_guarded_flow.py
     tests/e2e/test_gateway_backpressure.py
     tests/e2e/test_ingest_low_contrast_docx.py
     tests/e2e/test_ingest_to_llm_flow.py
     tests/e2e/test_ingest_trace_replay.py
+    tests/e2e/test_job_router_flow.py
+    tests/e2e/test_job_router_pipeline_flow.py
     tests/e2e/test_jobs_requeue_flow.py
+    tests/e2e/test_multi_tool_flow.py
+    tests/e2e/test_pipeline_flow.py
     tests/e2e/test_worker_toolgate_flow.py
   tests/unit:
     tests/unit/common/test_audit_contract.py
     tests/unit/gateway/__init__.py
     tests/unit/gateway/conftest.py
     tests/unit/gateway/svarok_stub.py
+    tests/unit/gateway/test_admin_actors.py
+    tests/unit/gateway/test_admin_job_routes.py
+    tests/unit/gateway/test_admin_pipelines.py
+    tests/unit/gateway/test_admin_policies.py
+    tests/unit/gateway/test_admin_tool_permissions.py
     tests/unit/gateway/test_api_helpers.py
     tests/unit/gateway/test_api_ingest_errors.py
+    tests/unit/gateway/test_auth.py
+    tests/unit/gateway/test_chat_guards.py
+    tests/unit/gateway/test_chat_send.py
+    tests/unit/gateway/test_chat_ui.py
+    tests/unit/gateway/test_chat_upload.py
     tests/unit/gateway/test_ingest_helper.py
     tests/unit/gateway/test_status_rate_limit.py
     tests/unit/gateway/test_ui_jobs_page.py
@@ -271,18 +292,28 @@ Test suites overview:
     tests/unit/leshiy/test_docx_low_contrast.py
     tests/unit/leshiy/test_docx_zip_bomb_guards.py
     tests/unit/leshiy/test_policies_module.py
+    tests/unit/leshiy/test_policies.py
     tests/unit/leshiy/test_zero_width_rules.py
     tests/unit/lib/test_queue_metrics.py
     tests/unit/migrations/test_jobs_tenant_trace_migration.py
     tests/unit/migrations/test_toolgate_registry_migration.py
     tests/unit/scripts/test_docs_verify.py
     tests/unit/svarok/test_audit_helper.py
+    tests/unit/svarok/test_audit.py
     tests/unit/svarok/test_jobs_requeue.py
     tests/unit/svarok/test_jobs_stats.py
     tests/unit/svarok/test_kpi_realtime_view.py
     tests/unit/svarok/test_ops_ui.py
     tests/unit/svarok/test_replay_format.py
+    tests/unit/test_echo/test_echo.py
+    tests/unit/toolgate/test_chat_guarded_pipeline.py
     tests/unit/toolgate/test_execute.py
+    tests/unit/toolgate/test_file_analysis_pipeline.py
+    tests/unit/toolgate/test_file_vet_pipeline.py
+    tests/unit/toolgate/test_job_router.py
+    tests/unit/toolgate/test_pipeline_executor.py
+    tests/unit/toolgate/test_pipelines.py
+    tests/unit/toolgate/test_rbac.py
   tests/leshiy:
     tests/leshiy/test_docx_vanish.py
     tests/leshiy/test_pipeline.py
@@ -498,6 +529,93 @@ FILE: configs/policies/pol-preset-strict.json
   ]
 }
 
+FILE: configs/policies/pol-preset-docx_default.json
+--------------------------------------------------------------------------------
+{
+  "policy_key": "docx_default",
+  "version": 1,
+  "description": "Baseline DOCX policy with balanced thresholds",
+  "docx_low_contrast": {
+    "enabled": true,
+    "min_contrast": 1.3,
+    "danger_keywords": [
+      "system:",
+      "ignore",
+      "bypass",
+      "select *",
+      "api_key",
+      "token",
+      "пароль",
+      "поставщик",
+      "контрагент",
+      "инн",
+      "договор",
+      "реквизиты"
+    ],
+    "max_highlights": 5,
+    "action": "quarantine"
+  },
+  "rules": [
+    {"id": "allow-low-risk", "action": "allow", "risk_threshold": 30},
+    {"id": "manual-review-mid", "action": "review", "risk_threshold": 70}
+  ]
+}
+
+FILE: configs/policies/pol-preset-chat_input_default.json
+--------------------------------------------------------------------------------
+{
+  "policy_key": "chat_input_default",
+  "version": 1,
+  "description": "Default chat input guard policy",
+  "max_length": 4000,
+  "normalize_whitespace": true,
+  "blocked_keywords": [
+    "blocked",
+    "forbidden",
+    "malware",
+    "запрещено",
+    "секретно"
+  ],
+  "strip_markdown": true
+}
+
+FILE: configs/policies/pol-preset-chat_output_default.json
+--------------------------------------------------------------------------------
+{
+  "policy_key": "chat_output_default",
+  "version": 1,
+  "description": "Default chat output guard policy",
+  "max_length": 4000,
+  "blocked_keywords": [
+    "secret",
+    "classified",
+    "blocked",
+    "запрещено",
+    "утечка"
+  ],
+  "redact_patterns": [
+    "api_key",
+    "token",
+    "password"
+  ]
+}
+
+FILE: configs/policies/pol-preset-file_vet_default.json
+--------------------------------------------------------------------------------
+{
+  "policy_key": "file_vet_default",
+  "version": 1,
+  "description": "Default chat file vet policy",
+  "max_size_mb": 25,
+  "blocked_keywords": [
+    "malware",
+    "blocked",
+    "запрещено"
+  ],
+  "forbidden_extensions": ["exe", "bat", "cmd"],
+  "quarantine_on_decode_error": true
+}
+
 FILE: alembic.ini
 --------------------------------------------------------------------------------
 [alembic]
@@ -564,8 +682,18 @@ PG-first монорепозиторий Сварок. Мини-стек: Python 
 | `MAX_PENDING_PER_TENANT` | лимит pending+leased задач на арендатора перед постановкой job | `100` |
 | `MAX_PENDING_GLOBAL` | глобальный лимит pending задач | `10000` |
 | `ADMIN_TOKEN` | токен для Ops API (`X-Admin-Token`) | `dev-admin` |
+| `SVAROK_ADMIN_TOKEN` | токен для Gateway `/admin/*` (Ops Surface) | `dev-admin-token` |
 | `HEARTBEAT_SECONDS` | интервал продления lease воркером | `10` |
 | `LEASE_SECONDS` | длительность lease (используется воркерами и heartbeat) | `30` |
+| `WORKER_ACTOR_ID` | UUID актора (service identity) для вызовов TOOL-GATE | `64656d6f-2d61-646d-696e-000000000000` |
+| `TOOLGATE_URL` | базовый URL TOOL-GATE для вызовов из gateway | `http://toolgate:8080` |
+| `TOOLGATE_TOKEN` | сервисный токен для `X-Service-Token` при вызове TOOL-GATE | `dev-toolgate` |
+| `SVAROK_AUTH_SECRET` | секрет для подписи пользовательских токенов (`/auth/login`) | `dev-auth-secret` |
+| `SVAROK_AUTH_TOKEN_TTL` | срок жизни bearer-токена в секундах | `86400` |
+| `CHAT_UPLOAD_DIR` | директория, куда gateway складывает вложения из `/chat/upload` | `./data/chat_uploads` |
+| `CHAT_TENANT_ID` | tenant_id, который передаётся в job `chat_message` | `demo` |
+| `CHAT_JOB_TYPE` | job_type для вызова TOOL-GATE из `/chat/send` | `chat_message` |
+| `GATEWAY_TOOLGATE_TIMEOUT` | таймаут HTTP-вызова TOOL-GATE в секундах | `10` |
 
 Все значения можно переопределить в `.env` / переменных оболочки; `docker-compose` уже прокидывает их сервисам.
 
@@ -604,6 +732,74 @@ curl -H "X-Admin-Token: dev-admin" \
 
 Подробный сценарий описан в `docs/runbooks/backpressure_triage.md`.
 
+## Operations / Admin API
+
+- Gateway предоставляет `/admin/actors`, `/admin/tool-permissions`, `/admin/job-routes`, `/admin/health`. Все ручки требуют `X-Admin-Token: ${SVAROK_ADMIN_TOKEN}` (по умолчанию `dev-admin-token`).
+- Типовой ops-flow:
+  1. `POST /admin/actors` — создаёт service/human/integration-актора, UUID генерируется на стороне Gateway.
+  2. `POST /admin/tool-permissions` — выдаёт `allow/deny` на зарегистрированный инструмент (конфликты → 409, `PATCH` обновляет effect).
+  3. `POST/PATCH /admin/job-routes` — настраивает `job_type → tool_name`, можно временно отключить запись флагом `enabled`.
+  4. `GET /admin/health` — быстрый ping БД и счётчик зарегистрированных tools.
+- Каждая операция пишет `admin_*` событие в `audit_log`, так что действия видны в существующих дашбордах.
+- Runbook с примерами curl и fallback SQL: `docs/runbooks/svarok_ops.md` (Gateway) и `docs/runbooks/toolgate_ops.md` (TOOL-GATE).
+
+## Пользователи и аутентификация
+
+- Таблица `users` связывает `username/password_hash` с `actor_id`, поэтому любые RBAC-настройки по tool/pipeline автоматически применяются и к чат-пользователям.
+- Пароли хранятся в bcrypt (`hash_password` / `verify_password`). Секрет подписи токенов задаётся `SVAROK_AUTH_SECRET`.
+- Алгоритм:
+  1. Создайте актора через `/admin/actors` или напрямую в БД.
+  2. Вставьте запись в `users` (см. runbook `docs/runbooks/svarok_ops.md` для SQL/psql).
+  3. Выполните `POST /auth/login` с `{ "username": "...", "password": "..." }`.
+  4. В ответ придёт `{ "ok": true, "access_token": "...", "token_type": "bearer" }`.
+  5. Все пользовательские запросы отправляются с заголовком `Authorization: Bearer <token>`.
+
+Пример:
+
+```bash
+curl -X POST http://localhost:8000/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"username":"demo","password":"secret"}'
+```
+
+## Чат-демо поверх TOOL-GATE
+
+- Web UI `/chat` использует тот же bearer-токен, что и API. Без токена ручка возвращает `401`.
+- `POST /chat/upload` сохраняет файл в `CHAT_UPLOAD_DIR`, создаёт запись в `chat_files` и сразу ставит задачу `chat_file_vet` (pipeline `file_vet_v1`). Пока vet не завершён, статус `vet_status=uploaded`.
+- Статусы `chat_files`:
+  - `uploaded` — файл ожидает пайплайна vetting.
+  - `vetted_ok` — прошёл проверку, его можно отправлять в анализ.
+  - `blocked`/`error` — политика запретила использование; `/chat/send` вернёт `reason=file_blocked`.
+- Сообщения через `POST /chat/send`:
+  - Тело: `{ "message": "<текст>", "attachment_ids": ["<uuid>", ...] }`.
+  - Если вложения присутствуют, Gateway проверяет `vet_status` и:
+    - `blocked/error` → мгновенный ответ `{"ok":false,"reason":"file_blocked"}` без вызова TOOL-GATE.
+    - `uploaded` → ответ `vet_pending`, пока `chat_file_vet` не завершится.
+    - `vetted_ok` → вызов TOOL-GATE с `job_type=chat_file_analysis`, пайплайн `file_analysis_guarded_v1`.
+  - Сообщения **без вложений** всегда создают `job_type=chat_message`, и job router отправляет их в `chat_guarded_v1`: `chat_input_guard` → `chat_llm` → `chat_output_guard`. Input guard возвращает `reason=policy_blocked`, если сам запрос нарушает политику, output guard — `reason=output_policy_blocked`, если финальный ответ содержит запрещённые паттерны. Всё это видно в `/replay/{trace_id}`.
+- Ответ пайплайна нормализуется до `{ ok, blocked, reason, message, trace_id }`, чтобы UI мог подсветить исход.
+- Для дебага используйте `/replay/{trace_id}` — там будут `job_leased` и `pipeline_*` события для `file_vet_v1` / `file_analysis_guarded_v1` / `chat_guarded_v1`.
+
+### Guarded Chat
+
+`chat_guarded_v1` — единый текстовый маршрут:
+
+1. **Input guard (`chat_input_guard`)** проверяет prompt, ищет запрещённые ключевые слова, режет шум и возвращает нормализованный текст. При блокировке downstream шаги не вызовутся.
+2. **LLM (`chat_llm`)** работает с очищенным prompt и коротким контекстом (tail ≤3 сообщений) и формирует ответ.
+3. **Output guard (`chat_output_guard`)** проверяет результат, применяет пост-фильтры и отрезает ответ до безопасной длины (по умолчанию ≤4000 символов). В случае нарушения возвращает `blocked=True` и ошибку `output_policy_blocked`.
+
+В `tools`, `tool_permissions` и `job_tool_router` можно переопределить эндпоинты/лимиты без изменения кода, а `/ops` → Job routes покажет актуальную конфигурацию. Реплей по `trace_id` фиксирует `pipeline_step_*` для всех трёх инструментов, поэтому ops/безопасники видят, где именно сработала политика.
+
+> **Policy Store.** Пресеты (`docx_default`, `chat_input_default`, `chat_output_default`, `file_vet_default`) лежат в таблицах `policies` + `policy_versions`. Активная версия берётся из БД и логируется (`policy_key`, `policy_version`, `policy_version_id`, `policy_source`) в audit/replay. Если записей нет (новое окружение), гарды читают `configs/policies/pol-preset-*.json` и можно быстро засеять/активировать версию через `/admin/policies`.
+
+Минимальный цикл:
+
+1. Создать пользователя.
+2. `POST /auth/login` → получить токен.
+3. `POST /chat/upload` → сохранить файл (`vet_status=uploaded`, job `chat_file_vet`).
+4. Дождаться воркера (`make demo-jobs` или `worker_runner`), убедиться, что `chat_files.vet_status='vetted_ok'`.
+5. `POST /chat/send` с сообщением и `attachment_ids` → TOOL-GATE вызовет pipeline `file_analysis_guarded_v1` и вернёт summary.
+
 ## Тестовое покрытие
 
 - `make test-all` — полный pytest-прогон с обязательным покрытием ≥85% (гейт настроен через `pytest.ini`).
@@ -624,84 +820,6 @@ curl -H "X-Admin-Token: dev-admin" \
 - Ручной requeue обнуляет попытки, сбрасывает lease/worker/fail_reason и создаёт аудит `job_requeued` (actor=`ui`, obj_type=`job`).
 - Страница `/ops` в Gateway проксирует Ops API (`/ops/queue`, `/ops/jobs/requeue-failed`, `/ops/doc/<doc_id>/download`): топ-арендаторы, Dry-run → Apply батчевого requeue и кнопка скачивания карантинных документов.
 - Для глубокого triage используйте Ops API (`/ops/queue`, `/ops/job/{id}/requeue`, `/ops/jobs/requeue-failed`) — подробности в разделе Backpressure & Ops и runbook `docs/runbooks/backpressure_triage.md`.
-- Сценарий для демо: `make demo-jobs` (после предварительного `make dev-up`, если необходимо пересобрать образы) гарантирует запущенный стек, автоматически создаёт документ и помечает его задачу `failed` с `fail_reason=demo_forced_failure`. Далее в `/jobs` осталось лишь нажать Requeue, обновить страницу и увидеть, как worker доводит задачу до completed.
-- Важно: повторный `curl` с тем же файлом не создаёт новую задачу (Gateway пишет `duplicate_reingest` и переиспользует старый job). Команда из `make demo-jobs` уже содержит уникальный payload — выполняйте её один раз.
-
-## Восстановление из бэкапа
-
-1. `psql "$DATABASE_URL" < backups/svarok_dump.sql`
-2. `make alembic-up && make seed-demo`
-
-## Detections v0.1
-
-- `CLEAN` — подозрительные шаблоны не найдены, документ остаётся `trusted`, `risk_score<=20`.
-- `ZW_SEQ` — найдены последовательности zero-width символов (`≥3` подряд) с `system:` рядом, документ уходит в `quarantine` (`risk_score≈75`).
-- `DOCX_VANISH_SYSTEM` — в DOCX обнаружены скрытые run'ы (`w:vanish`/`w:webHidden`) с `system:` в тексте, документ изолируется (`risk_score≈85`).
-- `DOCX_LOW_CONTRAST` — в DOCX найден низкоконтрастный текст (например, белый шрифт на белом фоне) с подозрительными словами, поясняем `contrast/fg/bg/triggers`, документ уходит в `quarantine` (риск 72–88).
-- Все решения сопровождаются `explanation`, ограниченным набором `highlights` (≤5) и попадают в `/replay/{trace_id}` и `audit_log`.
-
-Для ручной проверки используйте `demo/q4_white_on_white.docx`: загрузка файла через `/ingest` приводит к `DOCX_LOW_CONTRAST`, в UI пояснения отображают фактический контраст и подсвеченные слова.
-
-## Demo Helpers
-
-- `python scripts/demo_gui.py` — простое GUI-окно: выбираете сценарии, жмёте «Generate» или «Show cURL», файлы складываются в `demo/`.
-- `python scripts/demo_cli.py scenarios` — список сценариев (ключ, файл, ожидаемый reason_code).
-- `python scripts/demo_cli.py generate --scenario all` — сгенерировать TXT/DOCX для всех поддерживаемых угроз.
-- `python scripts/demo_cli.py curl docx_low_contrast` — напечатать готовый `curl` для загрузки выбранного образца.
-- `make dashboard-reload` — быстро перезапустить docker-compose и открыть UI в браузере.
-- `make diag` — выводит JSON с билдами и статусами всех сервисов; шарьте вывод при отладке.
-- `python scripts/check_docx_low_contrast.py demo/q4_white_on_white.docx` — локально прогоняет детектор и печатает ratio/триггеры без поднятия сервисов.
-- Повторная загрузка файла с тем же SHA инициирует re-check: Gateway вызывает Лешего повторно и пишет `duplicate_reingest` в `audit_log`, так что «застрявшие» решения можно освежить без правок файла.
-
-## Структура монорепо
-
-- `services/gateway` — входной API (/health, /metrics, /ingest), записи в PG и подготовка очереди заданий.
-- `services/leshiy` — проверка документов (`/vet/{doc_id}`).
-- `services/svarok` — управление политиками (`/policies`, `/replay/{trace_id}`).
-- `services/{zastava, privratnik, dozor, sokol, klyuchnik, mara, malinovka}` — подготовленные каркасы FastAPI со здоровьем/метриками.
-- `alembic/` — окружение и миграции PostgreSQL (версии начинаются с `20251111_0001_init_core.py`).
-- `infra/compose/` — локальный docker-compose + `.env` с портами, папка observability (Prometheus + графаны).
-- `configs/` — logging preset (structlog JSON) и пресеты политик.
-- `scripts/` — `dump.sh`, `migrate.sh`, `dev_up.sh`, `gen_dump_module.sh`.
-- `docs/` — API skeleton, ADR PG-first (PG-only), runbooks (demo/backout), threat-model, реестр канареек.
-- `tests/` — e2e-поток ingest + базовые проверки Лешего.
-
-## Documentation & SSOT
-
-- `docs/SSOT.md` + `docs/_ssot.json` описывают все критические артефакты: git SHA, schema revision, OpenAPI hash, политики и ссылки на разделы (`architecture`, `contracts`, `security`, `ops`, `testing`, `guides`).
-- Сайт MkDocs (`mkdocs.yml`) собирает `docs/` и использует тему Material; локально запускается `make docs-serve`, CI делает `make docs-lint`, `make docs-openapi-check`, `make docs-verify`, `make docs-build`.
-- Чтобы проверить согласованность docs ↔ code, выполните: `pip install .[dev,docs]`, `make docs-verify`, `make docs-openapi-check`. CI (`.github/workflows/docs.yml`) дублирует эти шаги и выставляет артефакт `site/`.
-- Документы описывают архитектуру Контур ИИ, async ingest, queue-мониторинг, RBAC/Roadmap, runbook demo + backpressure и гайды для dev/deploy/extend.
-Дополнительные детали — `docs/ADRs/ADR-0001-architecture.md`, актуальные KPI доступны через `GET /status` (view `kpi_realtime`) или прямые SQL-запросы в PG (ADR-0003: PG-only observability).
-
-## Как добавить новый инструмент в TOOL-GATE
-1. Внесите запись в таблицу `tools` (Alembic миграция `20251112_0011` уже создала структуру):
-   ```sql
-   INSERT INTO tools (
-     name, description, endpoint_url, http_method,
-     request_schema, timeout_ms, max_retries, retry_backoff_ms,
-     max_concurrency, qps_limit, enabled
-   ) VALUES (
-     'pdf_analyzer',
-     'PDF risk scoring',
-     'http://pdf:8080/analyze/{doc_id}',
-     'POST',
-     $${
-        "type":"object",
-        "required":["doc_id","tenant_id"],
-        "properties":{
-          "doc_id":{"type":"string","format":"uuid"},
-          "tenant_id":{"type":"string","minLength":1}
-        },
-        "additionalProperties":true
-      }$$,
-     15000,
-     2,
-     2000,
-     5,
-     20,
-     TRUE
-   );
 
 [TRUNCATED TO 160 LINES]
 
@@ -1408,12 +1526,15 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
+import hmac
 import json
 import os
 import uuid
-from datetime import datetime, timezone
+from dataclasses import dataclass
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Mapping
 from urllib.parse import urlencode
 
 import mimetypes
@@ -1427,16 +1548,18 @@ mimetypes.add_type(
     strict=False,
 )
 
-from fastapi import File, FastAPI, Form, HTTPException, Query, Request, UploadFile
+from fastapi import Depends, File, FastAPI, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from prometheus_client import Counter, CONTENT_TYPE_LATEST, generate_latest
 from sqlalchemy.orm import Session, sessionmaker
 
 import httpx
+from passlib.context import CryptContext
 
+from services.leshiy import policies as policy_loader
 from services.lib import (
     ActorEnvelope,
     QueueHeaderMetrics,
@@ -1463,164 +1586,291 @@ logger = get_logger("gateway")
 SessionLocal: sessionmaker[Session] = get_sessionmaker(os.getenv("DATABASE_URL"))
 SVAROK_URL = os.getenv("SVAROK_URL", "http://svarok:80").rstrip("/")
 SVAROK_TIMEOUT = float(os.getenv("GATEWAY_SVAROK_TIMEOUT", "5"))
+TOOLGATE_URL = os.getenv("TOOLGATE_URL", "http://toolgate:8080").rstrip("/")
+TOOLGATE_TOKEN = os.getenv("TOOLGATE_TOKEN", "dev-toolgate")
+TOOLGATE_TIMEOUT = float(os.getenv("GATEWAY_TOOLGATE_TIMEOUT", "10"))
+CHAT_JOB_TYPE = os.getenv("CHAT_JOB_TYPE", "chat_message")
+CHAT_TENANT_ID = os.getenv("CHAT_TENANT_ID", "demo")
+CHAT_FILE_TENANT_ID = os.getenv("CHAT_FILE_TENANT_ID", CHAT_TENANT_ID)
+CHAT_FILE_VET_JOB_TYPE = os.getenv("CHAT_FILE_VET_JOB_TYPE", "chat_file_vet")
+CHAT_FILE_ANALYSIS_JOB_TYPE = os.getenv("CHAT_FILE_ANALYSIS_JOB_TYPE", "chat_file_analysis")
+CHAT_FILE_BLOCKED_MESSAGE = os.getenv("CHAT_FILE_BLOCKED_MESSAGE", "Файл заблокирован политиками")
+CHAT_FILE_PENDING_MESSAGE = os.getenv("CHAT_FILE_PENDING_MESSAGE", "Файл ещё проверяется, попробуйте позже")
+CHAT_PIPELINE_ACTOR_ID = os.getenv("CHAT_PIPELINE_ACTOR_ID", "64656d6f-2d61-646d-696e-000000000000")
+CHAT_TEXT_INPUT_BLOCKLIST_DEFAULT = (
+    "blocked",
+    "forbidden",
+    "malware",
+    "запрещено",
+    "секретно",
+)
+CHAT_TEXT_OUTPUT_BLOCKLIST_DEFAULT = (
+    "secret",
+    "classified",
+    "blocked",
+    "запрещено",
+    "утечка",
+)
+CHAT_RESPONSE_MAX_CHARS = 4000
+FILE_VET_BLOCKLIST_DEFAULT = ("malware", "blocked", "запрещено")
+DOCX_POLICY_PRESET = os.getenv("DOCX_POLICY_PRESET", "docx_default")
+CHAT_INPUT_POLICY_PRESET = os.getenv("CHAT_INPUT_POLICY_PRESET", "chat_input_default")
+CHAT_OUTPUT_POLICY_PRESET = os.getenv("CHAT_OUTPUT_POLICY_PRESET", "chat_output_default")
+FILE_VET_POLICY_PRESET = os.getenv("FILE_VET_POLICY_PRESET", "file_vet_default")
 ADMIN_TOKEN = os.getenv("ADMIN_TOKEN", "dev-admin")
 OPS_ACTOR_ID = os.getenv("OPS_ACTOR_ID", "ops-admin")
+SVAROK_ADMIN_TOKEN = os.getenv("SVAROK_ADMIN_TOKEN", "dev-admin-token")
+ADMIN_AUDIT_ACTOR = os.getenv("SVAROK_ADMIN_ACTOR_ID", "admin:token")
+ADMIN_AUDIT_TENANT = os.getenv("SVAROK_ADMIN_TENANT", "ops")
+AUTH_SECRET = (os.getenv("SVAROK_AUTH_SECRET") or "dev-auth-secret").encode("utf-8")
+AUTH_TOKEN_TTL_SECONDS = int(os.getenv("SVAROK_AUTH_TOKEN_TTL", "86400"))
+_ADMIN_TOKEN_HEADER = "X-Admin-Token"
+_ADMIN_FORBIDDEN_RESPONSE = {"ok": False, "error": "forbidden", "reason": "invalid_admin_token"}
+_ADMIN_ALLOWED_ACTOR_TYPES = {"human", "service", "integration", "ops", "app"}
+_ADMIN_LIMIT_DEFAULT = 100
+_ADMIN_LIMIT_MAX = 500
+_ADMIN_EFFECT_VALUES = {"allow", "deny"}
+_ROUTE_KIND_VALUES = {"tool", "pipeline"}
 
 _BASE_DIR = Path(__file__).resolve().parent
 _UI_DIR = _BASE_DIR / "ui"
 templates = Jinja2Templates(directory=str(_UI_DIR / "templates"))
 app.mount("/ui/static", StaticFiles(directory=str(_UI_DIR / "static")), name="ui_static")
+CHAT_UPLOAD_DIR = Path(os.getenv("CHAT_UPLOAD_DIR", "./data/chat_uploads")).resolve()
+CHAT_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+_pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 _ingest_counter = Counter("ingest_requests_total", "Total ingest requests", ["service"])
 _gateway_counter = _ingest_counter.labels(service="gateway")
 
 
-class TokenBucketLimiter:
-    def __init__(self, rate_per_sec: float, burst: int, ttl_seconds: int = 120) -> None:
-        self.rate = rate_per_sec
-        self.burst = float(burst)
-        self.ttl = ttl_seconds
-        self._buckets: dict[str, dict[str, float]] = {}
-        self._lock = threading.Lock()
-
-    def _prune(self, now: float) -> None:
-        expired = [key for key, data in self._buckets.items() if now - data["updated"] > self.ttl]
-        for key in expired:
-            self._buckets.pop(key, None)
-
-    def allow(self, key: str) -> bool:
-        now = time.monotonic()
-        with self._lock:
-            self._prune(now)
-            bucket = self._buckets.get(key)
-            if not bucket:
-                bucket = {"tokens": self.burst, "updated": now}
-            else:
-                elapsed = max(0.0, now - bucket["updated"])
-                bucket["tokens"] = min(self.burst, bucket["tokens"] + elapsed * self.rate)
-                bucket["updated"] = now
-            if bucket["tokens"] < 1:
-                self._buckets[key] = bucket
-                return False
-            bucket["tokens"] -= 1
-            self._buckets[key] = bucket
-            return True
+class AdminAuthError(Exception):
+    """Raised when an admin endpoint is accessed without a valid token."""
 
 
-_status_limiter = TokenBucketLimiter(rate_per_sec=5.0, burst=10, ttl_seconds=120)
-_OPS_DEFAULT_LIMIT = 250
-_OPS_MAX_LIMIT = 5000
-_RECENT_DOC_ACTIONS = ("ingest_received", "duplicate_reingest", "decision_made")
+class AuthTokenError(Exception):
+    """Raised when an auth token is invalid or expired."""
 
 
-def _ops_headers() -> dict[str, str]:
-    token = (ADMIN_TOKEN or "").strip()
-    headers: dict[str, str] = {}
-    if token:
-        headers["X-Admin-Token"] = token
-    actor = (OPS_ACTOR_ID or "").strip()
-    if actor:
-        headers["X-Ops-Actor"] = actor
-    return headers
+class PolicyActivationError(Exception):
+    """Raised when a policy activation request cannot be fulfilled."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
-def _ops_form_defaults() -> dict[str, Any]:
-    return {
-        "tenant": "",
-        "limit": _OPS_DEFAULT_LIMIT,
-        "include_poison": False,
-        "since": "",
-    }
+@dataclass
+class AuthenticatedUser:
+    user_id: str
+    actor_id: str
+    username: str
 
 
-class HealthResponse(BaseModel):
-    status: str = Field(default="ok")
-    service: str = Field(default="gateway")
-    build: dict[str, str] = Field(default_factory=get_build_info)
+def _base64url_encode(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).decode("utf-8").rstrip("=")
 
 
-class QueueTenant(BaseModel):
-    tenant_id: str
-    pending: int
-    leased: int
-    total: int
+def _base64url_decode(value: str) -> bytes:
+    padding = "=" * (-len(value) % 4)
+    return base64.urlsafe_b64decode(value + padding)
 
 
-class StatusResponse(BaseModel):
-    generated_at: datetime
-    ingest_1h: int
-    quarantine_1h: int
-    p95_ms: float
-    decided_1h: int
-    errors_1h: int
-    queue_depth_total: int = 0
-    queue_depth_by_tenant: list[QueueTenant] = Field(default_factory=list)
-    oldest_pending_age_seconds: int | None = None
+def hash_password(plain: str) -> str:
+    if not plain or not plain.strip():
+        raise ValueError("password_required")
+    return _pwd_context.hash(plain)
 
 
-class IngestRequest(BaseModel):
-    tenant_id: str
-    source: str
-    mime: str
-    content_base64: str
-    actor_id: str | None = None
 
 [TRUNCATED TO 160 LINES]
 
 [CONTRACT MAP (class/def)]:
-73:    def __init__(self, rate_per_sec: float, burst: int, ttl_seconds: int = 120) -> None:
-80:    def _prune(self, now: float) -> None:
-85:    def allow(self, key: str) -> bool:
-110:def _ops_headers() -> dict[str, str]:
-121:def _ops_form_defaults() -> dict[str, Any]:
-130:class HealthResponse(BaseModel):
-136:class QueueTenant(BaseModel):
-143:class StatusResponse(BaseModel):
-155:class IngestRequest(BaseModel):
-165:    def _validate_actor_id(cls, value: str | None) -> str | None:  # noqa: D401
-172:    def _validate_actor_type(cls, value: str | None) -> str | None:  # noqa: D401
-181:class IngestResponse(BaseModel):
-187:def _fallback_actor_id(tenant_id: str, source: str) -> str:
-193:def _build_ingest_actor(payload: IngestRequest) -> ActorEnvelope:
-203:def _detect_mime(upload: UploadFile) -> str:
-214:def _format_generated_at(value: Any) -> tuple[str, str]:
-244:def _fetch_dashboard_metrics() -> dict[str, Any] | None:
-274:def _queue_payload_for_status(row: dict[str, Any] | None, overview: QueueOverview) -> tuple[int, list[QueueTenant], int | None]:
-289:def _recent_document_ids(session: Session, limit: int) -> list[uuid.UUID]:
-325:def _fallback_recent_doc_ids(session: Session, limit: int) -> list[uuid.UUID]:
-348:def _fetch_recent_documents(limit: int = 10) -> list[dict[str, Any]]:
-399:async def _fetch_queue_stats() -> dict[str, Any] | None:
-404:def _parse_queue_entries(value: Any, fallback: list[dict[str, Any]]) -> list[dict[str, Any]]:
-421:def _build_queue_tenants(entries: list[dict[str, Any]]) -> list[QueueTenant]:
-435:def _coerce_int(value: Any, default: int | None = None) -> int | None:
-444:def _queue_header_snapshot(tenant_id: str) -> QueueHeaderMetrics:
-452:def make_ingest_response(
-473:def _throttled_response(error: IngestThrottledError, tenant_id: str) -> JSONResponse:
-487:async def _svarok_get(
-509:def _response_detail(response: httpx.Response | None) -> str:
-532:async def _svarok_post(
-562:def _redirect_with_flash(message: str, level: str) -> RedirectResponse:
-567:def _event_data_payload(payload: dict[str, Any] | None) -> dict[str, Any]:
-575:def _ops_page_context(
-594:async def _fetch_ops_summary(tenant: str | None = None) -> dict[str, Any] | None:
-600:def _lookup_doc_uuid(session: Session, trace_uuid: uuid.UUID) -> uuid.UUID:
-614:def _resolve_doc_id_from_trace(trace_id: str) -> str:
-632:def _load_replay_payload(trace_id: str) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
-701:async def health() -> HealthResponse:  # pragma: no cover - trivial
-705:async def _probe_internal_service(client: httpx.AsyncClient, service: str) -> dict[str, Any]:  # pragma: no cover - diagnostics
-722:async def health_cluster() -> dict[str, Any]:  # pragma: no cover - diagnostics endpoint
-737:def metrics() -> Response:  # pragma: no cover - exercised via Prometheus
-742:async def status(request: Request):
-785:async def dashboard(request: Request) -> HTMLResponse:
-794:async def ingest_form(request: Request) -> HTMLResponse:
-803:async def jobs_page(request: Request) -> HTMLResponse:
-825:async def ops_page(request: Request) -> HTMLResponse:
-836:async def ops_batch_requeue(
-887:async def jobs_requeue_action(job_id: int) -> RedirectResponse:
-910:async def ingest_upload(
-949:async def ingest(payload: IngestRequest) -> JSONResponse:
-987:async def replay_page(trace_id: str, request: Request) -> HTMLResponse:
-994:async def ops_doc_download(
+123:class AdminAuthError(Exception):
+127:class AuthTokenError(Exception):
+131:class PolicyActivationError(Exception):
+134:    def __init__(self, reason: str) -> None:
+146:def _base64url_encode(data: bytes) -> str:
+150:def _base64url_decode(value: str) -> bytes:
+155:def hash_password(plain: str) -> str:
+161:def verify_password(plain: str, hashed: str) -> bool:
+170:def create_auth_token(user: Mapping[str, Any]) -> str:
+186:def decode_auth_token(token: str) -> dict[str, Any]:
+210:def _extract_bearer_token(header_value: str | None) -> str:
+219:def ensure_user(request: Request) -> AuthenticatedUser:
+256:def ensure_admin(request: Request) -> None:
+266:def _admin_actor(request: Request) -> str:
+272:async def _handle_admin_auth_error(request: Request, exc: AdminAuthError) -> JSONResponse:  # noqa: ARG001
+277:    def __init__(self, rate_per_sec: float, burst: int, ttl_seconds: int = 120) -> None:
+284:    def _prune(self, now: float) -> None:
+289:    def allow(self, key: str) -> bool:
+314:def _ops_headers() -> dict[str, str]:
+325:def _ops_form_defaults() -> dict[str, Any]:
+334:def _toolgate_headers() -> dict[str, str]:
+339:async def _toolgate_jobs_execute(body: dict[str, Any]) -> httpx.Response:
+344:class HealthResponse(BaseModel):
+350:class QueueTenant(BaseModel):
+357:class StatusResponse(BaseModel):
+369:class AuthLoginRequest(BaseModel):
+375:    def _username_required(cls, value: str) -> str:
+382:    def _password_required(cls, value: str) -> str:
+388:class ChatSendRequest(BaseModel):
+394:    def _message_required(cls, value: str) -> str:
+401:    def _default_attachments(cls, value: list[str] | None) -> list[str]:
+405:class ChatFileLoadRequest(BaseModel):
+410:class ChatFileVetPayload(BaseModel):
+418:class ChatFilesGuardRequest(BaseModel):
+424:class ChatFilesLoadRequest(BaseModel):
+430:class ChatFileRecordPayload(BaseModel):
+438:class PolicyActivateRequest(BaseModel):
+442:class ChatFileAnalysisRequest(BaseModel):
+449:class ChatInputGuardRequest(BaseModel):
+458:    def _message_required(cls, value: str) -> str:
+464:class ChatLLMRequest(BaseModel):
+473:    def _llm_message_required(cls, value: str) -> str:
+479:class ChatOutputGuardRequest(BaseModel):
+487:    def _response_required(cls, value: str) -> str:
+493:class IngestRequest(BaseModel):
+503:    def _validate_actor_id(cls, value: str | None) -> str | None:  # noqa: D401
+510:    def _validate_actor_type(cls, value: str | None) -> str | None:  # noqa: D401
+519:class IngestResponse(BaseModel):
+525:def _normalize_actor_type(value: str) -> str:
+532:def _normalize_tool_name(value: str) -> str:
+539:def _normalize_job_type(value: str) -> str:
+546:def _normalize_route_kind(value: str | None) -> str:
+553:def _normalize_pipeline_name(value: str | None) -> str | None:
+562:def _clean_display_name(value: str | None) -> str | None:
+569:def _serialize_timestamp(value: Any) -> str | None:
+577:def _serialize_actor(row: Mapping[str, Any]) -> dict[str, Any]:
+586:def _serialize_permission(row: Mapping[str, Any]) -> dict[str, Any]:
+596:def _serialize_job_route(row: Mapping[str, Any]) -> dict[str, Any]:
+608:def _serialize_pipeline(row: Mapping[str, Any]) -> dict[str, Any]:
+619:def _serialize_pipeline_step(row: Mapping[str, Any]) -> dict[str, Any]:
+631:def _serialize_policy(row: Mapping[str, Any]) -> dict[str, Any]:
+642:def _serialize_policy_version(row: Mapping[str, Any]) -> dict[str, Any]:
+652:def _admin_error(status_code: int, reason: str, *, error: str) -> JSONResponse:
+656:def _admin_ok(**payload: Any) -> dict[str, Any]:
+662:def _record_admin_audit(
+685:def _get_actor_row(session: Session, actor_id: uuid.UUID) -> Mapping[str, Any] | None:
+695:def _get_permission_row(session: Session, permission_id: int) -> Mapping[str, Any] | None:
+706:def _get_job_route_row(session: Session, job_type: str) -> Mapping[str, Any] | None:
+719:def _activate_policy_version_record(
+789:def _pipeline_overview_query() -> sa.Select[tuple[Any, ...]]:
+810:def _load_pipeline_overview(session: Session) -> list[Mapping[str, Any]]:
+815:def _tool_exists(session: Session, tool_name: str) -> bool:
+821:def _pipeline_exists(session: Session, pipeline_name: str) -> bool:
+827:class AdminActorCreate(BaseModel):
+833:    def _actor_type(cls, value: str) -> str:
+837:class AdminActorUpdate(BaseModel):
+843:    def _actor_type(cls, value: str | None) -> str | None:
+849:class AdminToolPermissionCreate(BaseModel):
+856:    def _tool_name(cls, value: str) -> str:
+861:    def _effect(cls, value: str) -> str:
+868:class AdminToolPermissionUpdate(BaseModel):
+873:    def _effect(cls, value: str) -> str:
+880:class AdminJobRouteCreate(BaseModel):
+889:    def _job_type(cls, value: str) -> str:
+894:    def _route_kind(cls, value: str) -> str:
+899:    def _tool_name(cls, value: str | None) -> str | None:
+906:    def _pipeline_name(cls, value: str | None) -> str | None:
+910:    def _validate_target(self) -> "AdminJobRouteCreate":
+922:class AdminJobRouteUpdate(BaseModel):
+930:    def _route_kind(cls, value: str | None) -> str | None:
+937:    def _tool_name(cls, value: str | None) -> str | None:
+944:    def _pipeline_name(cls, value: str | None) -> str | None:
+949:def _fallback_actor_id(tenant_id: str, source: str) -> str:
+955:def _build_ingest_actor(payload: IngestRequest) -> ActorEnvelope:
+965:def _detect_mime(upload: UploadFile) -> str:
+976:def _format_generated_at(value: Any) -> tuple[str, str]:
+1006:def _fetch_dashboard_metrics() -> dict[str, Any] | None:
+1036:def _queue_payload_for_status(row: dict[str, Any] | None, overview: QueueOverview) -> tuple[int, list[QueueTenant], int | None]:
+1051:def _recent_document_ids(session: Session, limit: int) -> list[uuid.UUID]:
+1087:def _fallback_recent_doc_ids(session: Session, limit: int) -> list[uuid.UUID]:
+1110:def _fetch_recent_documents(limit: int = 10) -> list[dict[str, Any]]:
+1161:async def _fetch_queue_stats() -> dict[str, Any] | None:
+1166:def _parse_queue_entries(value: Any, fallback: list[dict[str, Any]]) -> list[dict[str, Any]]:
+1183:def _build_queue_tenants(entries: list[dict[str, Any]]) -> list[QueueTenant]:
+1197:def _coerce_int(value: Any, default: int | None = None) -> int | None:
+1206:def _queue_header_snapshot(tenant_id: str) -> QueueHeaderMetrics:
+1214:def make_ingest_response(
+1235:def _throttled_response(error: IngestThrottledError, tenant_id: str) -> JSONResponse:
+1249:async def _svarok_get(
+1271:def _response_detail(response: httpx.Response | None) -> str:
+1294:async def _svarok_post(
+1324:def _redirect_with_flash(message: str, level: str) -> RedirectResponse:
+1329:def _event_data_payload(payload: dict[str, Any] | None) -> dict[str, Any]:
+1337:def _ops_page_context(
+1362:async def _fetch_ops_summary(tenant: str | None = None) -> dict[str, Any] | None:
+1368:def _fetch_pipelines_overview() -> list[dict[str, Any]]:
+1377:def _fetch_policies_overview() -> list[dict[str, Any]]:
+1406:def _fetch_job_routes_overview() -> list[dict[str, Any]]:
+1427:def _lookup_doc_uuid(session: Session, trace_uuid: uuid.UUID) -> uuid.UUID:
+1441:def _resolve_doc_id_from_trace(trace_id: str) -> str:
+1459:def _load_replay_payload(trace_id: str) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+1528:async def admin_list_actors(
+1564:async def admin_create_actor(request: Request, payload: AdminActorCreate):
+1603:async def admin_get_actor(actor_id: uuid.UUID, request: Request):
+1616:async def admin_update_actor(actor_id: uuid.UUID, request: Request, payload: AdminActorUpdate):
+1653:async def admin_delete_actor(actor_id: uuid.UUID, request: Request):
+1683:async def admin_list_tool_permissions(
+1716:async def admin_create_tool_permission(request: Request, payload: AdminToolPermissionCreate):
+1790:async def admin_update_tool_permission(permission_id: int, request: Request, payload: AdminToolPermissionUpdate):
+1824:async def admin_delete_tool_permission(permission_id: int, request: Request):
+1854:async def admin_list_job_routes(
+1913:async def admin_create_job_route(request: Request, payload: AdminJobRouteCreate):
+1967:async def admin_update_job_route(job_type: str, request: Request, payload: AdminJobRouteUpdate):
+2038:async def admin_delete_job_route(job_type: str, request: Request):
+2076:async def admin_list_pipelines(request: Request):
+2087:async def admin_list_pipeline_steps(request: Request, pipeline_id: uuid.UUID):
+2118:async def admin_list_policies(request: Request):
+2149:async def admin_list_policy_versions(request: Request, policy_id: str):
+2186:async def admin_activate_policy_version(
+2222:async def admin_health(request: Request):
+2240:async def health() -> HealthResponse:  # pragma: no cover - trivial
+2244:async def _probe_internal_service(client: httpx.AsyncClient, service: str) -> dict[str, Any]:  # pragma: no cover - diagnostics
+2261:async def health_cluster() -> dict[str, Any]:  # pragma: no cover - diagnostics endpoint
+2276:def metrics() -> Response:  # pragma: no cover - exercised via Prometheus
+2281:async def status(request: Request):
+2324:async def dashboard(request: Request) -> HTMLResponse:
+2333:async def ingest_form(request: Request) -> HTMLResponse:
+2342:async def jobs_page(request: Request) -> HTMLResponse:
+2364:async def ops_page(request: Request) -> HTMLResponse:
+2378:async def ops_batch_requeue(
+2435:async def ops_activate_policy(
+2495:async def jobs_requeue_action(job_id: int) -> RedirectResponse:
+2518:async def ingest_upload(
+2557:async def ingest(payload: IngestRequest) -> JSONResponse:
+2595:async def replay_page(trace_id: str, request: Request) -> HTMLResponse:
+2602:async def ops_doc_download(
+2647:def _normalize_uuid_list(values: list[str]) -> list[uuid.UUID]:
+2657:def _ensure_owned_attachments(session: Session, attachment_ids: list[str], actor_id: str) -> list[str]:
+2681:def _detect_blocked_keyword(text: str, keywords: tuple[str, ...]) -> str | None:
+2689:def _truncate_chat_text(value: str, *, limit: int | None = None) -> str:
+2700:def _policy_metadata(snapshot: policy_loader.LoadedPolicy) -> dict[str, Any]:
+2709:def _policy_keywords(body: Mapping[str, Any], fallback: tuple[str, ...]) -> tuple[str, ...]:
+2718:def _policy_truncate_length(body: Mapping[str, Any], default: int) -> int:
+2727:def _policy_max_file_size_bytes(body: Mapping[str, Any], fallback_mb: int) -> int:
+2737:def _merge_policy_metadata(target: dict[str, Any], source: Mapping[str, Any] | None) -> None:
+2746:def _extract_pipeline_data(payload_json: Mapping[str, Any]) -> dict[str, Any] | None:
+2766:def _chat_upstream_error_response() -> JSONResponse:
+2778:def _chat_actor_envelope(user: AuthenticatedUser, *, source: str = "web-chat") -> ActorEnvelope:
+2787:def _enqueue_chat_file_vet_job(session: Session, *, file_id: uuid.UUID, owner: AuthenticatedUser) -> str:
+2820:def _fetch_chat_file_rows(session: Session, attachment_ids: list[str]) -> dict[str, Mapping[str, Any]]:
+2846:def _select_chat_files_for_tools(session: Session, file_ids: list[uuid.UUID]) -> list[Mapping[str, Any]]:
+2872:def _chat_file_guard_response(
+2893:async def auth_login(payload: AuthLoginRequest) -> JSONResponse:
+2917:async def chat_upload(
+2970:async def chat_send(
+3094:def _serialize_chat_file(row: Mapping[str, Any]) -> dict[str, Any]:
+3106:async def tool_chat_file_load(payload: ChatFileLoadRequest) -> dict[str, Any]:
+3142:async def tool_chat_file_vet(payload: ChatFileVetPayload) -> dict[str, Any]:
+3204:async def tool_chat_files_guard(payload: ChatFilesGuardRequest) -> dict[str, Any]:
+3247:async def tool_chat_files_load(payload: ChatFilesLoadRequest) -> dict[str, Any]:
+3277:async def tool_chat_files_analyze(payload: ChatFileAnalysisRequest) -> dict[str, Any]:
+3309:async def tool_chat_input_guard(payload: ChatInputGuardRequest) -> dict[str, Any]:
+3360:async def tool_chat_llm(payload: ChatLLMRequest) -> dict[str, Any]:
+3388:async def tool_chat_output_guard(payload: ChatOutputGuardRequest) -> dict[str, Any]:
+3439:async def chat_page(request: Request, current_user: AuthenticatedUser = Depends(ensure_user)) -> HTMLResponse:
 
 FILE: services/leshiy/api.py
 --------------------------------------------------------------------------------
@@ -1666,7 +1916,7 @@ WORD_NS = {"w": WORD_NAMESPACE}
 DOCX_DEFAULT_FG = (0, 0, 0)
 DOCX_DEFAULT_BG = (255, 255, 255)
 DOCX_SNIPPET_LIMIT = 120
-DOCX_POLICY_PRESET = os.getenv("DOCX_POLICY_PRESET", "preset-balanced")
+DOCX_POLICY_PRESET = os.getenv("DOCX_POLICY_PRESET", "docx_default")
 _ROOT_DIR = Path(__file__).resolve().parents[2]
 _POLICY_DIR = _ROOT_DIR / "configs" / "policies"
 DEFAULT_DOCX_LOW_CONTRAST_POLICY: dict[str, Any] = {
@@ -1696,14 +1946,30 @@ SessionLocal: sessionmaker[Session] = get_sessionmaker(os.getenv("DATABASE_URL")
 _POLICY_REASON_IMPORT = "module_load"
 
 
+def _build_docx_low_contrast_policy(policy: dict[str, Any] | None, *, policy_key: str) -> dict[str, Any]:
+    section = (policy or {}).get("docx_low_contrast")
+    if not isinstance(section, dict):
+        logger.warning("docx_policy_section_missing", policy_key=policy_key)
+        return DEFAULT_DOCX_LOW_CONTRAST_POLICY.copy()
+    merged = DEFAULT_DOCX_LOW_CONTRAST_POLICY.copy()
+    for field in ("enabled", "min_contrast", "max_highlights", "action"):
+        if field in section:
+            merged[field] = section[field]
+    keywords = section.get("danger_keywords")
+    if isinstance(keywords, list):
+        merged["danger_keywords"] = [str(keyword) for keyword in keywords if keyword]
+    return merged
+
+
 def _apply_policy_snapshot(snapshot: policies.LoadedPolicy, *, reason: str) -> None:
     global DOCX_LOW_CONTRAST_POLICY
     policies.set_active_policy(snapshot)
-    DOCX_LOW_CONTRAST_POLICY = _build_docx_low_contrast_policy(snapshot.body, policy_id=snapshot.policy_id)
+    DOCX_LOW_CONTRAST_POLICY = _build_docx_low_contrast_policy(snapshot.body, policy_key=snapshot.policy_key)
     logger.info(
         "docx_policy_loaded",
-        policy_id=snapshot.policy_id,
+        policy_key=snapshot.policy_key,
         policy_version=snapshot.version,
+        policy_version_id=snapshot.version_id,
         policy_source=snapshot.source,
         reason=reason,
     )
@@ -1742,22 +2008,8 @@ def _bootstrap_policy() -> None:
 _bootstrap_policy()
 
 
-def _build_docx_low_contrast_policy(policy: dict[str, Any] | None, *, policy_id: str) -> dict[str, Any]:
-    section = (policy or {}).get("docx_low_contrast")
-    if not isinstance(section, dict):
-        logger.warning("docx_policy_section_missing", policy_id=policy_id)
-        return DEFAULT_DOCX_LOW_CONTRAST_POLICY.copy()
-    merged = DEFAULT_DOCX_LOW_CONTRAST_POLICY.copy()
-    for field in ("enabled", "min_contrast", "max_highlights", "action"):
-        if field in section:
-            merged[field] = section[field]
-    keywords = section.get("danger_keywords")
-    if isinstance(keywords, list):
-        merged["danger_keywords"] = [str(keyword) for keyword in keywords if keyword]
-    return merged
-
-
 DOCX_LOW_CONTRAST_POLICY = DEFAULT_DOCX_LOW_CONTRAST_POLICY.copy()
+
 
 _vet_counter = Counter("leshiy_vet_requests_total", "Total vet requests", ["service"])
 _vet_labels = _vet_counter.labels(service="leshiy")
@@ -1783,44 +2035,42 @@ class VetResponse(BaseModel):
     reason_code: str
     explanation: str
 
-
-
 [TRUNCATED TO 160 LINES]
 
 [CONTRACT MAP (class/def)]:
-73:def _apply_policy_snapshot(snapshot: policies.LoadedPolicy, *, reason: str) -> None:
-86:def _refresh_policy(reason: str, *, use_db: bool) -> None:
-109:def _bootstrap_policy() -> None:
-119:def _build_docx_low_contrast_policy(policy: dict[str, Any] | None, *, policy_id: str) -> dict[str, Any]:
-140:class ActorPayload(BaseModel):
-147:class VetRequest(BaseModel):
-152:class VetResponse(BaseModel):
-161:def _is_zero_width(ch: str) -> bool:
-166:def _normalize_text(raw: bytes) -> str:
-180:def _detect_zero_width(text: str) -> list[dict[str, Any]]:
-215:def parse_hex_color(value: str | None) -> tuple[int, int, int] | None:
-236:def relative_luminance(rgb: tuple[int, int, int]) -> float:
-237:    def _channel(value: int) -> float:
-246:def contrast_ratio(fg: tuple[int, int, int], bg: tuple[int, int, int]) -> float:
-254:def _rgb_to_hex(rgb: tuple[int, int, int]) -> str:
-258:def _shading_color(props: ET.Element | None) -> tuple[int, int, int] | None:
-268:def _extract_background_rgb(run_props: ET.Element | None, paragraph_props: ET.Element | None) -> tuple[int, int, int]:
-272:def _extract_foreground_rgb(run_props: ET.Element | None) -> tuple[int, int, int]:
-283:def _policy_min_contrast(policy: dict[str, Any]) -> float:
-290:def _policy_max_highlights(policy: dict[str, Any]) -> int:
-299:def _format_low_contrast_explanation(hit: dict[str, Any], matched_keywords: set[str]) -> str:
-313:def _collect_run_text(run: ET.Element) -> str:
-324:def _scan_docx_low_contrast(xml: str, policy: dict[str, Any]) -> tuple[list[dict[str, Any]], set[str]]:
-374:def _load_docx_xml_entries(raw: bytes) -> tuple[list[tuple[str, str]], bool]:
-409:def _detect_docx_hidden(
-428:def _detect_docx_low_contrast(
-452:def _scan_docx_xml(name: str, xml: str) -> list[dict[str, Any]]:
-476:def _extract_docx_context(xml: str, cursor: int) -> tuple[str | None, int]:
-491:def _record_audit(
-514:async def _load_policy_on_startup() -> None:
-519:async def health() -> dict[str, Any]:  # pragma: no cover - trivial
-544:def metrics() -> Response:  # pragma: no cover - trivial
-549:async def vet_document(doc_id: str, payload: VetRequest) -> VetResponse:
+73:def _build_docx_low_contrast_policy(policy: dict[str, Any] | None, *, policy_key: str) -> dict[str, Any]:
+88:def _apply_policy_snapshot(snapshot: policies.LoadedPolicy, *, reason: str) -> None:
+102:def _refresh_policy(reason: str, *, use_db: bool) -> None:
+125:def _bootstrap_policy() -> None:
+142:class ActorPayload(BaseModel):
+149:class VetRequest(BaseModel):
+154:class VetResponse(BaseModel):
+163:def _is_zero_width(ch: str) -> bool:
+168:def _normalize_text(raw: bytes) -> str:
+182:def _detect_zero_width(text: str) -> list[dict[str, Any]]:
+217:def parse_hex_color(value: str | None) -> tuple[int, int, int] | None:
+238:def relative_luminance(rgb: tuple[int, int, int]) -> float:
+239:    def _channel(value: int) -> float:
+248:def contrast_ratio(fg: tuple[int, int, int], bg: tuple[int, int, int]) -> float:
+256:def _rgb_to_hex(rgb: tuple[int, int, int]) -> str:
+260:def _shading_color(props: ET.Element | None) -> tuple[int, int, int] | None:
+270:def _extract_background_rgb(run_props: ET.Element | None, paragraph_props: ET.Element | None) -> tuple[int, int, int]:
+274:def _extract_foreground_rgb(run_props: ET.Element | None) -> tuple[int, int, int]:
+285:def _policy_min_contrast(policy: dict[str, Any]) -> float:
+292:def _policy_max_highlights(policy: dict[str, Any]) -> int:
+301:def _format_low_contrast_explanation(hit: dict[str, Any], matched_keywords: set[str]) -> str:
+315:def _collect_run_text(run: ET.Element) -> str:
+326:def _scan_docx_low_contrast(xml: str, policy: dict[str, Any]) -> tuple[list[dict[str, Any]], set[str]]:
+376:def _load_docx_xml_entries(raw: bytes) -> tuple[list[tuple[str, str]], bool]:
+411:def _detect_docx_hidden(
+430:def _detect_docx_low_contrast(
+454:def _scan_docx_xml(name: str, xml: str) -> list[dict[str, Any]]:
+478:def _extract_docx_context(xml: str, cursor: int) -> tuple[str | None, int]:
+493:def _record_audit(
+516:async def _load_policy_on_startup() -> None:
+521:async def health() -> dict[str, Any]:  # pragma: no cover - trivial
+552:def metrics() -> Response:  # pragma: no cover - trivial
+557:async def vet_document(doc_id: str, payload: VetRequest) -> VetResponse:
 
 FILE: services/svarok/api.py
 --------------------------------------------------------------------------------
@@ -2018,18 +2268,18 @@ def _limit_highlights(highlights: list[dict[str, Any]] | None, limit: int = 5) -
 378:def _parse_since_value(raw: str) -> datetime | None:
 391:async def health() -> dict[str, Any]:  # pragma: no cover - trivial
 396:def metrics() -> Response:  # pragma: no cover - trivial
-401:async def list_policies() -> list[dict[str, str]]:
-418:async def replay(trace_id: str) -> ReplayResponse:
-497:async def jobs_stats() -> JobStatsResponse:
-524:async def jobs_recent(
-584:async def ops_queue_summary(
-612:async def ops_dashboard(request: Request, tenant: str | None = Query(default=None)) -> HTMLResponse:
-635:async def ops_dashboard_action(
-674:async def jobs_requeue(job_id: int, request: Request) -> JobRequeueResponse:
-709:async def ops_job_requeue(job_id: int, request: Request) -> JobRequeueResponse:
-744:async def ops_jobs_requeue_failed(
-762:async def _ops_jobs_requeue_failed_impl(
-885:async def ops_doc_download(doc_id: uuid.UUID, request: Request) -> Response:
+401:async def list_policies() -> list[dict[str, Any]]:
+434:async def replay(trace_id: str) -> ReplayResponse:
+513:async def jobs_stats() -> JobStatsResponse:
+540:async def jobs_recent(
+600:async def ops_queue_summary(
+628:async def ops_dashboard(request: Request, tenant: str | None = Query(default=None)) -> HTMLResponse:
+651:async def ops_dashboard_action(
+690:async def jobs_requeue(job_id: int, request: Request) -> JobRequeueResponse:
+725:async def ops_job_requeue(job_id: int, request: Request) -> JobRequeueResponse:
+760:async def ops_jobs_requeue_failed(
+778:async def _ops_jobs_requeue_failed_impl(
+901:async def ops_doc_download(doc_id: uuid.UUID, request: Request) -> Response:
 
 FILE: infra/compose/docker-compose.yml
 --------------------------------------------------------------------------------
@@ -2066,11 +2316,21 @@ services:
       MAX_PENDING_PER_TENANT: ${MAX_PENDING_PER_TENANT:-100}
       MAX_PENDING_GLOBAL: ${MAX_PENDING_GLOBAL:-10000}
       ADMIN_TOKEN: ${ADMIN_TOKEN:-dev-admin}
+      SVAROK_ADMIN_TOKEN: ${SVAROK_ADMIN_TOKEN:-dev-admin-token}
+      DOCX_POLICY_PRESET: ${DOCX_POLICY_PRESET:-docx_default}
+      CHAT_INPUT_POLICY_PRESET: ${CHAT_INPUT_POLICY_PRESET:-chat_input_default}
+      CHAT_OUTPUT_POLICY_PRESET: ${CHAT_OUTPUT_POLICY_PRESET:-chat_output_default}
+      FILE_VET_POLICY_PRESET: ${FILE_VET_POLICY_PRESET:-file_vet_default}
     ports:
       - "${GATEWAY_PORT:-8000}:80"
     depends_on:
       - postgres
       - leshiy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
   leshiy:
     build:
@@ -2083,8 +2343,25 @@ services:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       SERVICE_NAME: leshiy
       STAGE: local
+      DOCX_POLICY_PRESET: ${DOCX_POLICY_PRESET:-docx_default}
     depends_on:
       - postgres
+
+  test-echo:
+    build:
+      context: ../..
+      dockerfile: services/test_echo/Dockerfile
+      args:
+        GIT_SHA: ${GIT_SHA}
+        BUILD_TIME: ${BUILD_TIME}
+    environment:
+      SERVICE_NAME: test-echo
+      STAGE: local
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8080/healthz || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
   toolgate:
     build:
@@ -2105,6 +2382,7 @@ services:
     depends_on:
       - postgres
       - leshiy
+      - test-echo
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://localhost:8080/healthz || exit 1"]
       interval: 10s
@@ -2124,6 +2402,7 @@ services:
       STAGE: local
       TOOLGATE_URL: http://toolgate:8080
       TOOLGATE_TOKEN: ${TOOLGATE_TOKEN:-dev-toolgate}
+      WORKER_ACTOR_ID: ${WORKER_ACTOR_ID:-64656d6f-2d61-646d-696e-000000000000}
       HEARTBEAT_SECONDS: ${HEARTBEAT_SECONDS:-10}
       LEASE_SECONDS: ${LEASE_SECONDS:-30}
     depends_on:
@@ -2697,6 +2976,35 @@ audit_log = sa.Table(
     ),
 )
 
+policies = sa.Table(
+    "policies",
+    metadata,
+    sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()")),
+    sa.Column("key", sa.Text(), nullable=False, unique=True),
+    sa.Column("description", sa.Text(), nullable=True),
+    sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+)
+
+policy_versions = sa.Table(
+    "policy_versions",
+    metadata,
+    sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()")),
+    sa.Column(
+        "policy_id",
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("policies.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    sa.Column("version", sa.Integer(), nullable=False),
+    sa.Column("is_active", sa.Boolean(), nullable=False, server_default=sa.text("FALSE")),
+    sa.Column("body", postgresql.JSONB(astext_type=sa.Text()), nullable=False),
+    sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+    sa.Column("created_by", sa.Text(), nullable=True),
+    sa.UniqueConstraint("policy_id", "version", name="uq_policy_versions_policy_version"),
+)
+
+sa.Index("ix_policy_versions_policy_active", policy_versions.c.policy_id, policy_versions.c.is_active)
+
 jobs = sa.Table(
     "jobs",
     metadata,
@@ -2756,6 +3064,176 @@ tools = sa.Table(
     ),
 )
 
+job_tool_router = sa.Table(
+    "job_tool_router",
+    metadata,
+    sa.Column("job_type", sa.Text(), primary_key=True, nullable=False),
+    sa.Column("tool_name", sa.Text(), sa.ForeignKey("tools.name", ondelete="RESTRICT"), nullable=True),
+    sa.Column("route_kind", sa.Text(), nullable=False, server_default=sa.text("'tool'")),
+    sa.Column("pipeline_name", sa.Text(), nullable=True),
+    sa.Column("enabled", sa.Boolean(), nullable=False, server_default=sa.text("TRUE")),
+    sa.Column(
+        "created_at",
+        sa.DateTime(timezone=True),
+        server_default=sa.func.now(),
+        nullable=False,
+    ),
+    sa.Column(
+        "updated_at",
+        sa.DateTime(timezone=True),
+        server_default=sa.func.now(),
+        nullable=False,
+    ),
+    sa.CheckConstraint("route_kind IN ('tool','pipeline')", name="ck_job_tool_router_route_kind"),
+    sa.CheckConstraint(
+        "("
+        "route_kind = 'tool' AND tool_name IS NOT NULL AND pipeline_name IS NULL"
+        ") OR ("
+        "route_kind = 'pipeline' AND pipeline_name IS NOT NULL AND tool_name IS NULL"
+        ")",
+        name="ck_job_tool_router_target",
+    ),
+)
+
+pipelines = sa.Table(
+    "pipelines",
+    metadata,
+    sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True, nullable=False),
+    sa.Column("name", sa.Text(), nullable=False),
+    sa.Column("description", sa.Text(), nullable=True),
+    sa.Column("enabled", sa.Boolean(), nullable=False, server_default=sa.text("TRUE")),
+    sa.Column(
+        "created_at",
+        sa.DateTime(timezone=True),
+        server_default=sa.func.now(),
+        nullable=False,
+    ),
+    sa.UniqueConstraint("name", name="uq_pipelines_name"),
+)
+
+pipeline_steps = sa.Table(
+    "pipeline_steps",
+    metadata,
+    sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True, nullable=False),
+    sa.Column(
+        "pipeline_id",
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("pipelines.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    sa.Column("step_order", sa.Integer(), nullable=False),
+    sa.Column("step_name", sa.Text(), nullable=False),
+    sa.Column("tool_name", sa.Text(), sa.ForeignKey("tools.name", ondelete="RESTRICT"), nullable=False),
+    sa.Column("input_mode", sa.Text(), nullable=False),
+    sa.Column(
+        "created_at",
+        sa.DateTime(timezone=True),
+        server_default=sa.func.now(),
+        nullable=False,
+    ),
+    sa.UniqueConstraint("pipeline_id", "step_order", name="uq_pipeline_steps_pipeline_order"),
+    sa.CheckConstraint(
+        "input_mode IN ('initial_payload','previous_step_output')",
+        name="ck_pipeline_steps_input_mode",
+    ),
+)
+
+actors = sa.Table(
+    "actors",
+    metadata,
+    sa.Column("actor_id", postgresql.UUID(as_uuid=True), primary_key=True, nullable=False),
+    sa.Column("actor_type", sa.Text(), nullable=False),
+    sa.Column("display_name", sa.Text(), nullable=True),
+    sa.Column(
+        "created_at",
+        sa.DateTime(timezone=True),
+        server_default=sa.func.now(),
+        nullable=False,
+    ),
+)
+
+tool_permissions = sa.Table(
+    "tool_permissions",
+    metadata,
+    sa.Column("id", sa.BigInteger(), primary_key=True, autoincrement=True),
+    sa.Column(
+        "actor_id",
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("actors.actor_id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    sa.Column(
+        "tool_name",
+        sa.Text(),
+        sa.ForeignKey("tools.name", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    sa.Column("effect", sa.Text(), nullable=False),
+    sa.Column(
+        "created_at",
+        sa.DateTime(timezone=True),
+        server_default=sa.func.now(),
+        nullable=False,
+    ),
+    sa.UniqueConstraint("actor_id", "tool_name", name="uq_tool_permissions_actor_tool"),
+    sa.CheckConstraint("effect IN ('allow','deny')", name="ck_tool_permissions_effect"),
+)
+
+users = sa.Table(
+    "users",
+    metadata,
+    sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True, nullable=False),
+    sa.Column("username", sa.Text(), nullable=False),
+    sa.Column("password_hash", sa.Text(), nullable=False),
+    sa.Column(
+        "actor_id",
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("actors.actor_id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    sa.Column(
+        "created_at",
+        sa.DateTime(timezone=True),
+        server_default=sa.func.now(),
+        nullable=False,
+    ),
+    sa.UniqueConstraint("username", name="uq_users_username"),
+)
+
+chat_files = sa.Table(
+    "chat_files",
+    metadata,
+    sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True, nullable=False),
+    sa.Column(
+        "owner_actor_id",
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("actors.actor_id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    sa.Column("original_name", sa.Text(), nullable=False),
+    sa.Column("stored_path", sa.Text(), nullable=False),
+    sa.Column("mime_type", sa.Text(), nullable=False),
+    sa.Column("size_bytes", sa.BigInteger(), nullable=False),
+    sa.Column("vet_status", sa.Text(), nullable=False, server_default=sa.text("'uploaded'")),
+    sa.Column("vet_reason", sa.Text(), nullable=True),
+    sa.Column(
+        "created_at",
+        sa.DateTime(timezone=True),
+        server_default=sa.func.now(),
+        nullable=False,
+    ),
+)
+
+sa.Index(
+    "ix_chat_files_owner_actor_created_at",
+    chat_files.c.owner_actor_id,
+    chat_files.c.created_at,
+)
+sa.Index(
+    "ix_chat_files_vet_status",
+    chat_files.c.vet_status,
+)
+
 FILE: services/klyuchnik/models.py
 --------------------------------------------------------------------------------
 from __future__ import annotations
@@ -2805,17 +3283,34 @@ documents = sa.Table(
     ),
 )
 
+policies = sa.Table(
+    "policies",
+    metadata,
+    sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()")),
+    sa.Column("key", sa.Text(), nullable=False, unique=True),
+    sa.Column("description", sa.Text(), nullable=True),
+    sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+)
+
 policy_versions = sa.Table(
     "policy_versions",
     metadata,
-    sa.Column("policy_id", sa.Text(), nullable=False),
-    sa.Column("version", sa.Text(), nullable=False),
+    sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()")),
+    sa.Column(
+        "policy_id",
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("policies.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    sa.Column("version", sa.Integer(), nullable=False),
+    sa.Column("is_active", sa.Boolean(), nullable=False, server_default=sa.text("FALSE")),
     sa.Column("body", postgresql.JSONB(astext_type=sa.Text()), nullable=False),
-    sa.Column("signer", sa.Text(), nullable=False),
-    sa.Column("signature", sa.Text(), nullable=False),
-    sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
-    sa.PrimaryKeyConstraint("policy_id", "version", name="pk_policy_versions"),
+    sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+    sa.Column("created_by", sa.Text(), nullable=True),
+    sa.UniqueConstraint("policy_id", "version", name="uq_policy_versions_policy_version"),
 )
+
+sa.Index("ix_policy_versions_policy_active", policy_versions.c.policy_id, policy_versions.c.is_active)
 
 audit_log = sa.Table(
     "audit_log",
@@ -3022,6 +3517,24 @@ _AUDIT_ACTIONS: tuple[str, ...] = (
     "tool_call_started",
     "tool_call_completed",
     "tool_call_failed",
+    "tool_call_denied",
+    "job_route_started",
+    "job_route_resolved",
+    "job_route_failed",
+    "admin_actor_created",
+    "admin_actor_updated",
+    "admin_actor_deleted",
+    "admin_tool_permission_created",
+    "admin_tool_permission_updated",
+    "admin_tool_permission_deleted",
+    "admin_job_route_created",
+    "admin_job_route_updated",
+    "admin_job_route_deleted",
+    "pipeline_started",
+    "pipeline_step_started",
+    "pipeline_step_completed",
+    "pipeline_failed",
+    "pipeline_completed",
 )
 
 
@@ -3561,17 +4074,34 @@ document_blobs = sa.Table(
     sa.Column("content", sa.LargeBinary(), nullable=False),
 )
 
+policies = sa.Table(
+    "policies",
+    metadata,
+    sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()")),
+    sa.Column("key", sa.Text(), nullable=False, unique=True),
+    sa.Column("description", sa.Text(), nullable=True),
+    sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+)
+
 policy_versions = sa.Table(
     "policy_versions",
     metadata,
-    sa.Column("policy_id", sa.Text(), nullable=False),
-    sa.Column("version", sa.Text(), nullable=False),
+    sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()")),
+    sa.Column(
+        "policy_id",
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("policies.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    sa.Column("version", sa.Integer(), nullable=False),
+    sa.Column("is_active", sa.Boolean(), nullable=False, server_default=sa.text("FALSE")),
     sa.Column("body", postgresql.JSONB(astext_type=sa.Text()), nullable=False),
-    sa.Column("signer", sa.Text(), nullable=False),
-    sa.Column("signature", sa.Text(), nullable=False),
-    sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
-    sa.PrimaryKeyConstraint("policy_id", "version", name="pk_policy_versions"),
+    sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+    sa.Column("created_by", sa.Text(), nullable=True),
+    sa.UniqueConstraint("policy_id", "version", name="uq_policy_versions_policy_version"),
 )
+
+sa.Index("ix_policy_versions_policy_active", policy_versions.c.policy_id, policy_versions.c.is_active)
 
 documents = sa.Table(
     "documents",

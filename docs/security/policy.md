@@ -22,6 +22,12 @@
 - `document_blobs` доступны только через `GET /ops/doc/{doc_id}/download` (требует `quarantine|failed`). Все другие сервисы читают результат из `documents` + `highlights`.
 - `audit_log` содержит только метаданные (без контента). `examples` в `decision_made` ограничены первыми 5 highlight'ами.
 
+### Data domains & chat/files
+- Таблица `data_domains` задаёт именованные домены (`generic`, `accounting`, `hr`). `chat_files.data_domain_id` ссылается на домен, который указывает владелец в `/chat/upload` (`data_domain_key` параметр, по умолчанию `generic`).
+- Допуск оформляется через `data_domain_access`: только `effect=allow`, пары actor ↔ domain уникальны. Админ API: `GET/POST /admin/data-domains`, `GET/POST/DELETE /admin/data-access`.
+- `/chat/send` собирает домены всех вложений и сверяет `data_domain_access`. Если хотя бы одного `allow` нет, пайплайн не стартует, в ответе `{"reason":"data_access_denied"}`, а в `audit_log` появляются события `data_domain_access_denied`. Успешная проверка логирует `data_domain_access_granted` (domains[], file_ids[]), чтобы `/replay` показывал, какой домен был одобрен.
+- `/ops` выводит текущие домены и биндинги, чтобы операторы могли быстро показать заказчику, кто имеет доступ к бухгалтерским/HR файлам.
+
 ### Еgress / Roadmap
 - В MVP `Leshiy` не вызывает внешние LLM напрямую; выгрузка заранее задана (см. `docs/guides/extending_detectors.md`).
 - Планируется: egress-политики (источники/целевые LLM) → отдельный таск, пока `worker` обращается только к `Leshiy`.

@@ -270,6 +270,16 @@ curl -X POST http://localhost:8000/auth/login \
 
 Подробные операции (toggle инструмента, разбор 429, обновление таймаутов) описаны в `docs/runbooks/toolgate_ops.md`.
 
+## Data Domains & Access Control
+
+- Миграция `20251122_0001_data_domains_and_access.py` добавляет справочник `data_domains` (`generic`, `accounting`, `hr`) и таблицу `data_domain_access` (actor ↔ domain, `effect=allow`). `chat_files` получила колонку `data_domain_id`.
+- `/chat/upload` принимает `data_domain_key` (по умолчанию `generic`) и сохраняет домен вместе с файлом. `/chat/send` блокирует запуск пайплайна, если у актора нет `allow` на каждый домен вложений — ответ содержит `reason: "data_access_denied"`, а `audit_log` записывает `data_domain_access_denied`.
+- Admin/Ops:
+  - `GET/POST /admin/data-domains` — список доменов, ключей и описаний.
+  - `GET/POST/DELETE /admin/data-access` — биндинги actor ↔ domain. По умолчанию всем новым акторам выдаётся `generic`, остальные домены нужно разрешать вручную.
+  - `/ops` выводит таблицы доменов и последних биндингов, благодаря чему на демо сразу видно, кто имеет доступ к бухгалтерским или HR-файлам.
+- Демо-сценарий: актору-бухгалтеру выдаём `allow` на `accounting`, загружаем файл с `data_domain_key=accounting`, запускаем `/chat/send` — пайплайн проходит. Для оператора без доступа `/chat/send` мгновенно возвращает отказ и trace_id, который можно показать в `/replay/{trace_id}`.
+
 ## Как добавить pipeline v1 в TOOL-GATE
 1. **Задекларируйте цепочку.** Добавьте запись в `pipelines` (UUID можно сгенерировать через `gen_random_uuid()` либо заранее):
    ```sql

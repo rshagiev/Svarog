@@ -144,6 +144,79 @@
 }
 ```
 
+### Таблица `chat_files`
+```json
+{
+  "columns": [
+    {"name": "id", "type": "UUID", "nullable": false},
+    {"name": "owner_actor_id", "type": "UUID", "nullable": false},
+    {"name": "data_domain_id", "type": "UUID", "nullable": true},
+    {"name": "original_name", "type": "TEXT", "nullable": false},
+    {"name": "stored_path", "type": "TEXT", "nullable": false},
+    {"name": "mime_type", "type": "TEXT", "nullable": false},
+    {"name": "size_bytes", "type": "BIGINT", "nullable": false},
+    {"name": "vet_status", "type": "TEXT", "nullable": false},
+    {"name": "vet_reason", "type": "TEXT", "nullable": true},
+    {"name": "created_at", "type": "TIMESTAMP WITH TIME ZONE", "nullable": false}
+  ],
+  "primary_key": ["id"],
+  "indexes": [
+    {"name": "ix_chat_files_owner_actor_created_at", "columns": ["owner_actor_id", "created_at"]},
+    {"name": "ix_chat_files_vet_status", "columns": ["vet_status"]}
+  ],
+  "foreign_keys": [
+    {"name": "chat_files_owner_actor_id_fkey", "columns": ["owner_actor_id"], "references": ["actors", "actor_id"], "ondelete": "CASCADE"},
+    {"name": "chat_files_data_domain_id_fkey", "columns": ["data_domain_id"], "references": ["data_domains", "id"], "ondelete": "SET NULL"}
+  ],
+  "check_constraints": [
+    {"name": "ck_chat_files_vet_status", "definition": "vet_status IN ('uploaded','vetted_ok','blocked','error')"}
+  ]
+}
+```
+
+### Таблица `data_domains`
+```json
+{
+  "columns": [
+    {"name": "id", "type": "UUID", "nullable": false},
+    {"name": "key", "type": "TEXT", "nullable": false},
+    {"name": "description", "type": "TEXT", "nullable": true},
+    {"name": "created_at", "type": "TIMESTAMP WITH TIME ZONE", "nullable": false}
+  ],
+  "primary_key": ["id"],
+  "unique_constraints": [
+    {"name": "uq_data_domains_key", "columns": ["key"]}
+  ]
+}
+```
+
+### Таблица `data_domain_access`
+```json
+{
+  "columns": [
+    {"name": "id", "type": "UUID", "nullable": false},
+    {"name": "actor_id", "type": "UUID", "nullable": false},
+    {"name": "data_domain_id", "type": "UUID", "nullable": false},
+    {"name": "effect", "type": "TEXT", "nullable": false},
+    {"name": "created_at", "type": "TIMESTAMP WITH TIME ZONE", "nullable": false}
+  ],
+  "primary_key": ["id"],
+  "unique_constraints": [
+    {"name": "uq_data_domain_access_actor_domain", "columns": ["actor_id", "data_domain_id"]}
+  ],
+  "indexes": [
+    {"name": "ix_data_domain_access_domain", "columns": ["data_domain_id"]}
+  ],
+  "foreign_keys": [
+    {"name": "data_domain_access_actor_id_fkey", "columns": ["actor_id"], "references": ["actors", "actor_id"], "ondelete": "CASCADE"},
+    {"name": "data_domain_access_data_domain_id_fkey", "columns": ["data_domain_id"], "references": ["data_domains", "id"], "ondelete": "CASCADE"}
+  ],
+  "check_constraints": [
+    {"name": "ck_data_domain_access_effect", "definition": "effect = 'allow'"}
+  ]
+}
+```
+
 ### Таблица `events_outbox`
 ```json
 {

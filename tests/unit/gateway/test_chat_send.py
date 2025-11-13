@@ -1,15 +1,17 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from typing import Any
 import hashlib
 import hmac
 import json
 import uuid
 
 import pytest
+import sqlalchemy as sa
+from datetime import datetime, timezone
+from typing import Any
 
 from services.gateway import api as gateway_api
+from services.gateway import models as gateway_models
 
 
 class StubResponse:
@@ -235,6 +237,116 @@ async def test_chat_send_with_vetted_files_calls_analysis(gateway_client, user_f
     assert captured["body"]["actor_id"] == gateway_api.CHAT_PIPELINE_ACTOR_ID
     assert captured["body"]["payload"]["file_ids"] == [str(file_id)]
     assert captured["body"]["payload"]["message_text"] == "проанализируй"
+
+
+@pytest.mark.asyncio
+async def test_chat_send_denies_missing_domain_access(
+    gateway_client,
+    user_factory,
+    chat_file_factory,
+):
+    user = user_factory(username="no-domain", password="secret")
+    file_id = chat_file_factory(
+        owner_actor_id=uuid.UUID(user["actor_id"]),
+        vet_status="vetted_ok",
+        data_domain_key="accounting",
+    )
+    token = await _login(gateway_client, user["username"], user["password"])
+
+    response = await gateway_client.post(
+        "/chat/send",
+        json={"message": "дай баланс", "attachment_ids": [str(file_id)]},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ok"] is False
+    assert body["reason"] == "data_access_denied"
+    assert body["trace_id"]
+    assert body["domains"] == ["accounting"]
+
+    session = gateway_api.SessionLocal()
+    try:
+        audit_row = (
+            session.execute(
+                sa.select(gateway_models.audit_log.c.action, gateway_models.audit_log.c.obj_id)
+                .where(gateway_models.audit_log.c.action == "data_domain_access_denied")
+                .order_by(gateway_models.audit_log.c.id.desc())
+            )
+            .mappings()
+            .first()
+        )
+    finally:
+        session.close()
+    assert audit_row is not None
+    assert audit_row["obj_id"] == body["trace_id"]
+
+
+@pytest.mark.asyncio
+async def test_chat_send_records_domain_audit_on_success(
+    gateway_client,
+    user_factory,
+    chat_file_factory,
+    grant_domain_access,
+    monkeypatch,
+):
+    user = user_factory(username="domain-ok", password="secret")
+    grant_domain_access(actor_id=uuid.UUID(user["actor_id"]), domain_key="accounting")
+    file_id = chat_file_factory(
+        owner_actor_id=uuid.UUID(user["actor_id"]),
+        vet_status="vetted_ok",
+        data_domain_key="accounting",
+    )
+    token = await _login(gateway_client, user["username"], user["password"])
+
+    captured: dict[str, Any] = {}
+
+    async def fake_toolgate_call(body):
+        captured["body"] = body
+        return StubResponse(
+            payload={
+                "ok": True,
+                "route_kind": "pipeline",
+                "pipeline_name": "file_analysis_guarded_v1",
+                "data": {
+                    "ok": True,
+                    "blocked": False,
+                    "reply": "финальный ответ",
+                    "reason": None,
+                },
+                "trace_id": body["trace_id"],
+            }
+        )
+
+    monkeypatch.setattr(gateway_api, "_toolgate_jobs_execute", fake_toolgate_call)
+
+    response = await gateway_client.post(
+        "/chat/send",
+        json={"message": "анализируй отчет", "attachment_ids": [str(file_id)]},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ok"] is True
+    assert captured["body"]["payload"]["file_domains"] == ["accounting"]
+
+    session = gateway_api.SessionLocal()
+    try:
+        audit_row = (
+            session.execute(
+                sa.select(gateway_models.audit_log.c.action, gateway_models.audit_log.c.obj_id)
+                .where(gateway_models.audit_log.c.action == "data_domain_access_granted")
+                .order_by(gateway_models.audit_log.c.id.desc())
+            )
+            .mappings()
+            .first()
+        )
+    finally:
+        session.close()
+    assert audit_row is not None
+    assert audit_row["obj_id"] == captured["body"]["trace_id"]
 
 
 @pytest.mark.asyncio

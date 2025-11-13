@@ -10,20 +10,20 @@
 Документ даёт обзор текущего состояния системы, а `docs/_ssot.json` служит машинной мета с актуальными SHA/контрольными суммами и позволяет автоматике валидировать соответствие кода и документации.
 
 ## Актуальные артефакты
-- `git_sha`: `7a2e310c39758b68ef264b25c7f0cfc75b0d2e87`
-- `schema_revision`: `20251120_0002` (последняя миграция Alembic)
+- `git_sha`: `58f18ba8be0eec766a44822078a398d38248d364`
+- `schema_revision`: `20251122_0001` (последняя миграция Alembic)
 - `openapi_checksum`: `c1bf23f5da62f2dd5b058e7f32794a0f255362b1c65b0f5b4f45c178cd70a68b`
 - `policy_presets_hash`: `afabbbfac21f448913c2ce219431c4551bcc79b45d72b8f84f1d5118e209af9a`
 - `generated_at`: см. `docs/_ssot.json`
 
 ## Архитектурный контур
-- **Грязная зона (Gateway).** Внешний шлюз принимает `POST /ingest`, проверяет MIME, считанные `MAX_UPLOAD_MB`, вычисляет SHA256 и сохраняет `documents`/`document_blobs`. При переполнении логирует `audit_log.ingest_throttled` и возвращает `429 Retry-After` с `status: throttled`. Подробности — `docs/architecture/overview.md`, `docs/architecture/flows.md`, `docs/contracts/openapi.md`. Чат-слой (`/chat/upload`, `/chat/send`) стал многоступенчатым: каждый файл попадает в очередь `chat_file_vet` (pipeline `file_vet_v1`), таблица `chat_files` хранит `vet_status`/`vet_reason`, а сообщения с вложениями отправляются только если все `vet_status=vetted_ok`, после чего запускается pipeline `file_analysis_guarded_v1`. Текстовые сообщения без вложений унифицированы через `chat_guarded_v1` (input guard → LLM → output guard), поэтому `/replay/{trace_id}` теперь показывает полную трассу guard-шагов для каждого запроса.
+- **Грязная зона (Gateway).** Внешний шлюз принимает `POST /ingest`, проверяет MIME, считанные `MAX_UPLOAD_MB`, вычисляет SHA256 и сохраняет `documents`/`document_blobs`. При переполнении логирует `audit_log.ingest_throttled` и возвращает `429 Retry-After` с `status: throttled`. Подробности — `docs/architecture/overview.md`, `docs/architecture/flows.md`, `docs/contracts/openapi.md`. Чат-слой (`/chat/upload`, `/chat/send`) стал многоступенчатым: каждый файл попадает в очередь `chat_file_vet` (pipeline `file_vet_v1`), таблица `chat_files` хранит `vet_status`/`vet_reason`, а сообщения с вложениями отправляются только если все `vet_status=vetted_ok`, после чего запускается pipeline `file_analysis_guarded_v1`. Текстовые сообщения без вложений унифицированы через `chat_guarded_v1` (input guard → LLM → output guard), поэтому `/replay/{trace_id}` теперь показывает полную трассу guard-шагов для каждого запроса. Файлы дополнительно маркируются `data_domain_id`, а Gateway сверяет `data_domain_access` перед запуском пайплайна, логируя `data_domain_access_{granted,denied}`.
 - **Чистая зона (Worker + Leshiy).** `Worker` арендует job (`pending → leased`), запускает `POST /vet/{doc_id}` в `Leshiy`, обрабатывает heartbeat/retry/poison и пишет `audit_log.job_leased`/`job_failed_poison`. `Leshiy` вычисляет `reason_code` (`ZW_SEQ`, `DOCX_VANISH_SYSTEM`, `DOCX_LOW_CONTRAST`, `DOCX_PARSE_BLOCKED`), обновляет `documents` (status, risk_score, highlights, policy marker) и формирует `audit_log.decision_made` c `policy_key/policy_version/policy_version_id`. См. `docs/contracts/policies.md`, `docs/guides/extending_detectors.md`, `docs/architecture/flows.md`.
-- **Оркестратор (Svarok Core).** Агрегирует `jobs` (`kpi_jobs_realtime`, `kpi_realtime`), предоставляет Ops UI/API (`/ops`, `/ops/queue`, `/ops/job/{id}/requeue`, `/ops/jobs/requeue-failed`, `/ops/doc/{doc_id}/download`), вывозит `/replay/{trace_id}`. Связанные документы — `docs/ops/console.md`, `docs/ops/metrics.md`, `docs/ops/slo.md`, `docs/contracts/events.md`.
+- **Оркестратор (Svarok Core).** Агрегирует `jobs` (`kpi_jobs_realtime`, `kpi_realtime`), предоставляет Ops UI/API (`/ops`, `/ops/queue`, `/ops/job/{id}/requeue`, `/ops/jobs/requeue-failed`, `/ops/doc/{doc_id}/download`), вывозит `/replay/{trace_id}`. Связанные документы — `docs/ops/console.md`, `docs/ops/metrics.md`, `docs/ops/slo.md`, `docs/contracts/events.md`. Ops-страница теперь выводит списки `data_domains` и последние `data_domain_access`, чтобы при демо сразу показать, кто может работать с бухгалтерскими/HR документами.
 
 ## Контракты и сущности
 - **API:** `docs/contracts/openapi.md` (выжимка из `docs/API/openapi-v1.yaml`), `docs/runbooks/demo_script.md` и `docs/runbooks/backpressure_triage.md` содержат примеры `curl`/Requeue.
-- **DB:** `docs/contracts/db.md` описывает таблицы `documents`, `document_blobs`, `jobs`, `audit_log`, `policies`, `policy_versions`, `events_outbox`, `canary_runs`, индексы и constraints. `chat_files` дополнена колонками `vet_status` (`uploaded|vetted_ok|blocked|error`, индекс `ix_chat_files_vet_status`) и `vet_reason`.
+- **DB:** `docs/contracts/db.md` описывает таблицы `documents`, `document_blobs`, `jobs`, `audit_log`, `policies`, `policy_versions`, `events_outbox`, `canary_runs`, индексы и constraints. `chat_files` теперь хранит `data_domain_id` (FK → `data_domains`), таблица `data_domains` описывает справочник доменов, а `data_domain_access` — биндинги actor ↔ domain (уникальные пары, `effect=allow`).
 - **События:** `docs/contracts/events.md` разбирает `audit_log.*` (ingest_received, job_leased, decision_made, job_requeued, doc_downloaded и др.) и трассировки пайплайнов `file_vet_v1`/`file_analysis_guarded_v1`/`chat_guarded_v1`.
 - **Политики:** `docs/contracts/policies.md` фиксирует `reason_code` и пресеты. Истина — `policies` + `policy_versions` (активная версия берётся из БД, fallback на `configs/policies/pol-preset-*.json` нужен только для bootstrap/dev).
 
@@ -75,3 +75,4 @@
 - Ops-панель: dry-run/apply requeue, quarantine download.
 - Low-contrast DOCX детектор в продовом флоу.
 - Миграции: материализация `tenant/trace` + индексы.
+- Data Domains & Access Control: `data_domains`, `data_domain_access`, проверки в `/chat/send`, UI `/ops`.

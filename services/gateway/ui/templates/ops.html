@@ -261,6 +261,92 @@
 <div class="flash flash--info">Нет ни одного job route — `/admin/job-routes` вернёт пустой список.</div>
 {% endif %}
 
+{% if data_domains %}
+<section class="panel">
+    <div class="panel-header">
+        <div>
+            <h2>Data domains</h2>
+            <p class="muted">Домен описывает класс данных (generic/accounting/hr). Доступ выдаётся точечно и проверяется в chat/file потоках.</p>
+        </div>
+        <div class="panel-actions">
+            <span class="muted mono">GET /admin/data-domains</span>
+        </div>
+    </div>
+    <table class="table">
+        <thead>
+            <tr>
+                <th>Key</th>
+                <th>Описание</th>
+                <th class="center">Actors</th>
+                <th>Создан</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for domain in data_domains %}
+                <tr>
+                    <td class="mono">{{ domain.key }}</td>
+                    <td>{{ domain.description or "—" }}</td>
+                    <td class="center">{{ domain.actor_count }}</td>
+                    <td class="mono">{{ domain.created_at or "—" }}</td>
+                </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</section>
+{% else %}
+<div class="flash flash--info">Домены пока не заведены — используйте `/admin/data-domains`.</div>
+{% endif %}
+
+{% if data_domain_access %}
+<section class="panel">
+    <div class="panel-header">
+        <div>
+            <h2>Data access bindings</h2>
+            <p class="muted">Связка actor ↔ domain. Эти записи нужны, чтобы chat/file пайплайны пропускали файлы домена (проверяется перед запуском пайплайна).</p>
+        </div>
+        <div class="panel-actions">
+            <span class="muted mono">GET /admin/data-access</span>
+        </div>
+    </div>
+    <table class="table">
+        <thead>
+            <tr>
+                <th>Actor</th>
+                <th>Domain</th>
+                <th>Effect</th>
+                <th>Создан</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for binding in data_domain_access %}
+                <tr>
+                    <td>
+                        <strong>{{ binding.actor_display_name or binding.actor_id }}</strong>
+                        <div class="muted mono">{{ binding.actor_id }}</div>
+                        <div class="muted">{{ binding.actor_type or "—" }}</div>
+                    </td>
+                    <td>
+                        <strong>{{ binding.data_domain_key or "—" }}</strong>
+                        <div class="muted mono">{{ binding.data_domain_id }}</div>
+                        <div class="muted">{{ binding.data_domain_description or "—" }}</div>
+                    </td>
+                    <td>
+                        {% if binding.effect == "allow" %}
+                            <span class="badge success">allow</span>
+                        {% else %}
+                            <span class="badge muted">{{ binding.effect }}</span>
+                        {% endif %}
+                    </td>
+                    <td class="mono">{{ binding.created_at or "—" }}</td>
+                </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</section>
+{% else %}
+<div class="flash flash--info">Нет выданных доступов к доменам — создайте их через `/admin/data-access`.</div>
+{% endif %}
+
 {% if policies %}
 <section class="panel">
     <div class="panel-header">

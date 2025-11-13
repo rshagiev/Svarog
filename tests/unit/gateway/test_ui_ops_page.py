@@ -36,6 +36,40 @@ def _stub_job_routes_overview(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+@pytest.fixture(autouse=True)
+def _stub_data_domain_overviews(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        gateway_api,
+        "_fetch_data_domains_overview",
+        lambda: [
+            {
+                "id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                "key": "generic",
+                "description": "Default domain",
+                "actor_count": 3,
+                "created_at": "2025-11-21T00:00:00Z",
+            }
+        ],
+    )
+    monkeypatch.setattr(
+        gateway_api,
+        "_fetch_data_access_overview",
+        lambda: [
+            {
+                "id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+                "actor_id": "11111111-1111-1111-1111-111111111111",
+                "actor_display_name": "Demo User",
+                "actor_type": "human",
+                "data_domain_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                "data_domain_key": "accounting",
+                "data_domain_description": "Accounting data",
+                "effect": "allow",
+                "created_at": "2025-11-21T10:00:00Z",
+            }
+        ],
+    )
+
+
 @pytest.mark.asyncio
 async def test_ops_page_renders_summary(gateway_client, svarok_stub, monkeypatch: pytest.MonkeyPatch):
     summary_payload = {
@@ -73,6 +107,9 @@ async def test_ops_page_renders_summary(gateway_client, svarok_stub, monkeypatch
     assert 'name="trace_id"' in response.text
     assert "Job routes · inventory" in response.text
     assert "leshiy_vet" in response.text
+    assert "Data domains" in response.text
+    assert "Data access bindings" in response.text
+    assert "Accounting data" in response.text
     assert any(call[3] and call[3].get("X-Admin-Token") == EXPECTED_TOKEN for call in svarok_stub.calls)
     assert "echo_double" in response.text
     assert "enabled" in response.text

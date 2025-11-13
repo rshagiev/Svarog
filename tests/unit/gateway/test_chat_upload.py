@@ -35,6 +35,7 @@ async def test_chat_upload_success(gateway_client, user_factory, tmp_path, monke
     body = response.json()
     assert body["ok"] is True
     file_uuid = uuid.UUID(body["file_id"])
+    assert body["data_domain_key"] == "generic"
 
     session = gateway_api.SessionLocal()
     try:
@@ -46,6 +47,7 @@ async def test_chat_upload_success(gateway_client, user_factory, tmp_path, monke
                     gateway_models.chat_files.c.stored_path,
                     gateway_models.chat_files.c.size_bytes,
                     gateway_models.chat_files.c.vet_status,
+                    gateway_models.chat_files.c.data_domain_id,
                 ).where(gateway_models.chat_files.c.id == file_uuid)
             )
             .mappings()
@@ -58,7 +60,85 @@ async def test_chat_upload_success(gateway_client, user_factory, tmp_path, monke
     assert stored["size_bytes"] == 5
     assert stored["vet_status"] == "uploaded"
     assert Path(stored["stored_path"]).exists()
+    domain_row = (
+        session.execute(
+            sa.select(gateway_models.data_domains.c.id).where(gateway_models.data_domains.c.key == "generic")
+        )
+        .scalars()
+        .first()
+    )
+    assert stored["data_domain_id"] == domain_row
     assert body["vet_status"] == "uploaded"
+
+
+@pytest.mark.asyncio
+async def test_chat_upload_sets_explicit_domain(
+    gateway_client,
+    user_factory,
+    tmp_path,
+    monkeypatch,
+):
+    user = user_factory(username="accountant", password="secret")
+    uploads_dir = tmp_path / "uploads-domain"
+    uploads_dir.mkdir()
+    monkeypatch.setattr(gateway_api, "CHAT_UPLOAD_DIR", uploads_dir)
+    token = await _login(gateway_client, user["username"], user["password"])
+
+    response = await gateway_client.post(
+        "/chat/upload",
+        headers={"Authorization": f"Bearer {token}"},
+        data={"data_domain_key": "accounting"},
+        files={"file": ("report.txt", b"balance", "text/plain")},
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["data_domain_key"] == "accounting"
+    file_uuid = uuid.UUID(payload["file_id"])
+
+    session = gateway_api.SessionLocal()
+    try:
+        stored_domain = (
+            session.execute(
+                sa.select(gateway_models.chat_files.c.data_domain_id).where(gateway_models.chat_files.c.id == file_uuid)
+            )
+            .scalars()
+            .first()
+        )
+        accounting_id = (
+            session.execute(
+                sa.select(gateway_models.data_domains.c.id).where(gateway_models.data_domains.c.key == "accounting")
+            )
+            .scalars()
+            .first()
+        )
+    finally:
+        session.close()
+    assert stored_domain == accounting_id
+
+
+@pytest.mark.asyncio
+async def test_chat_upload_rejects_unknown_domain(
+    gateway_client,
+    user_factory,
+    tmp_path,
+    monkeypatch,
+):
+    user = user_factory(username="bad_domain", password="secret")
+    uploads_dir = tmp_path / "uploads-unknown"
+    uploads_dir.mkdir()
+    monkeypatch.setattr(gateway_api, "CHAT_UPLOAD_DIR", uploads_dir)
+    token = await _login(gateway_client, user["username"], user["password"])
+
+    response = await gateway_client.post(
+        "/chat/upload",
+        headers={"Authorization": f"Bearer {token}"},
+        data={"data_domain_key": "nonexistent"},
+        files={"file": ("note.txt", b"oops", "text/plain")},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "invalid_data_domain"
 
 
 @pytest.mark.asyncio

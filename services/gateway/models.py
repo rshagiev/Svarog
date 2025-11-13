@@ -284,6 +284,52 @@ users = sa.Table(
     sa.UniqueConstraint("username", name="uq_users_username"),
 )
 
+data_domains = sa.Table(
+    "data_domains",
+    metadata,
+    sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True, nullable=False, server_default=sa.text("gen_random_uuid()")),
+    sa.Column("key", sa.Text(), nullable=False, unique=True),
+    sa.Column("description", sa.Text(), nullable=True),
+    sa.Column(
+        "created_at",
+        sa.DateTime(timezone=True),
+        server_default=sa.func.now(),
+        nullable=False,
+    ),
+)
+
+data_domain_access = sa.Table(
+    "data_domain_access",
+    metadata,
+    sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True, nullable=False, server_default=sa.text("gen_random_uuid()")),
+    sa.Column(
+        "actor_id",
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("actors.actor_id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    sa.Column(
+        "data_domain_id",
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("data_domains.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    sa.Column("effect", sa.Text(), nullable=False, server_default=sa.text("'allow'")),
+    sa.Column(
+        "created_at",
+        sa.DateTime(timezone=True),
+        server_default=sa.func.now(),
+        nullable=False,
+    ),
+    sa.UniqueConstraint("actor_id", "data_domain_id", name="uq_data_domain_access_actor_domain"),
+    sa.CheckConstraint("effect = 'allow'", name="ck_data_domain_access_effect"),
+)
+
+sa.Index(
+    "ix_data_domain_access_domain",
+    data_domain_access.c.data_domain_id,
+)
+
 chat_files = sa.Table(
     "chat_files",
     metadata,
@@ -293,6 +339,12 @@ chat_files = sa.Table(
         postgresql.UUID(as_uuid=True),
         sa.ForeignKey("actors.actor_id", ondelete="CASCADE"),
         nullable=False,
+    ),
+    sa.Column(
+        "data_domain_id",
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("data_domains.id", ondelete="SET NULL"),
+        nullable=True,
     ),
     sa.Column("original_name", sa.Text(), nullable=False),
     sa.Column("stored_path", sa.Text(), nullable=False),

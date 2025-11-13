@@ -10,11 +10,12 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
-from typing import Any, Literal, Mapping
+from typing import Any, Iterable, Literal, Mapping
 from urllib.parse import urlencode
 
 import mimetypes
 import sqlalchemy as sa
+from sqlalchemy import exc as sa_exc
 import threading
 import time
 
@@ -73,6 +74,13 @@ CHAT_FILE_ANALYSIS_JOB_TYPE = os.getenv("CHAT_FILE_ANALYSIS_JOB_TYPE", "chat_fil
 CHAT_FILE_BLOCKED_MESSAGE = os.getenv("CHAT_FILE_BLOCKED_MESSAGE", "Файл заблокирован политиками")
 CHAT_FILE_PENDING_MESSAGE = os.getenv("CHAT_FILE_PENDING_MESSAGE", "Файл ещё проверяется, попробуйте позже")
 CHAT_PIPELINE_ACTOR_ID = os.getenv("CHAT_PIPELINE_ACTOR_ID", "64656d6f-2d61-646d-696e-000000000000")
+DEFAULT_DATA_DOMAIN_KEY = (os.getenv("DEFAULT_DATA_DOMAIN_KEY", "generic") or "generic").strip().lower() or "generic"
+CHAT_FILE_DOMAIN_DENIED_MESSAGE = os.getenv(
+    "CHAT_FILE_DOMAIN_DENIED_MESSAGE",
+    "У вас нет доступа к данным этого домена",
+)
+DATA_DOMAIN_ALLOW_EFFECT = "allow"
+DATA_DOMAIN_DENIED_REASON = "data_access_denied"
 CHAT_TEXT_INPUT_BLOCKLIST_DEFAULT = (
     "blocked",
     "forbidden",
@@ -649,6 +657,238 @@ def _serialize_policy_version(row: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _normalize_data_domain_key(value: str | None) -> str:
+    normalized = (value or "").strip().lower()
+    return normalized or DEFAULT_DATA_DOMAIN_KEY
+
+
+def _ensure_uuid(value: Any | None) -> uuid.UUID | None:
+    if value is None:
+        return None
+    if isinstance(value, uuid.UUID):
+        return value
+    try:
+        return uuid.UUID(str(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def _load_data_domain_by_key(session: Session, key: str) -> Mapping[str, Any] | None:
+    normalized = _normalize_data_domain_key(key)
+    stmt = sa.select(
+        models.data_domains.c.id,
+        models.data_domains.c.key,
+        models.data_domains.c.description,
+        models.data_domains.c.created_at,
+    ).where(models.data_domains.c.key == normalized)
+    return session.execute(stmt).mappings().first()
+
+
+def _load_data_domains_by_ids(session: Session, domain_ids: Iterable[uuid.UUID]) -> dict[uuid.UUID, Mapping[str, Any]]:
+    ids = {domain_id for domain_id in {_ensure_uuid(value) for value in domain_ids} if domain_id}
+    if not ids:
+        return {}
+    rows = (
+        session.execute(
+            sa.select(
+                models.data_domains.c.id,
+                models.data_domains.c.key,
+                models.data_domains.c.description,
+                models.data_domains.c.created_at,
+            )
+        )
+        .mappings()
+        .all()
+    )
+    domain_map: dict[uuid.UUID, Mapping[str, Any]] = {}
+    for row in rows:
+        row_id = _ensure_uuid(row.get("id"))
+        if row_id and row_id in ids:
+            domain_map[row_id] = row
+    return domain_map
+
+
+def _populate_data_domain_fields(session: Session, rows: Iterable[dict[str, Any]]) -> None:
+    items = list(rows)
+    if not items:
+        return
+    domain_ids = {_ensure_uuid(item.get("data_domain_id")) for item in items if item.get("data_domain_id")}
+    domain_map = _load_data_domains_by_ids(session, [domain_id for domain_id in domain_ids if domain_id])
+    default_row = _load_data_domain_by_key(session, DEFAULT_DATA_DOMAIN_KEY)
+    default_id = _ensure_uuid(default_row["id"]) if default_row else None
+    for item in items:
+        current_id = _ensure_uuid(item.get("data_domain_id"))
+        domain_entry = domain_map.get(current_id) if current_id else default_row
+        if not current_id and default_id:
+            item["data_domain_id"] = default_id
+            domain_entry = default_row
+        if domain_entry:
+            item["data_domain_key"] = domain_entry.get("key")
+        else:
+            item["data_domain_key"] = DEFAULT_DATA_DOMAIN_KEY
+
+
+def _actor_domain_access_ids(session: Session, actor_id: uuid.UUID) -> set[uuid.UUID]:
+    stmt = sa.select(models.data_domain_access.c.data_domain_id).where(
+        sa.and_(
+            models.data_domain_access.c.actor_id == actor_id,
+            models.data_domain_access.c.effect == DATA_DOMAIN_ALLOW_EFFECT,
+        )
+    )
+    rows = session.execute(stmt).scalars().all()
+    return {_ensure_uuid(row) for row in rows if _ensure_uuid(row)}
+
+
+def _unique_file_domains(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    seen: dict[uuid.UUID, dict[str, Any]] = {}
+    for row in rows:
+        domain_id = _ensure_uuid(row.get("data_domain_id"))
+        domain_key = row.get("data_domain_key") or DEFAULT_DATA_DOMAIN_KEY
+        if domain_id is None:
+            continue
+        if domain_id not in seen:
+            seen[domain_id] = {"id": domain_id, "key": domain_key}
+    return list(seen.values())
+
+
+def _ensure_default_domain_binding(session: Session, actor_id: uuid.UUID) -> uuid.UUID | None:
+    default_domain = _load_data_domain_by_key(session, DEFAULT_DATA_DOMAIN_KEY)
+    if not default_domain:
+        return None
+    domain_id = _ensure_uuid(default_domain.get("id"))
+    if not domain_id:
+        return None
+    existing = (
+        session.execute(
+            sa.select(models.data_domain_access.c.id).where(
+                models.data_domain_access.c.actor_id == actor_id,
+                models.data_domain_access.c.data_domain_id == domain_id,
+            )
+        )
+        .scalars()
+        .first()
+    )
+    if existing:
+        return None
+    access_id = uuid.uuid4()
+    session.execute(
+        sa.insert(models.data_domain_access).values(
+            id=access_id,
+            actor_id=actor_id,
+            data_domain_id=domain_id,
+            effect=DATA_DOMAIN_ALLOW_EFFECT,
+        )
+    )
+    return access_id
+
+
+def _load_actor_display_map(session: Session, actor_ids: Iterable[uuid.UUID]) -> dict[uuid.UUID, Mapping[str, Any]]:
+    ids = [actor_id for actor_id in {_ensure_uuid(value) for value in actor_ids} if actor_id]
+    if not ids:
+        return {}
+    stmt = sa.select(
+        models.actors.c.actor_id,
+        models.actors.c.actor_type,
+        models.actors.c.display_name,
+    ).where(models.actors.c.actor_id.in_(ids))
+    rows = session.execute(stmt).mappings().all()
+    return {_ensure_uuid(row["actor_id"]): row for row in rows if _ensure_uuid(row["actor_id"])}  # type: ignore[index]
+
+
+def _load_domain_map(session: Session, domain_ids: Iterable[uuid.UUID]) -> dict[uuid.UUID, Mapping[str, Any]]:
+    return _load_data_domains_by_ids(session, domain_ids)
+
+
+def _record_data_domain_event(
+    action: str,
+    *,
+    actor_id: str,
+    trace_id: str,
+    file_ids: Iterable[str],
+    domains: Iterable[Mapping[str, Any]],
+) -> None:
+    session: Session = SessionLocal()
+    try:
+        session.execute(
+            sa.insert(models.audit_log).values(
+                tenant_id=CHAT_FILE_TENANT_ID,
+                actor=actor_id,
+                action=action,
+                obj_type="chat_file",
+                obj_id=trace_id,
+                data={
+                    "actor_id": actor_id,
+                    "file_ids": list(file_ids),
+                    "domains": [domain.get("key") for domain in domains],
+                },
+            )
+        )
+        session.commit()
+    except Exception:  # pragma: no cover - diagnostics
+        session.rollback()
+        logger.exception("data_domain_audit_failed", action=action)
+    finally:
+        session.close()
+
+
+def _serialize_data_domain(row: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "id": str(row.get("id")),
+        "key": row.get("key"),
+        "description": row.get("description"),
+        "created_at": _serialize_timestamp(row.get("created_at")),
+        "actor_count": int(row.get("actor_count") or 0),
+    }
+
+
+def _serialize_data_domain_access(row: Mapping[str, Any]) -> dict[str, Any]:
+    actor = row.get("actor") or {}
+    domain = row.get("domain") or {}
+    return {
+        "id": str(row.get("id")),
+        "actor_id": str(row.get("actor_id")),
+        "actor_display_name": actor.get("display_name"),
+        "actor_type": actor.get("actor_type"),
+        "data_domain_id": str(row.get("data_domain_id")),
+        "data_domain_key": domain.get("key"),
+        "data_domain_description": domain.get("description"),
+        "effect": row.get("effect"),
+        "created_at": _serialize_timestamp(row.get("created_at")),
+    }
+
+
+def _get_data_access_row(session: Session, access_id: uuid.UUID) -> Mapping[str, Any] | None:
+    stmt = sa.select(
+        models.data_domain_access.c.id,
+        models.data_domain_access.c.actor_id,
+        models.data_domain_access.c.data_domain_id,
+        models.data_domain_access.c.effect,
+        models.data_domain_access.c.created_at,
+    ).where(models.data_domain_access.c.id == access_id)
+    row = session.execute(stmt).mappings().first()
+    if not row:
+        return None
+    actor_map = _load_actor_display_map(session, [_ensure_uuid(row.get("actor_id"))])
+    domain_map = _load_domain_map(session, [_ensure_uuid(row.get("data_domain_id"))])
+    enriched = dict(row)
+    enriched["actor"] = actor_map.get(_ensure_uuid(row.get("actor_id")))
+    enriched["domain"] = domain_map.get(_ensure_uuid(row.get("data_domain_id")))
+    return enriched
+
+
+def _get_data_access_id(session: Session, actor_id: uuid.UUID, domain_id: uuid.UUID) -> uuid.UUID | None:
+    row = (
+        session.execute(
+            sa.select(models.data_domain_access.c.id).where(
+                models.data_domain_access.c.actor_id == actor_id,
+                models.data_domain_access.c.data_domain_id == domain_id,
+            )
+        )
+        .scalars()
+        .first()
+    )
+    return _ensure_uuid(row)
+
 def _admin_error(status_code: int, reason: str, *, error: str) -> JSONResponse:
     return JSONResponse(status_code=status_code, content={"ok": False, "error": error, "reason": reason})
 
@@ -873,6 +1113,33 @@ class AdminToolPermissionUpdate(BaseModel):
     def _effect(cls, value: str) -> str:
         normalized = (value or "").strip().lower()
         if normalized not in _ADMIN_EFFECT_VALUES:
+            raise ValueError("invalid_effect")
+        return normalized
+
+
+class DataDomainCreate(BaseModel):
+    key: str
+    description: str | None = None
+
+    @field_validator("key")
+    @classmethod
+    def _domain_key(cls, value: str) -> str:
+        normalized = _normalize_data_domain_key(value)
+        if not normalized:
+            raise ValueError("domain_key_required")
+        return normalized
+
+
+class DataDomainAccessCreate(BaseModel):
+    actor_id: uuid.UUID
+    data_domain_id: uuid.UUID
+    effect: str = DATA_DOMAIN_ALLOW_EFFECT
+
+    @field_validator("effect")
+    @classmethod
+    def _effect(cls, value: str) -> str:
+        normalized = (value or "").strip().lower()
+        if normalized != DATA_DOMAIN_ALLOW_EFFECT:
             raise ValueError("invalid_effect")
         return normalized
 
@@ -1344,6 +1611,8 @@ def _ops_page_context(
     pipelines: list[dict[str, Any]] | None = None,
     job_routes: list[dict[str, Any]] | None = None,
     policies: list[dict[str, Any]] | None = None,
+    data_domains: list[dict[str, Any]] | None = None,
+    data_domain_access: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     return {
         "summary": summary,
@@ -1356,6 +1625,8 @@ def _ops_page_context(
         "pipelines": pipelines or [],
         "job_routes": job_routes or [],
         "policies": policies or [],
+        "data_domains": data_domains or [],
+        "data_domain_access": data_domain_access or [],
     }
 
 
@@ -1399,6 +1670,67 @@ def _fetch_policies_overview() -> list[dict[str, Any]]:
         )
         rows = session.execute(stmt).mappings().all()
         return [_serialize_policy(row) for row in rows]
+    finally:
+        session.close()
+
+
+def _fetch_data_domains_overview() -> list[dict[str, Any]]:
+    session: Session = SessionLocal()
+    try:
+        rows = (
+            session.execute(
+                sa.select(
+                    models.data_domains.c.id,
+                    models.data_domains.c.key,
+                    models.data_domains.c.description,
+                    models.data_domains.c.created_at,
+                ).order_by(models.data_domains.c.key.asc())
+            )
+            .mappings()
+            .all()
+        )
+        access_rows = session.execute(sa.select(models.data_domain_access.c.data_domain_id)).scalars().all()
+        counts: dict[uuid.UUID, int] = {}
+        for domain_id in access_rows:
+            domain_uuid = _ensure_uuid(domain_id)
+            if not domain_uuid:
+                continue
+            counts[domain_uuid] = counts.get(domain_uuid, 0) + 1
+        payload: list[dict[str, Any]] = []
+        for row in rows:
+            enriched = dict(row)
+            domain_uuid = _ensure_uuid(row.get("id"))
+            enriched["actor_count"] = counts.get(domain_uuid, 0)
+            payload.append(_serialize_data_domain(enriched))
+        return payload
+    finally:
+        session.close()
+
+
+def _fetch_data_access_overview(limit: int = 10) -> list[dict[str, Any]]:
+    session: Session = SessionLocal()
+    try:
+        stmt = (
+            sa.select(
+                models.data_domain_access.c.id,
+                models.data_domain_access.c.actor_id,
+                models.data_domain_access.c.data_domain_id,
+                models.data_domain_access.c.effect,
+                models.data_domain_access.c.created_at,
+            )
+            .order_by(models.data_domain_access.c.created_at.desc())
+            .limit(limit)
+        )
+        rows = session.execute(stmt).mappings().all()
+        actor_map = _load_actor_display_map(session, [_ensure_uuid(row.get("actor_id")) for row in rows])
+        domain_map = _load_domain_map(session, [_ensure_uuid(row.get("data_domain_id")) for row in rows])
+        payload: list[dict[str, Any]] = []
+        for row in rows:
+            enriched = dict(row)
+            enriched["actor"] = actor_map.get(_ensure_uuid(row.get("actor_id")))
+            enriched["domain"] = domain_map.get(_ensure_uuid(row.get("data_domain_id")))
+            payload.append(_serialize_data_domain_access(enriched))
+        return payload
     finally:
         session.close()
 
@@ -1575,6 +1907,7 @@ async def admin_create_actor(request: Request, payload: AdminActorCreate):
                 display_name=display_name,
             )
         )
+        default_binding_id = _ensure_default_domain_binding(session, actor_id)
         _record_admin_audit(
             session,
             admin_actor=admin_actor,
@@ -1587,6 +1920,18 @@ async def admin_create_actor(request: Request, payload: AdminActorCreate):
                 "display_name": display_name,
             },
         )
+        if default_binding_id:
+            _record_admin_audit(
+                session,
+                admin_actor=admin_actor,
+                action="data_domain_access_granted",
+                obj_type="data_domain_access",
+                obj_id=str(default_binding_id),
+                data={
+                    "actor_id": str(actor_id),
+                    "data_domain_key": DEFAULT_DATA_DOMAIN_KEY,
+                },
+            )
         session.commit()
         actor_row = _get_actor_row(session, actor_id)
     except Exception:  # pragma: no cover - defensive
@@ -1845,6 +2190,216 @@ async def admin_delete_tool_permission(permission_id: int, request: Request):
     except Exception:  # pragma: no cover - defensive
         session.rollback()  # pragma: no cover
         raise  # pragma: no cover
+    finally:
+        session.close()
+    return _admin_ok(deleted=True)
+
+
+@app.get("/admin/data-domains")
+async def admin_list_data_domains(request: Request):
+    ensure_admin(request)
+    session: Session = SessionLocal()
+    try:
+        rows = (
+            session.execute(
+                sa.select(
+                    models.data_domains.c.id,
+                    models.data_domains.c.key,
+                    models.data_domains.c.description,
+                    models.data_domains.c.created_at,
+                ).order_by(models.data_domains.c.key.asc())
+            )
+            .mappings()
+            .all()
+        )
+        access_rows = session.execute(sa.select(models.data_domain_access.c.data_domain_id)).scalars().all()
+        counts: dict[uuid.UUID, int] = {}
+        for domain_id in access_rows:
+            domain_uuid = _ensure_uuid(domain_id)
+            if not domain_uuid:
+                continue
+            counts[domain_uuid] = counts.get(domain_uuid, 0) + 1
+        items: list[dict[str, Any]] = []
+        for row in rows:
+            enriched = dict(row)
+            domain_uuid = _ensure_uuid(row.get("id"))
+            enriched["actor_count"] = counts.get(domain_uuid, 0)
+            items.append(_serialize_data_domain(enriched))
+        return _admin_ok(items=items)
+    finally:
+        session.close()
+
+
+@app.post("/admin/data-domains")
+async def admin_create_data_domain(request: Request, payload: DataDomainCreate):
+    ensure_admin(request)
+    admin_actor = _admin_actor(request)
+    domain_id = uuid.uuid4()
+    created_at = datetime.now(timezone.utc)
+    session: Session = SessionLocal()
+    try:
+        session.execute(
+            sa.insert(models.data_domains).values(
+                id=domain_id,
+                key=payload.key,
+                description=payload.description,
+                created_at=created_at,
+            )
+        )
+        _record_admin_audit(
+            session,
+            admin_actor=admin_actor,
+            action="data_domain_created",
+            obj_type="data_domain",
+            obj_id=str(domain_id),
+            data={
+                "data_domain_id": str(domain_id),
+                "key": payload.key,
+                "description": payload.description,
+            },
+        )
+        session.commit()
+    except sa_exc.IntegrityError:
+        session.rollback()
+        return _admin_error(409, "data_domain_exists", error="conflict")
+    finally:
+        session.close()
+    created_row = {
+        "id": domain_id,
+        "key": payload.key,
+        "description": payload.description,
+        "created_at": created_at,
+        "actor_count": 0,
+    }
+    return _admin_ok(domain=_serialize_data_domain(created_row))
+
+
+@app.get("/admin/data-access")
+async def admin_list_data_access(
+    request: Request,
+    actor_id: str | None = Query(default=None),
+    data_domain_id: str | None = Query(default=None),
+    limit: int = Query(default=_ADMIN_LIMIT_DEFAULT, ge=1, le=_ADMIN_LIMIT_MAX),
+    offset: int = Query(default=0, ge=0),
+):
+    ensure_admin(request)
+    actor_uuid = None
+    domain_uuid = None
+    if actor_id:
+        try:
+            actor_uuid = uuid.UUID(actor_id)
+        except ValueError:
+            return _admin_error(400, "invalid_actor_id", error="bad_request")
+    if data_domain_id:
+        try:
+            domain_uuid = uuid.UUID(data_domain_id)
+        except ValueError:
+            return _admin_error(400, "invalid_data_domain_id", error="bad_request")
+    session: Session = SessionLocal()
+    try:
+        stmt = (
+            sa.select(
+                models.data_domain_access.c.id,
+                models.data_domain_access.c.actor_id,
+                models.data_domain_access.c.data_domain_id,
+                models.data_domain_access.c.effect,
+                models.data_domain_access.c.created_at,
+            )
+            .order_by(models.data_domain_access.c.created_at.desc())
+            .limit(limit)
+            .offset(offset)
+        )
+        if actor_uuid:
+            stmt = stmt.where(models.data_domain_access.c.actor_id == actor_uuid)
+        if domain_uuid:
+            stmt = stmt.where(models.data_domain_access.c.data_domain_id == domain_uuid)
+        rows = session.execute(stmt).mappings().all()
+        actor_map = _load_actor_display_map(session, [_ensure_uuid(row.get("actor_id")) for row in rows])
+        domain_map = _load_domain_map(session, [_ensure_uuid(row.get("data_domain_id")) for row in rows])
+        items: list[dict[str, Any]] = []
+        for row in rows:
+            enriched = dict(row)
+            enriched["actor"] = actor_map.get(_ensure_uuid(row.get("actor_id")))
+            enriched["domain"] = domain_map.get(_ensure_uuid(row.get("data_domain_id")))
+            items.append(_serialize_data_domain_access(enriched))
+        return _admin_ok(items=items)
+    finally:
+        session.close()
+
+
+@app.post("/admin/data-access")
+async def admin_upsert_data_access(request: Request, payload: DataDomainAccessCreate):
+    ensure_admin(request)
+    admin_actor = _admin_actor(request)
+    session: Session = SessionLocal()
+    access_id = uuid.uuid4()
+    action = "data_domain_access_granted"
+    try:
+        existing_id = _get_data_access_id(session, payload.actor_id, payload.data_domain_id)
+        if existing_id:
+            session.execute(
+                sa.update(models.data_domain_access)
+                .where(models.data_domain_access.c.id == existing_id)
+                .values(effect=payload.effect)
+            )
+            access_id = existing_id
+            action = "data_domain_access_updated"
+        else:
+            session.execute(
+                sa.insert(models.data_domain_access).values(
+                    id=access_id,
+                    actor_id=payload.actor_id,
+                    data_domain_id=payload.data_domain_id,
+                    effect=payload.effect,
+                )
+            )
+        _record_admin_audit(
+            session,
+            admin_actor=admin_actor,
+            action=action,
+            obj_type="data_domain_access",
+            obj_id=str(access_id),
+            data={
+                "actor_id": str(payload.actor_id),
+                "data_domain_id": str(payload.data_domain_id),
+                "effect": payload.effect,
+            },
+        )
+        session.commit()
+        access_row = _get_data_access_row(session, access_id)
+    finally:
+        session.close()
+    if not access_row:
+        return _admin_error(404, "data_domain_access_missing", error="not_found")
+    return _admin_ok(access=_serialize_data_domain_access(access_row))
+
+
+@app.delete("/admin/data-access/{access_id}")
+async def admin_delete_data_access(access_id: str, request: Request):
+    ensure_admin(request)
+    admin_actor = _admin_actor(request)
+    try:
+        access_uuid = uuid.UUID(access_id)
+    except ValueError:
+        return _admin_error(400, "invalid_access_id", error="bad_request")
+    session: Session = SessionLocal()
+    try:
+        access_row = _get_data_access_row(session, access_uuid)
+        if not access_row:
+            return _admin_error(404, "data_domain_access_not_found", error="not_found")
+        session.execute(sa.delete(models.data_domain_access).where(models.data_domain_access.c.id == access_uuid))
+        _record_admin_audit(
+            session,
+            admin_actor=admin_actor,
+            action="data_domain_access_revoked",
+            obj_type="data_domain_access",
+            obj_id=str(access_uuid),
+            data={
+                "actor_id": str(access_row.get("actor_id")),
+                "data_domain_id": str(access_row.get("data_domain_id")),
+            },
+        )
+        session.commit()
     finally:
         session.close()
     return _admin_ok(deleted=True)
@@ -2370,7 +2925,17 @@ async def ops_page(request: Request) -> HTMLResponse:
     pipelines = _fetch_pipelines_overview()
     job_routes = _fetch_job_routes_overview()
     policies = _fetch_policies_overview()
-    context = _ops_page_context(summary, form, pipelines=pipelines, job_routes=job_routes, policies=policies)
+    data_domains = _fetch_data_domains_overview()
+    data_access = _fetch_data_access_overview()
+    context = _ops_page_context(
+        summary,
+        form,
+        pipelines=pipelines,
+        job_routes=job_routes,
+        policies=policies,
+        data_domains=data_domains,
+        data_domain_access=data_access,
+    )
     return templates.TemplateResponse(request, "ops.html", context)
 
 
@@ -2418,6 +2983,8 @@ async def ops_batch_requeue(
     pipelines = _fetch_pipelines_overview()
     job_routes = _fetch_job_routes_overview()
     policies = _fetch_policies_overview()
+    data_domains = _fetch_data_domains_overview()
+    data_access = _fetch_data_access_overview()
     context = _ops_page_context(
         summary,
         form,
@@ -2427,6 +2994,8 @@ async def ops_batch_requeue(
         pipelines=pipelines,
         job_routes=job_routes,
         policies=policies,
+        data_domains=data_domains,
+        data_domain_access=data_access,
     )
     return templates.TemplateResponse(request, "ops.html", context)
 
@@ -2478,6 +3047,8 @@ async def ops_activate_policy(
     pipelines = _fetch_pipelines_overview()
     job_routes = _fetch_job_routes_overview()
     policies = _fetch_policies_overview()
+    data_domains = _fetch_data_domains_overview()
+    data_access = _fetch_data_access_overview()
     context = _ops_page_context(
         summary,
         form,
@@ -2487,6 +3058,8 @@ async def ops_activate_policy(
         pipelines=pipelines,
         job_routes=job_routes,
         policies=policies,
+        data_domains=data_domains,
+        data_domain_access=data_access,
     )
     return templates.TemplateResponse(request, "ops.html", context)
 
@@ -2833,13 +3406,15 @@ def _fetch_chat_file_rows(session: Session, attachment_ids: list[str]) -> dict[s
                     models.chat_files.c.vet_status,
                     models.chat_files.c.vet_reason,
                     models.chat_files.c.original_name,
+                    models.chat_files.c.data_domain_id,
                 ).where(models.chat_files.c.id == file_uuid)
             )
             .mappings()
             .first()
         )
         if row:
-            results[str(row["id"])] = row
+            results[str(row["id"])] = dict(row)
+    _populate_data_domain_fields(session, results.values())
     return results
 
 
@@ -2859,13 +3434,15 @@ def _select_chat_files_for_tools(session: Session, file_ids: list[uuid.UUID]) ->
                     models.chat_files.c.size_bytes,
                     models.chat_files.c.vet_status,
                     models.chat_files.c.vet_reason,
+                    models.chat_files.c.data_domain_id,
                 ).where(models.chat_files.c.id == file_id)
             )
             .mappings()
             .first()
         )
         if row:
-            rows.append(row)
+            rows.append(dict(row))
+    _populate_data_domain_fields(session, rows)
     return rows
 
 
@@ -2887,6 +3464,20 @@ def _chat_file_guard_response(
     if extra:
         payload.update(extra)
     return JSONResponse(status_code=status_code, content=payload)
+
+
+def _chat_data_access_denied_response(trace_id: str, domains: Iterable[Mapping[str, Any]]) -> JSONResponse:
+    domain_keys = [domain.get("key") for domain in domains]
+    payload = {
+        "ok": False,
+        "blocked": True,
+        "reason": DATA_DOMAIN_DENIED_REASON,
+        "error": DATA_DOMAIN_DENIED_REASON,
+        "message": CHAT_FILE_DOMAIN_DENIED_MESSAGE,
+        "trace_id": trace_id,
+        "domains": domain_keys,
+    }
+    return JSONResponse(status_code=200, content=payload)
 
 
 @app.post("/auth/login")
@@ -2917,6 +3508,8 @@ async def auth_login(payload: AuthLoginRequest) -> JSONResponse:
 async def chat_upload(
     current_user: AuthenticatedUser = Depends(ensure_user),
     file: UploadFile | None = File(None),
+    data_domain_key: str = Form(DEFAULT_DATA_DOMAIN_KEY),
+    data_domain_key_override: str | None = Query(default=None),
 ) -> JSONResponse:
     if file is None:
         raise HTTPException(status_code=400, detail="file_required")
@@ -2929,6 +3522,7 @@ async def chat_upload(
     file_id = uuid.uuid4()
     stored_name = f"{file_id}_{filename}"
     target_path = CHAT_UPLOAD_DIR / stored_name
+    domain_key = _normalize_data_domain_key(data_domain_key_override or data_domain_key)
     try:
         target_path.write_bytes(contents)
     except OSError as exc:
@@ -2936,10 +3530,17 @@ async def chat_upload(
         raise HTTPException(status_code=500, detail="upload_failed") from exc
     session: Session = SessionLocal()
     try:
+        domain_row = _load_data_domain_by_key(session, domain_key)
+        if not domain_row:
+            raise HTTPException(status_code=400, detail="invalid_data_domain")
+        domain_id = _ensure_uuid(domain_row.get("id"))
+        if not domain_id:
+            raise HTTPException(status_code=400, detail="invalid_data_domain")
         session.execute(
             sa.insert(models.chat_files).values(
                 id=file_id,
                 owner_actor_id=uuid.UUID(current_user.actor_id),
+                data_domain_id=domain_id,
                 original_name=filename,
                 stored_path=str(target_path),
                 mime_type=mime_type,
@@ -2962,8 +3563,9 @@ async def chat_upload(
         file_id=str(file_id),
         path=str(target_path),
         vet_status="uploaded",
+        data_domain=domain_key,
     )
-    return JSONResponse({"ok": True, "file_id": str(file_id), "vet_status": "uploaded"})
+    return JSONResponse({"ok": True, "file_id": str(file_id), "vet_status": "uploaded", "data_domain_key": domain_key})
 
 
 @app.post("/chat/send")
@@ -2971,12 +3573,35 @@ async def chat_send(
     payload: ChatSendRequest,
     current_user: AuthenticatedUser = Depends(ensure_user),
 ) -> JSONResponse:
+    trace_id = str(uuid.uuid4())
+    attachments: list[str] = []
+    attachment_rows: dict[str, Mapping[str, Any]] = {}
+    missing_domains: list[dict[str, Any]] = []
+    file_domains: list[dict[str, Any]] = []
     session: Session = SessionLocal()
     try:
         attachments = _ensure_owned_attachments(session, payload.attachment_ids, current_user.actor_id)
         attachment_rows = _fetch_chat_file_rows(session, attachments)
+        if attachments:
+            file_domains = _unique_file_domains(attachment_rows.values())
+            actor_uuid = uuid.UUID(current_user.actor_id)
+            allowed = _actor_domain_access_ids(session, actor_uuid)
+            missing_domains = [
+                domain
+                for domain in file_domains
+                if _ensure_uuid(domain.get("id")) not in allowed
+            ]
     finally:
         session.close()
+    if missing_domains:
+        _record_data_domain_event(
+            "data_domain_access_denied",
+            actor_id=current_user.actor_id,
+            trace_id=trace_id,
+            file_ids=attachments,
+            domains=missing_domains,
+        )
+        return _chat_data_access_denied_response(trace_id, missing_domains)
     if attachments:
         logger.debug(
             "chat_send_attachment_statuses",
@@ -3027,6 +3652,14 @@ async def chat_send(
                 message=CHAT_FILE_PENDING_MESSAGE,
                 extra={"pending_ids": [str(row["id"]) for row in pending]},
             )
+        if file_domains:
+            _record_data_domain_event(
+                "data_domain_access_granted",
+                actor_id=current_user.actor_id,
+                trace_id=trace_id,
+                file_ids=attachments,
+                domains=file_domains,
+            )
         job_type = CHAT_FILE_ANALYSIS_JOB_TYPE
         tenant_id = CHAT_FILE_TENANT_ID
         request_payload = {
@@ -3034,8 +3667,8 @@ async def chat_send(
             "file_ids": attachments,
             "actor": actor_payload,
             "user_metadata": user_metadata,
+            "file_domains": [domain.get("key") for domain in file_domains],
         }
-    trace_id = str(uuid.uuid4())
     body = {
         "job_type": job_type,
         "trace_id": trace_id,
@@ -3099,6 +3732,8 @@ def _serialize_chat_file(row: Mapping[str, Any]) -> dict[str, Any]:
         "size_bytes": row.get("size_bytes"),
         "vet_status": row.get("vet_status"),
         "vet_reason": row.get("vet_reason"),
+        "data_domain_id": str(row.get("data_domain_id")) if row.get("data_domain_id") else None,
+        "data_domain_key": row.get("data_domain_key"),
     }
 
 
