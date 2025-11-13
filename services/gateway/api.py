@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hmac
 import json
 import os
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Mapping
 from urllib.parse import urlencode
 
 import mimetypes
@@ -59,6 +60,15 @@ SVAROK_URL = os.getenv("SVAROK_URL", "http://svarok:80").rstrip("/")
 SVAROK_TIMEOUT = float(os.getenv("GATEWAY_SVAROK_TIMEOUT", "5"))
 ADMIN_TOKEN = os.getenv("ADMIN_TOKEN", "dev-admin")
 OPS_ACTOR_ID = os.getenv("OPS_ACTOR_ID", "ops-admin")
+SVAROK_ADMIN_TOKEN = os.getenv("SVAROK_ADMIN_TOKEN", "dev-admin-token")
+ADMIN_AUDIT_ACTOR = os.getenv("SVAROK_ADMIN_ACTOR_ID", "admin:token")
+ADMIN_AUDIT_TENANT = os.getenv("SVAROK_ADMIN_TENANT", "ops")
+_ADMIN_TOKEN_HEADER = "X-Admin-Token"
+_ADMIN_FORBIDDEN_RESPONSE = {"ok": False, "error": "forbidden", "reason": "invalid_admin_token"}
+_ADMIN_ALLOWED_ACTOR_TYPES = {"human", "service", "integration", "ops", "app"}
+_ADMIN_LIMIT_DEFAULT = 100
+_ADMIN_LIMIT_MAX = 500
+_ADMIN_EFFECT_VALUES = {"allow", "deny"}
 
 _BASE_DIR = Path(__file__).resolve().parent
 _UI_DIR = _BASE_DIR / "ui"
@@ -67,6 +77,30 @@ app.mount("/ui/static", StaticFiles(directory=str(_UI_DIR / "static")), name="ui
 
 _ingest_counter = Counter("ingest_requests_total", "Total ingest requests", ["service"])
 _gateway_counter = _ingest_counter.labels(service="gateway")
+
+
+class AdminAuthError(Exception):
+    """Raised when an admin endpoint is accessed without a valid token."""
+
+
+def ensure_admin(request: Request) -> None:
+    """Validate the admin token and store the admin actor on the request."""
+    expected = (SVAROK_ADMIN_TOKEN or "").strip()
+    provided = (request.headers.get(_ADMIN_TOKEN_HEADER) or "").strip()
+    if not expected or not provided or not hmac.compare_digest(provided, expected):
+        logger.warning("admin_auth_failed", token_present=bool(provided))
+        raise AdminAuthError()
+    request.state.admin_actor = ADMIN_AUDIT_ACTOR
+
+
+def _admin_actor(request: Request) -> str:
+    actor = getattr(request.state, "admin_actor", None)
+    return actor or ADMIN_AUDIT_ACTOR
+
+
+@app.exception_handler(AdminAuthError)
+async def _handle_admin_auth_error(request: Request, exc: AdminAuthError) -> JSONResponse:  # noqa: ARG001
+    return JSONResponse(status_code=403, content=_ADMIN_FORBIDDEN_RESPONSE)
 
 
 class TokenBucketLimiter:
@@ -183,6 +217,222 @@ class IngestResponse(BaseModel):
     trace_id: str
     status: str
 
+
+def _normalize_actor_type(value: str) -> str:
+    normalized = (value or "").strip().lower()
+    if normalized not in _ADMIN_ALLOWED_ACTOR_TYPES:
+        raise ValueError("invalid_actor_type")
+    return normalized
+
+
+def _normalize_tool_name(value: str) -> str:
+    normalized = (value or "").strip()
+    if not normalized:
+        raise ValueError("tool_name_required")
+    return normalized
+
+
+def _normalize_job_type(value: str) -> str:
+    normalized = (value or "").strip()
+    if not normalized:
+        raise ValueError("job_type_required")
+    return normalized
+
+
+def _clean_display_name(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    return cleaned or None
+
+
+def _serialize_timestamp(value: Any) -> str | None:
+    if not value:
+        return None
+    if isinstance(value, datetime):
+        return value.isoformat()
+    return str(value)
+
+
+def _serialize_actor(row: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "actor_id": str(row.get("actor_id")),
+        "actor_type": row.get("actor_type"),
+        "display_name": row.get("display_name"),
+        "created_at": _serialize_timestamp(row.get("created_at")),
+    }
+
+
+def _serialize_permission(row: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "id": row.get("id"),
+        "actor_id": str(row.get("actor_id")),
+        "tool_name": row.get("tool_name"),
+        "effect": row.get("effect"),
+        "created_at": _serialize_timestamp(row.get("created_at")),
+    }
+
+
+def _serialize_job_route(row: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "job_type": row.get("job_type"),
+        "tool_name": row.get("tool_name"),
+        "enabled": bool(row.get("enabled")),
+        "created_at": _serialize_timestamp(row.get("created_at")),
+        "updated_at": _serialize_timestamp(row.get("updated_at")),
+    }
+
+
+def _admin_error(status_code: int, reason: str, *, error: str) -> JSONResponse:
+    return JSONResponse(status_code=status_code, content={"ok": False, "error": error, "reason": reason})
+
+
+def _admin_ok(**payload: Any) -> dict[str, Any]:
+    body = {"ok": True}
+    body.update(payload)
+    return body
+
+
+def _record_admin_audit(
+    session: Session,
+    *,
+    admin_actor: str,
+    action: str,
+    obj_type: str,
+    obj_id: str,
+    data: dict[str, Any],
+) -> None:
+    payload = dict(data)
+    payload["admin_actor"] = admin_actor
+    session.execute(
+        sa.insert(models.audit_log).values(
+            tenant_id=ADMIN_AUDIT_TENANT,
+            actor=admin_actor,
+            action=action,
+            obj_type=obj_type,
+            obj_id=obj_id,
+            data=payload,
+        )
+    )
+
+
+def _get_actor_row(session: Session, actor_id: uuid.UUID) -> Mapping[str, Any] | None:
+    stmt = sa.select(
+        models.actors.c.actor_id,
+        models.actors.c.actor_type,
+        models.actors.c.display_name,
+        models.actors.c.created_at,
+    ).where(models.actors.c.actor_id == actor_id)
+    return session.execute(stmt).mappings().first()
+
+
+def _get_permission_row(session: Session, permission_id: int) -> Mapping[str, Any] | None:
+    stmt = sa.select(
+        models.tool_permissions.c.id,
+        models.tool_permissions.c.actor_id,
+        models.tool_permissions.c.tool_name,
+        models.tool_permissions.c.effect,
+        models.tool_permissions.c.created_at,
+    ).where(models.tool_permissions.c.id == permission_id)
+    return session.execute(stmt).mappings().first()
+
+
+def _get_job_route_row(session: Session, job_type: str) -> Mapping[str, Any] | None:
+    stmt = sa.select(
+        models.job_tool_router.c.job_type,
+        models.job_tool_router.c.tool_name,
+        models.job_tool_router.c.enabled,
+        models.job_tool_router.c.created_at,
+        models.job_tool_router.c.updated_at,
+    ).where(models.job_tool_router.c.job_type == job_type)
+    return session.execute(stmt).mappings().first()
+
+
+def _tool_exists(session: Session, tool_name: str) -> bool:
+    stmt = sa.select(models.tools.c.name).where(models.tools.c.name == tool_name)
+    row = session.execute(stmt).first()
+    return row is not None
+
+
+class AdminActorCreate(BaseModel):
+    actor_type: str
+    display_name: str | None = None
+
+    @field_validator("actor_type")
+    @classmethod
+    def _actor_type(cls, value: str) -> str:
+        return _normalize_actor_type(value)
+
+
+class AdminActorUpdate(BaseModel):
+    actor_type: str | None = None
+    display_name: str | None = None
+
+    @field_validator("actor_type")
+    @classmethod
+    def _actor_type(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _normalize_actor_type(value)
+
+
+class AdminToolPermissionCreate(BaseModel):
+    actor_id: uuid.UUID
+    tool_name: str
+    effect: str
+
+    @field_validator("tool_name")
+    @classmethod
+    def _tool_name(cls, value: str) -> str:
+        return _normalize_tool_name(value)
+
+    @field_validator("effect")
+    @classmethod
+    def _effect(cls, value: str) -> str:
+        normalized = (value or "").strip().lower()
+        if normalized not in _ADMIN_EFFECT_VALUES:
+            raise ValueError("invalid_effect")
+        return normalized
+
+
+class AdminToolPermissionUpdate(BaseModel):
+    effect: str
+
+    @field_validator("effect")
+    @classmethod
+    def _effect(cls, value: str) -> str:
+        normalized = (value or "").strip().lower()
+        if normalized not in _ADMIN_EFFECT_VALUES:
+            raise ValueError("invalid_effect")
+        return normalized
+
+
+class AdminJobRouteCreate(BaseModel):
+    job_type: str
+    tool_name: str
+    enabled: bool = True
+
+    @field_validator("job_type")
+    @classmethod
+    def _job_type(cls, value: str) -> str:
+        return _normalize_job_type(value)
+
+    @field_validator("tool_name")
+    @classmethod
+    def _tool_name(cls, value: str) -> str:
+        return _normalize_tool_name(value)
+
+
+class AdminJobRouteUpdate(BaseModel):
+    tool_name: str | None = None
+    enabled: bool | None = None
+
+    @field_validator("tool_name")
+    @classmethod
+    def _tool_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _normalize_tool_name(value)
 
 def _fallback_actor_id(tenant_id: str, source: str) -> str:
     normalized_tenant = tenant_id.strip() or "tenant"
@@ -695,6 +945,512 @@ def _load_replay_payload(trace_id: str) -> tuple[dict[str, Any] | None, list[dic
             }
         )
     return doc_payload, event_payload
+
+
+@app.get("/admin/actors")
+async def admin_list_actors(
+    request: Request,
+    actor_type: str | None = Query(default=None),
+    limit: int = Query(default=_ADMIN_LIMIT_DEFAULT, ge=1, le=_ADMIN_LIMIT_MAX),
+    offset: int = Query(default=0, ge=0),
+):
+    ensure_admin(request)
+    normalized_type: str | None = None
+    if actor_type:
+        try:
+            normalized_type = _normalize_actor_type(actor_type)
+        except ValueError:
+            return _admin_error(400, "invalid_actor_type", error="bad_request")
+    session: Session = SessionLocal()
+    try:
+        stmt = (
+            sa.select(
+                models.actors.c.actor_id,
+                models.actors.c.actor_type,
+                models.actors.c.display_name,
+                models.actors.c.created_at,
+            )
+            .order_by(models.actors.c.created_at.desc())
+            .limit(limit)
+            .offset(offset)
+        )
+        if normalized_type:
+            stmt = stmt.where(models.actors.c.actor_type == normalized_type)
+        rows = session.execute(stmt).mappings().all()
+        items = [_serialize_actor(row) for row in rows]
+        return _admin_ok(items=items)
+    finally:
+        session.close()
+
+
+@app.post("/admin/actors")
+async def admin_create_actor(request: Request, payload: AdminActorCreate):
+    ensure_admin(request)
+    admin_actor = _admin_actor(request)
+    actor_id = uuid.uuid4()
+    display_name = _clean_display_name(payload.display_name)
+    session: Session = SessionLocal()
+    try:
+        session.execute(
+            sa.insert(models.actors).values(
+                actor_id=actor_id,
+                actor_type=payload.actor_type,
+                display_name=display_name,
+            )
+        )
+        _record_admin_audit(
+            session,
+            admin_actor=admin_actor,
+            action="admin_actor_created",
+            obj_type="actor",
+            obj_id=str(actor_id),
+            data={
+                "actor_id": str(actor_id),
+                "actor_type": payload.actor_type,
+                "display_name": display_name,
+            },
+        )
+        session.commit()
+        actor_row = _get_actor_row(session, actor_id)
+    except Exception:  # pragma: no cover - defensive
+        session.rollback()  # pragma: no cover
+        raise  # pragma: no cover
+    finally:
+        session.close()
+    if not actor_row:
+        return _admin_error(500, "actor_not_created", error="internal_error")
+    return _admin_ok(actor=_serialize_actor(actor_row))
+
+
+@app.get("/admin/actors/{actor_id}")
+async def admin_get_actor(actor_id: uuid.UUID, request: Request):
+    ensure_admin(request)
+    session: Session = SessionLocal()
+    try:
+        actor_row = _get_actor_row(session, actor_id)
+    finally:
+        session.close()
+    if not actor_row:
+        return _admin_error(404, "actor_not_found", error="not_found")
+    return _admin_ok(actor=_serialize_actor(actor_row))
+
+
+@app.patch("/admin/actors/{actor_id}")
+async def admin_update_actor(actor_id: uuid.UUID, request: Request, payload: AdminActorUpdate):
+    ensure_admin(request)
+    admin_actor = _admin_actor(request)
+    session: Session = SessionLocal()
+    try:
+        actor_row = _get_actor_row(session, actor_id)
+        if not actor_row:
+            return _admin_error(404, "actor_not_found", error="not_found")
+        updates: dict[str, Any] = {}
+        if payload.actor_type is not None:
+            updates["actor_type"] = payload.actor_type
+        if payload.display_name is not None:
+            updates["display_name"] = _clean_display_name(payload.display_name)
+        if not updates:
+            return _admin_error(400, "no_fields_to_update", error="bad_request")
+        session.execute(sa.update(models.actors).where(models.actors.c.actor_id == actor_id).values(**updates))
+        _record_admin_audit(
+            session,
+            admin_actor=admin_actor,
+            action="admin_actor_updated",
+            obj_type="actor",
+            obj_id=str(actor_id),
+            data={"actor_id": str(actor_id), "changes": updates},
+        )
+        session.commit()
+        updated_row = _get_actor_row(session, actor_id)
+    except Exception:  # pragma: no cover - defensive
+        session.rollback()  # pragma: no cover
+        raise  # pragma: no cover
+    finally:
+        session.close()
+    if not updated_row:
+        return _admin_error(404, "actor_not_found", error="not_found")
+    return _admin_ok(actor=_serialize_actor(updated_row))
+
+
+@app.delete("/admin/actors/{actor_id}")
+async def admin_delete_actor(actor_id: uuid.UUID, request: Request):
+    ensure_admin(request)
+    admin_actor = _admin_actor(request)
+    session: Session = SessionLocal()
+    try:
+        actor_row = _get_actor_row(session, actor_id)
+        if not actor_row:
+            return _admin_error(404, "actor_not_found", error="not_found")
+        result = session.execute(sa.delete(models.actors).where(models.actors.c.actor_id == actor_id))
+        if result.rowcount == 0:
+            session.rollback()
+            return _admin_error(404, "actor_not_found", error="not_found")
+        _record_admin_audit(
+            session,
+            admin_actor=admin_actor,
+            action="admin_actor_deleted",
+            obj_type="actor",
+            obj_id=str(actor_id),
+            data={"actor_id": str(actor_id)},
+        )
+        session.commit()
+    except Exception:  # pragma: no cover - defensive
+        session.rollback()  # pragma: no cover
+        raise  # pragma: no cover
+    finally:
+        session.close()
+    return _admin_ok(deleted=True)
+
+
+@app.get("/admin/tool-permissions")
+async def admin_list_tool_permissions(
+    request: Request,
+    actor_id: uuid.UUID | None = Query(default=None),
+    tool_name: str | None = Query(default=None),
+):
+    ensure_admin(request)
+    normalized_tool: str | None = None
+    if tool_name:
+        try:
+            normalized_tool = _normalize_tool_name(tool_name)
+        except ValueError:
+            return _admin_error(400, "invalid_tool_name", error="bad_request")
+    session: Session = SessionLocal()
+    try:
+        stmt = sa.select(
+            models.tool_permissions.c.id,
+            models.tool_permissions.c.actor_id,
+            models.tool_permissions.c.tool_name,
+            models.tool_permissions.c.effect,
+            models.tool_permissions.c.created_at,
+        ).order_by(models.tool_permissions.c.id.desc())
+        if actor_id:
+            stmt = stmt.where(models.tool_permissions.c.actor_id == actor_id)
+        if normalized_tool:
+            stmt = stmt.where(models.tool_permissions.c.tool_name == normalized_tool)
+        rows = session.execute(stmt).mappings().all()
+        items = [_serialize_permission(row) for row in rows]
+        return _admin_ok(items=items)
+    finally:
+        session.close()
+
+
+@app.post("/admin/tool-permissions")
+async def admin_create_tool_permission(request: Request, payload: AdminToolPermissionCreate):
+    ensure_admin(request)
+    admin_actor = _admin_actor(request)
+    session: Session = SessionLocal()
+    permission_row: Mapping[str, Any] | None = None
+    try:
+        actor_row = _get_actor_row(session, payload.actor_id)
+        if not actor_row:
+            return _admin_error(404, "actor_not_found", error="not_found")
+        if not _tool_exists(session, payload.tool_name):
+            return _admin_error(404, "tool_not_found", error="not_found")
+        existing = (
+            session.execute(
+                sa.select(models.tool_permissions.c.id).where(
+                    sa.and_(
+                        models.tool_permissions.c.actor_id == payload.actor_id,
+                        models.tool_permissions.c.tool_name == payload.tool_name,
+                    )
+                )
+            )
+            .mappings()
+            .first()
+        )
+        if existing:
+            return _admin_error(409, "permission_exists", error="conflict")
+        session.execute(
+            sa.insert(models.tool_permissions).values(
+                actor_id=payload.actor_id,
+                tool_name=payload.tool_name,
+                effect=payload.effect,
+            )
+        )
+        permission_row = (
+            session.execute(
+                sa.select(
+                    models.tool_permissions.c.id,
+                    models.tool_permissions.c.actor_id,
+                    models.tool_permissions.c.tool_name,
+                    models.tool_permissions.c.effect,
+                    models.tool_permissions.c.created_at,
+                )
+                .where(
+                    sa.and_(
+                        models.tool_permissions.c.actor_id == payload.actor_id,
+                        models.tool_permissions.c.tool_name == payload.tool_name,
+                    )
+                )
+                .order_by(models.tool_permissions.c.id.desc())
+                .limit(1)
+            )
+            .mappings()
+            .first()
+        )
+        if permission_row:
+            _record_admin_audit(
+                session,
+                admin_actor=admin_actor,
+                action="admin_tool_permission_created",
+                obj_type="tool_permission",
+                obj_id=str(permission_row["id"]),
+                data=_serialize_permission(permission_row),
+            )
+        session.commit()
+    except Exception:  # pragma: no cover - defensive
+        session.rollback()  # pragma: no cover
+        raise  # pragma: no cover
+    finally:
+        session.close()
+    if not permission_row:
+        return _admin_error(500, "permission_not_created", error="internal_error")
+    return _admin_ok(permission=_serialize_permission(permission_row))
+
+
+@app.patch("/admin/tool-permissions/{permission_id}")
+async def admin_update_tool_permission(permission_id: int, request: Request, payload: AdminToolPermissionUpdate):
+    ensure_admin(request)
+    admin_actor = _admin_actor(request)
+    session: Session = SessionLocal()
+    try:
+        permission_row = _get_permission_row(session, permission_id)
+        if not permission_row:
+            return _admin_error(404, "permission_not_found", error="not_found")
+        session.execute(
+            sa.update(models.tool_permissions)
+            .where(models.tool_permissions.c.id == permission_id)
+            .values(effect=payload.effect)
+        )
+        _record_admin_audit(
+            session,
+            admin_actor=admin_actor,
+            action="admin_tool_permission_updated",
+            obj_type="tool_permission",
+            obj_id=str(permission_id),
+            data={"id": permission_id, "effect": payload.effect},
+        )
+        session.commit()
+        updated_row = _get_permission_row(session, permission_id)
+    except Exception:  # pragma: no cover - defensive
+        session.rollback()  # pragma: no cover
+        raise  # pragma: no cover
+    finally:
+        session.close()
+    if not updated_row:
+        return _admin_error(404, "permission_not_found", error="not_found")
+    return _admin_ok(permission=_serialize_permission(updated_row))
+
+
+@app.delete("/admin/tool-permissions/{permission_id}")
+async def admin_delete_tool_permission(permission_id: int, request: Request):
+    ensure_admin(request)
+    admin_actor = _admin_actor(request)
+    session: Session = SessionLocal()
+    try:
+        permission_row = _get_permission_row(session, permission_id)
+        if not permission_row:
+            return _admin_error(404, "permission_not_found", error="not_found")
+        result = session.execute(sa.delete(models.tool_permissions).where(models.tool_permissions.c.id == permission_id))
+        if result.rowcount == 0:
+            session.rollback()
+            return _admin_error(404, "permission_not_found", error="not_found")
+        _record_admin_audit(
+            session,
+            admin_actor=admin_actor,
+            action="admin_tool_permission_deleted",
+            obj_type="tool_permission",
+            obj_id=str(permission_id),
+            data={"id": permission_id},
+        )
+        session.commit()
+    except Exception:  # pragma: no cover - defensive
+        session.rollback()  # pragma: no cover
+        raise  # pragma: no cover
+    finally:
+        session.close()
+    return _admin_ok(deleted=True)
+
+
+@app.get("/admin/job-routes")
+async def admin_list_job_routes(
+    request: Request,
+    job_type: str | None = Query(default=None),
+    tool_name: str | None = Query(default=None),
+):
+    ensure_admin(request)
+    normalized_job: str | None = None
+    normalized_tool: str | None = None
+    if job_type:
+        try:
+            normalized_job = _normalize_job_type(job_type)
+        except ValueError:
+            return _admin_error(400, "invalid_job_type", error="bad_request")
+    if tool_name:
+        try:
+            normalized_tool = _normalize_tool_name(tool_name)
+        except ValueError:
+            return _admin_error(400, "invalid_tool_name", error="bad_request")
+    session: Session = SessionLocal()
+    try:
+        stmt = sa.select(
+            models.job_tool_router.c.job_type,
+            models.job_tool_router.c.tool_name,
+            models.job_tool_router.c.enabled,
+            models.job_tool_router.c.created_at,
+            models.job_tool_router.c.updated_at,
+        ).order_by(models.job_tool_router.c.job_type.asc())
+        if normalized_job:
+            stmt = stmt.where(models.job_tool_router.c.job_type == normalized_job)
+        if normalized_tool:
+            stmt = stmt.where(models.job_tool_router.c.tool_name == normalized_tool)
+        rows = session.execute(stmt).mappings().all()
+        items = [_serialize_job_route(row) for row in rows]
+        return _admin_ok(items=items)
+    finally:
+        session.close()
+
+
+@app.post("/admin/job-routes")
+async def admin_create_job_route(request: Request, payload: AdminJobRouteCreate):
+    ensure_admin(request)
+    admin_actor = _admin_actor(request)
+    session: Session = SessionLocal()
+    job_type_value = _normalize_job_type(payload.job_type)
+    route_row: Mapping[str, Any] | None = None
+    try:
+        existing = _get_job_route_row(session, job_type_value)
+        if existing:
+            return _admin_error(409, "route_exists", error="conflict")
+        if not _tool_exists(session, payload.tool_name):
+            return _admin_error(404, "tool_not_found", error="not_found")
+        session.execute(
+            sa.insert(models.job_tool_router).values(
+                job_type=job_type_value,
+                tool_name=payload.tool_name,
+                enabled=payload.enabled,
+            )
+        )
+        route_row = _get_job_route_row(session, job_type_value)
+        if route_row:
+            _record_admin_audit(
+                session,
+                admin_actor=admin_actor,
+                action="admin_job_route_created",
+                obj_type="job_route",
+                obj_id=job_type_value,
+                data=_serialize_job_route(route_row),
+            )
+        session.commit()
+    except Exception:  # pragma: no cover - defensive
+        session.rollback()  # pragma: no cover
+        raise  # pragma: no cover
+    finally:
+        session.close()
+    if not route_row:
+        return _admin_error(500, "route_not_created", error="internal_error")
+    return _admin_ok(route=_serialize_job_route(route_row))
+
+
+@app.patch("/admin/job-routes/{job_type}")
+async def admin_update_job_route(job_type: str, request: Request, payload: AdminJobRouteUpdate):
+    ensure_admin(request)
+    admin_actor = _admin_actor(request)
+    job_type_value = _normalize_job_type(job_type)
+    session: Session = SessionLocal()
+    try:
+        route_row = _get_job_route_row(session, job_type_value)
+        if not route_row:
+            return _admin_error(404, "route_not_found", error="not_found")
+        updates: dict[str, Any] = {}
+        if payload.tool_name is not None:
+            if not _tool_exists(session, payload.tool_name):
+                return _admin_error(404, "tool_not_found", error="not_found")
+            updates["tool_name"] = payload.tool_name
+        if payload.enabled is not None:
+            updates["enabled"] = payload.enabled
+        if not updates:
+            return _admin_error(400, "no_fields_to_update", error="bad_request")
+        timestamp = datetime.now(timezone.utc)
+        db_updates = dict(updates)
+        db_updates["updated_at"] = timestamp
+        session.execute(
+            sa.update(models.job_tool_router)
+            .where(models.job_tool_router.c.job_type == job_type_value)
+            .values(**db_updates)
+        )
+        audit_changes = dict(updates)
+        audit_changes["updated_at"] = timestamp.isoformat()
+        _record_admin_audit(
+            session,
+            admin_actor=admin_actor,
+            action="admin_job_route_updated",
+            obj_type="job_route",
+            obj_id=job_type_value,
+            data={"job_type": job_type_value, "changes": audit_changes},
+        )
+        session.commit()
+        updated_row = _get_job_route_row(session, job_type_value)
+    except Exception:  # pragma: no cover - defensive
+        session.rollback()  # pragma: no cover
+        raise  # pragma: no cover
+    finally:
+        session.close()
+    if not updated_row:
+        return _admin_error(404, "route_not_found", error="not_found")
+    return _admin_ok(route=_serialize_job_route(updated_row))
+
+
+@app.delete("/admin/job-routes/{job_type}")
+async def admin_delete_job_route(job_type: str, request: Request):
+    ensure_admin(request)
+    admin_actor = _admin_actor(request)
+    job_type_value = _normalize_job_type(job_type)
+    session: Session = SessionLocal()
+    try:
+        route_row = _get_job_route_row(session, job_type_value)
+        if not route_row:
+            return _admin_error(404, "route_not_found", error="not_found")
+        result = session.execute(
+            sa.delete(models.job_tool_router).where(models.job_tool_router.c.job_type == job_type_value)
+        )
+        if result.rowcount == 0:
+            session.rollback()
+            return _admin_error(404, "route_not_found", error="not_found")
+        _record_admin_audit(
+            session,
+            admin_actor=admin_actor,
+            action="admin_job_route_deleted",
+            obj_type="job_route",
+            obj_id=job_type_value,
+            data={"job_type": job_type_value},
+        )
+        session.commit()
+    except Exception:  # pragma: no cover - defensive
+        session.rollback()  # pragma: no cover
+        raise  # pragma: no cover
+    finally:
+        session.close()
+    return _admin_ok(deleted=True)
+
+
+@app.get("/admin/health")
+async def admin_health(request: Request):
+    ensure_admin(request)
+    session: Session = SessionLocal()
+    tools_count = 0
+    try:
+        session.execute(sa.text("SELECT 1"))
+        tools = session.execute(sa.select(models.tools.c.name)).all()
+        tools_count = len(tools)
+    except Exception as exc:  # pragma: no cover - diagnostics
+        logger.error("admin_health_failed", error=str(exc))
+        session.rollback()  # pragma: no cover
+        return _admin_error(503, "db_unavailable", error="unavailable")
+    finally:
+        session.close()
+    return _admin_ok(db="up", tools_count=tools_count)
 
 
 @app.get("/health", response_model=HealthResponse)

@@ -44,6 +44,7 @@ class InMemoryDB:
     actors: dict[str, dict[str, Any]] = field(default_factory=dict)
     tool_permissions: list[dict[str, Any]] = field(default_factory=list)
     job_tool_router: dict[str, dict[str, Any]] = field(default_factory=dict)
+    tools: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def session_factory(self) -> "FakeSession":
         return FakeSession(self)
@@ -306,6 +307,8 @@ class FakeSession:
             return self._handle_insert(statement)
         if isinstance(statement, dml.Update):
             return self._handle_update(statement)
+        if isinstance(statement, dml.Delete):
+            return self._handle_delete(statement)
         if isinstance(statement, selectable.Select):
             return self._handle_select(statement)
         if isinstance(statement, sa.sql.elements.TextClause):
@@ -365,6 +368,20 @@ class FakeSession:
             if isinstance(actor_id, str):
                 entry["actor_id"] = uuid.UUID(actor_id)
             self._store.tool_permissions.append(entry)
+        elif table == "job_tool_router":
+            entry = values.copy()
+            entry.setdefault("created_at", datetime.now(timezone.utc))
+            entry.setdefault("updated_at", datetime.now(timezone.utc))
+            job_type = entry.get("job_type")
+            if job_type:
+                self._store.job_tool_router[job_type] = entry
+        elif table == "tools":
+            entry = values.copy()
+            entry.setdefault("created_at", datetime.now(timezone.utc))
+            entry.setdefault("updated_at", datetime.now(timezone.utc))
+            name = entry.get("name")
+            if name:
+                self._store.tools[name] = entry
         return FakeResult([])
 
     def _handle_update(self, statement: dml.Update) -> FakeResult:
@@ -373,6 +390,12 @@ class FakeSession:
             records = list(self._store.documents.values())
         elif table == "jobs":
             records = self._store.jobs
+        elif table == "actors":
+            records = list(self._store.actors.values())
+        elif table == "tool_permissions":
+            records = self._store.tool_permissions
+        elif table == "job_tool_router":
+            records = list(self._store.job_tool_router.values())
         else:
             return FakeResult([])
         target = _where_value(statement.whereclause)
@@ -392,6 +415,35 @@ class FakeSession:
         if table == "jobs":
             _hydrate_job_entry(record)
         return FakeResult([], rowcount=1)
+
+    def _handle_delete(self, statement: dml.Delete) -> FakeResult:
+        table = statement.table.name
+        target = _where_value(statement.whereclause)
+        if not target:
+            return FakeResult([], rowcount=0)
+        column, value = target
+        removed = 0
+        if table == "actors":
+            keys_to_remove = [key for key, row in self._store.actors.items() if row.get(column) == value]
+            for key in keys_to_remove:
+                self._store.actors.pop(key, None)
+                removed += 1
+        elif table == "tool_permissions":
+            remaining: list[dict[str, Any]] = []
+            for entry in self._store.tool_permissions:
+                if entry.get(column) == value:
+                    removed += 1
+                    continue
+                remaining.append(entry)
+            self._store.tool_permissions = remaining
+        elif table == "job_tool_router":
+            job_type = value if column == "job_type" else None
+            if job_type and job_type in self._store.job_tool_router:
+                self._store.job_tool_router.pop(job_type, None)
+                removed = 1
+        else:
+            return FakeResult([], rowcount=0)
+        return FakeResult([], rowcount=removed)
 
     def _handle_select(self, statement: selectable.Select) -> FakeResult:
         froms = statement.get_final_froms()
@@ -415,6 +467,10 @@ class FakeSession:
             rows = list(self._store.actors.values())
         elif table == "tool_permissions":
             rows = list(self._store.tool_permissions)
+        elif table == "job_tool_router":
+            rows = list(self._store.job_tool_router.values())
+        elif table == "tools":
+            rows = list(self._store.tools.values())
         else:
             rows = []
         criteria = getattr(statement, "_where_criteria", [])
@@ -467,6 +523,17 @@ def in_memory_db(monkeypatch: pytest.MonkeyPatch) -> InMemoryDB:
     monkeypatch.setattr(toolgate_main, "job_router", job_router_stub)
     setattr(store, "tool_registry", registry_stub)
     setattr(store, "job_router", job_router_stub)
+    for tool in registry_stub.records.values():
+        timestamp = datetime.now(timezone.utc)
+        store.tools[tool.name] = {
+            "name": tool.name,
+            "description": tool.description,
+            "endpoint_url": tool.endpoint_url,
+            "http_method": tool.http_method,
+            "enabled": True,
+            "created_at": timestamp,
+            "updated_at": timestamp,
+        }
     store.actors[str(DEMO_ACTOR_ID)] = {
         "actor_id": DEMO_ACTOR_ID,
         "actor_type": "service",

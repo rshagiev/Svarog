@@ -23,6 +23,15 @@ _AUDIT_ACTIONS: tuple[str, ...] = (
     "job_route_started",
     "job_route_resolved",
     "job_route_failed",
+    "admin_actor_created",
+    "admin_actor_updated",
+    "admin_actor_deleted",
+    "admin_tool_permission_created",
+    "admin_tool_permission_updated",
+    "admin_tool_permission_deleted",
+    "admin_job_route_created",
+    "admin_job_route_updated",
+    "admin_job_route_deleted",
 )
 
 

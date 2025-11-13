@@ -58,26 +58,38 @@ curl -X POST $TOOLGATE_URL/v1/execute \
 4. Следите за `/status` → `calls_ok`, `calls_err`, `p95_ms`.
 
 ## Как выдать права инструменту актору
-1. Определите UUID актора (например `Demo Admin` → `64656d6f-2d61-646d-696e-000000000000`).
-2. Добавьте строку в `tool_permissions`:
-   ```sql
-   INSERT INTO tool_permissions (actor_id, tool_name, effect)
-   VALUES ('<uuid>', 'leshiy_vet', 'allow');
-   ```
-3. Для deny используйте `effect = 'deny'`. UNIQUE(actor_id, tool_name) гарантирует одно правило на пару.
-4. Изменения вступают в силу мгновенно — TOOL-GATE перечитывает права перед каждым вызовом.
+Начиная с Ops Surface v1 используйте Gateway admin API (SQL — только fallback):
+
+```bash
+curl -X POST "$GATEWAY_URL/admin/tool-permissions" \
+  -H "X-Admin-Token: ${SVAROK_ADMIN_TOKEN:-dev-admin-token}" \
+  -H "Content-Type: application/json" \
+  -d '{"actor_id":"<uuid>", "tool_name":"leshiy_vet", "effect":"allow"}'
+```
+
+- `effect` может быть `allow` или `deny`. Уникальность `(actor_id, tool_name)` гарантируется API → 409 на дубль.
+- Изменения мгновенные: TOOL-GATE перечитывает права перед каждым вызовом инструмента.
+- SQL fallback:
+  ```sql
+  INSERT INTO tool_permissions (actor_id, tool_name, effect)
+  VALUES ('<uuid>', 'leshiy_vet', 'allow');
+  ```
 
 ## Как перенастроить `job_type` на другой инструмент
-1. Проверить текущее сопоставление:
-   ```sql
-   SELECT job_type, tool_name, enabled, updated_at
-   FROM job_tool_router
-   WHERE job_type = 'leshiy_vet';
-   ```
-2. Обновить целевой инструмент (и при необходимости отключить запись):
-   ```sql
-   UPDATE job_tool_router
-   SET tool_name = 'new_tool', updated_at = now()
-   WHERE job_type = 'leshiy_vet';
-   ```
-3. TOOL-GATE не кэширует job router, поэтому изменения вступают в силу сразу. Для полной остановки джоба установите `enabled = FALSE`.
+Рекомендуемый путь — admin API Gateway:
+
+```bash
+curl -X PATCH "$GATEWAY_URL/admin/job-routes/leshiy_vet" \
+  -H "X-Admin-Token: ${SVAROK_ADMIN_TOKEN:-dev-admin-token}" \
+  -H "Content-Type: application/json" \
+  -d '{"tool_name":"new_tool","enabled":true}'
+```
+
+- `GET /admin/job-routes?job_type=leshiy_vet` вернёт текущий mapping, `DELETE` полностью уберёт запись.
+- TOOL-GATE не кэширует job router, поэтому изменения вступают в силу сразу (можно временно `enabled=false`).
+- SQL fallback:
+  ```sql
+  UPDATE job_tool_router
+  SET tool_name = 'new_tool', updated_at = now()
+  WHERE job_type = 'leshiy_vet';
+  ```

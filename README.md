@@ -20,6 +20,7 @@ PG-first монорепозиторий Сварок. Мини-стек: Python 
 | `MAX_PENDING_PER_TENANT` | лимит pending+leased задач на арендатора перед постановкой job | `100` |
 | `MAX_PENDING_GLOBAL` | глобальный лимит pending задач | `10000` |
 | `ADMIN_TOKEN` | токен для Ops API (`X-Admin-Token`) | `dev-admin` |
+| `SVAROK_ADMIN_TOKEN` | токен для Gateway `/admin/*` (Ops Surface) | `dev-admin-token` |
 | `HEARTBEAT_SECONDS` | интервал продления lease воркером | `10` |
 | `LEASE_SECONDS` | длительность lease (используется воркерами и heartbeat) | `30` |
 | `WORKER_ACTOR_ID` | UUID актора (service identity) для вызовов TOOL-GATE | `64656d6f-2d61-646d-696e-000000000000` |
@@ -60,6 +61,17 @@ curl -H "X-Admin-Token: dev-admin" \
 ```
 
 Подробный сценарий описан в `docs/runbooks/backpressure_triage.md`.
+
+## Operations / Admin API
+
+- Gateway предоставляет `/admin/actors`, `/admin/tool-permissions`, `/admin/job-routes`, `/admin/health`. Все ручки требуют `X-Admin-Token: ${SVAROK_ADMIN_TOKEN}` (по умолчанию `dev-admin-token`).
+- Типовой ops-flow:
+  1. `POST /admin/actors` — создаёт service/human/integration-актора, UUID генерируется на стороне Gateway.
+  2. `POST /admin/tool-permissions` — выдаёт `allow/deny` на зарегистрированный инструмент (конфликты → 409, `PATCH` обновляет effect).
+  3. `POST/PATCH /admin/job-routes` — настраивает `job_type → tool_name`, можно временно отключить запись флагом `enabled`.
+  4. `GET /admin/health` — быстрый ping БД и счётчик зарегистрированных tools.
+- Каждая операция пишет `admin_*` событие в `audit_log`, так что действия видны в существующих дашбордах.
+- Runbook с примерами curl и fallback SQL: `docs/runbooks/svarok_ops.md` (Gateway) и `docs/runbooks/toolgate_ops.md` (TOOL-GATE).
 
 ## Тестовое покрытие
 
