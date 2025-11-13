@@ -33,5 +33,9 @@ async def test_chat_page_contains_console_placeholders(gateway_client, user_fact
     assert 'class="chat-domain-badges"' in html
     assert 'id="chat-messages"' in html
     assert 'id="chat-upload-form"' in html
+    assert "chat-console-shell" in html
+    assert "chat-console-sidebar" in html
+    assert 'id="chat-sessions"' in html
+    assert 'id="chat-new-session-btn"' in html
     assert 'message-banner--guard_passed' in html or 'chat-banner-stack' in html
     assert 'Trace' in html

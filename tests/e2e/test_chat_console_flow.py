@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import uuid
-
 import pytest
 
 from services.gateway import api as gateway_api
@@ -47,10 +45,18 @@ async def test_chat_console_flow(  # noqa: PLR0913
     grant_domain_access(actor_id=accountant["actor_id"], domain_key="accounting")
     accountant_token = await _login(gateway_client, accountant["username"], accountant["password"])
 
+    accountant_session = await gateway_client.post(
+        "/chat/sessions",
+        headers={"Authorization": f"Bearer {accountant_token}"},
+        json={"title": "Console flow"},
+    )
+    assert accountant_session.status_code == 201
+    accountant_session_id = accountant_session.json()["session"]["id"]
+
     upload_response = await gateway_client.post(
         "/chat/upload",
         headers={"Authorization": f"Bearer {accountant_token}"},
-        data={"data_domain_key": "accounting"},
+        data={"data_domain_key": "accounting", "session_id": accountant_session_id},
         files={"file": ("report.txt", b"numbers", "text/plain")},
     )
     assert upload_response.status_code == 200
@@ -60,7 +66,7 @@ async def test_chat_console_flow(  # noqa: PLR0913
 
     send_response = await gateway_client.post(
         "/chat/send",
-        json={"message": "Подготовь отчёт", "attachment_ids": [first_file_id]},
+        json={"message": "Подготовь отчёт", "attachment_ids": [first_file_id], "session_id": accountant_session_id},
         headers={"Authorization": f"Bearer {accountant_token}"},
     )
     assert send_response.status_code == 200
@@ -70,14 +76,31 @@ async def test_chat_console_flow(  # noqa: PLR0913
     trace_id = send_payload["trace_id"]
     replay_response = await svarok_client.get(f"/replay/{trace_id}")
     assert replay_response.status_code == 200
+    history_response = await gateway_client.get(
+        f"/chat/history?session_id={accountant_session_id}",
+        headers={"Authorization": f"Bearer {accountant_token}"},
+    )
+    assert history_response.status_code == 200
+    history_payload = history_response.json()
+    history_messages = history_payload["messages"]
+    assert history_messages
+    assert any(msg["chat_session_id"] == accountant_session_id for msg in history_messages)
 
     admin = user_factory(username="ops-demo", password="secret", actor_type="ops")
     admin_token = await _login(gateway_client, admin["username"], admin["password"])
 
+    admin_session = await gateway_client.post(
+        "/chat/sessions",
+        headers={"Authorization": f"Bearer {admin_token}"},
+        json={"title": "Ops guard"},
+    )
+    assert admin_session.status_code == 201
+    admin_session_id = admin_session.json()["session"]["id"]
+
     admin_upload = await gateway_client.post(
         "/chat/upload",
         headers={"Authorization": f"Bearer {admin_token}"},
-        data={"data_domain_key": "accounting"},
+        data={"data_domain_key": "accounting", "session_id": admin_session_id},
         files={"file": ("restricted.txt", b"secret", "text/plain")},
     )
     assert admin_upload.status_code == 200
@@ -87,7 +110,7 @@ async def test_chat_console_flow(  # noqa: PLR0913
 
     denied_response = await gateway_client.post(
         "/chat/send",
-        json={"message": "Покажи бухгалтерию", "attachment_ids": [admin_file_id]},
+        json={"message": "Покажи бухгалтерию", "attachment_ids": [admin_file_id], "session_id": admin_session_id},
         headers={"Authorization": f"Bearer {admin_token}"},
     )
     assert denied_response.status_code == 200
@@ -97,3 +120,11 @@ async def test_chat_console_flow(  # noqa: PLR0913
     denied_trace = denied_payload["trace_id"]
     denied_replay = await svarok_client.get(f"/replay/{denied_trace}")
     assert denied_replay.status_code == 200
+    denied_history = await gateway_client.get(
+        f"/chat/history?session_id={admin_session_id}",
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert denied_history.status_code == 200
+    denied_messages = denied_history.json()["messages"]
+    assert denied_messages
+    assert any(msg["chat_session_id"] == admin_session_id for msg in denied_messages)

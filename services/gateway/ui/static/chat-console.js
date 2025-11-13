@@ -5,6 +5,9 @@ const state = {
     files: [],
     messages: [],
     banners: [],
+    sessions: [],
+    currentSessionId: null,
+    sessionsEnabled: true,
 };
 
 const elements = {
@@ -27,6 +30,8 @@ const elements = {
     actorName: document.getElementById("chat-actor-name"),
     actorType: document.getElementById("chat-actor-type"),
     actorDomains: document.getElementById("chat-actor-domains"),
+    sessionsList: document.getElementById("chat-sessions"),
+    newSessionBtn: document.getElementById("chat-new-session-btn"),
 };
 
 function init() {
@@ -45,8 +50,9 @@ function bindEvents() {
     elements.logoutBtn?.addEventListener("click", handleLogout);
     elements.uploadForm?.addEventListener("submit", handleUpload);
     elements.sendForm?.addEventListener("submit", handleSend);
-    elements.refreshFilesBtn?.addEventListener("click", refreshHistory);
+    elements.refreshFilesBtn?.addEventListener("click", () => refreshHistory());
     elements.adminBtn?.addEventListener("click", () => window.open("/ops", "_blank"));
+    elements.newSessionBtn?.addEventListener("click", handleNewSession);
 }
 
 function showLogin() {
@@ -113,6 +119,13 @@ async function handleUpload(event) {
         return showError(elements.uploadError, "Выберите файл");
     }
     try {
+        let sessionId = null;
+        if (state.sessionsEnabled) {
+            sessionId = await ensureActiveSession();
+        }
+        if (sessionId) {
+            formData.set("session_id", sessionId);
+        }
         const response = await apiRequest("/chat/upload", {
             method: "POST",
             body: formData,
@@ -124,7 +137,10 @@ async function handleUpload(event) {
             "Файл загружен",
             response?.file?.vet_trace_id ? `Trace: ${response.file.vet_trace_id}` : "Отправлен в vet-пайплайн",
         );
-        await refreshHistory();
+        await refreshHistory({
+            sessionId,
+            allowFallback: !sessionId,
+        });
     } catch (error) {
         showError(elements.uploadError, error.message || "Не удалось загрузить файл");
     }
@@ -148,34 +164,83 @@ async function handleSend(event) {
         .map((value) => value.trim())
         .filter(Boolean);
     try {
+        let sessionId = null;
+        if (state.sessionsEnabled) {
+            sessionId = await ensureActiveSession();
+        }
+        const payload = { message, attachment_ids: attachmentIds };
+        if (sessionId) {
+            payload.session_id = sessionId;
+        }
         const response = await apiRequest("/chat/send", {
             method: "POST",
-            body: { message, attachment_ids: attachmentIds },
+            body: payload,
         });
         form.reset();
         const bannerType = response.blocked ? "error" : "success";
         const bannerText = response.blocked ? "Guard заблокировал ответ" : "Пайплайн завершён";
         addBanner(bannerType, bannerText, response.message?.slice(0, 120) || "");
-        await refreshHistory();
+        await refreshHistory({
+            sessionId,
+            allowFallback: !sessionId,
+        });
+        if (state.sessionsEnabled) {
+            loadSessions().catch(() => {
+                /* ignore background errors */
+            });
+        }
     } catch (error) {
         showError(elements.sendError, error.message || "Не удалось отправить сообщение");
     }
 }
 
+async function handleNewSession() {
+    if (!state.token) {
+        return addBanner("error", "Нужна авторизация", "Войдите, чтобы создать чат.");
+    }
+    if (!state.sessionsEnabled) {
+        return addBanner("warning", "Сессии недоступны", "Используем режим без списков чатов.");
+    }
+    try {
+        if (elements.newSessionBtn) {
+            elements.newSessionBtn.disabled = true;
+        }
+        const session = await createSessionRequest("New chat");
+        if (!session?.id) {
+            throw new Error("chat_session_create_failed");
+        }
+        state.sessions = [session, ...state.sessions.filter((item) => item.id !== session.id)];
+        renderSessions();
+        await selectSession(session.id);
+    } catch (error) {
+        addBanner("error", "Не удалось создать чат", error.message || "");
+    } finally {
+        if (elements.newSessionBtn) {
+            elements.newSessionBtn.disabled = !state.sessionsEnabled || !state.token;
+        }
+    }
+}
+
 async function refreshConsole() {
-    await Promise.all([loadProfile(), refreshHistory()]).catch((error) => {
+    await Promise.all([loadProfile(), initializeSessions()]).catch((error) => {
         addBanner("error", "Сессия недействительна", error.message || "Повторите вход");
         clearToken();
         showLogin();
     });
 }
 
-async function refreshHistory() {
+async function refreshHistory({ sessionId, allowFallback = false } = {}) {
     if (!state.token) {
         return;
     }
+    const activeSession = sessionId || state.currentSessionId;
+    const canFallback = allowFallback || !state.sessionsEnabled;
+    if (!activeSession && !canFallback) {
+        return;
+    }
+    const query = activeSession ? `?session_id=${encodeURIComponent(activeSession)}` : "";
     try {
-        const history = await apiRequest("/chat/history");
+        const history = await apiRequest(`/chat/history${query}`);
         state.messages = history.messages || [];
         state.files = history.files || [];
         renderFiles();
@@ -183,6 +248,125 @@ async function refreshHistory() {
     } catch (error) {
         addBanner("error", "Не удалось обновить историю", error.message || "");
     }
+}
+
+async function initializeSessions() {
+    if (!state.token) {
+        return;
+    }
+    if (!state.sessionsEnabled) {
+        await refreshHistory({ allowFallback: true });
+        return;
+    }
+    try {
+        const sessions = await loadSessions();
+        if (sessions.length) {
+            const hasCurrent = sessions.some((session) => session.id === state.currentSessionId);
+            const targetId = hasCurrent ? state.currentSessionId : sessions[0].id;
+            if (targetId) {
+                await selectSession(targetId);
+            }
+            return;
+        }
+        const created = await createSessionRequest("New chat");
+        if (created?.id) {
+            state.sessions = [created];
+            renderSessions();
+            await selectSession(created.id);
+            return;
+        }
+        addBanner("info", "Чаты отсутствуют", "Создайте новый чат, чтобы начать переписку.");
+    } catch (error) {
+        if (error?.status === 401) {
+            throw error;
+        }
+        const downgraded = disableSessionsFeature();
+        if (downgraded) {
+            addBanner("warning", "Списки чатов недоступны", error?.message || "Работаем без сессий.");
+        }
+        await refreshHistory({ allowFallback: true });
+    }
+}
+
+async function loadSessions() {
+    if (!state.token || !state.sessionsEnabled) {
+        return [];
+    }
+    const payload = await apiRequest("/chat/sessions");
+    const sessions = Array.isArray(payload.sessions) ? payload.sessions : [];
+    state.sessions = sessions.filter((session) => session && typeof session === "object" && session.id);
+    renderSessions();
+    return state.sessions;
+}
+
+async function ensureActiveSession() {
+    if (!state.token || !state.sessionsEnabled) {
+        return null;
+    }
+    if (state.currentSessionId) {
+        return state.currentSessionId;
+    }
+    try {
+        const sessions = state.sessions.length ? state.sessions : await loadSessions();
+        if (sessions.length) {
+            const firstId = sessions[0]?.id;
+            if (firstId) {
+                await selectSession(firstId);
+                return state.currentSessionId;
+            }
+        }
+        const created = await createSessionRequest("New chat");
+        if (created?.id) {
+            state.sessions = [created, ...state.sessions.filter((session) => session.id !== created.id)];
+            renderSessions();
+            await selectSession(created.id);
+            return state.currentSessionId;
+        }
+    } catch (error) {
+        if (error?.status === 401) {
+            throw error;
+        }
+        const downgraded = disableSessionsFeature();
+        if (downgraded) {
+            addBanner("warning", "Списки чатов недоступны", error?.message || "Работаем без сессий.");
+        }
+    }
+    return null;
+}
+
+async function selectSession(sessionId) {
+    if (!state.token || !state.sessionsEnabled || !sessionId) {
+        return;
+    }
+    const normalizedId = sessionId.toString();
+    if (state.currentSessionId === normalizedId) {
+        await refreshHistory({ sessionId: normalizedId });
+        return;
+    }
+    state.currentSessionId = normalizedId;
+    renderSessions();
+    renderMessagesPlaceholder("Загружаем историю выбранной сессии…");
+    await refreshHistory({ sessionId: normalizedId });
+}
+
+async function createSessionRequest(title = "New chat") {
+    if (!state.token) {
+        throw new Error("auth_required");
+    }
+    const payload = await apiRequest("/chat/sessions", {
+        method: "POST",
+        body: { title },
+    });
+    return payload.session;
+}
+
+function disableSessionsFeature() {
+    const wasEnabled = state.sessionsEnabled;
+    state.sessionsEnabled = false;
+    state.sessions = [];
+    state.currentSessionId = null;
+    renderSessions();
+    return wasEnabled;
 }
 
 async function loadProfile() {
@@ -216,6 +400,7 @@ async function apiRequest(path, { method = "GET", body, headers = {}, isForm = f
     if (!response.ok) {
         const message = (payload && payload.error) || payload?.detail || "request_failed";
         const error = new Error(message);
+        error.status = response.status;
         throw error;
     }
     return payload;
@@ -229,6 +414,14 @@ function setToken(token) {
 function clearToken() {
     state.token = null;
     localStorage.removeItem(TOKEN_KEY);
+    resetSessionState();
+}
+
+function resetSessionState() {
+    state.sessions = [];
+    state.currentSessionId = null;
+    state.sessionsEnabled = true;
+    renderSessions();
 }
 
 function renderProfile() {
@@ -288,6 +481,62 @@ function renderDomainOptions() {
         option.textContent = "generic";
         elements.domainSelect.appendChild(option);
     }
+}
+
+function renderSessions() {
+    if (!elements.sessionsList) {
+        return;
+    }
+    elements.sessionsList.innerHTML = "";
+    if (!state.sessionsEnabled) {
+        elements.sessionsList.innerHTML = '<p class="placeholder">Списки чатов недоступны. Работаем в режиме совместимости.</p>';
+        if (elements.newSessionBtn) {
+            elements.newSessionBtn.disabled = true;
+        }
+        return;
+    }
+    if (elements.newSessionBtn) {
+        elements.newSessionBtn.disabled = !state.token;
+    }
+    if (!state.sessions.length) {
+        const message = state.token
+            ? "Нет чатов. Создайте новый, чтобы начать."
+            : "Сессии появятся после входа.";
+        elements.sessionsList.innerHTML = `<p class="placeholder">${message}</p>`;
+        return;
+    }
+    state.sessions.forEach((session) => {
+        elements.sessionsList.appendChild(renderSessionItem(session));
+    });
+}
+
+function renderSessionItem(session) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "chat-session-item";
+    if (session.id === state.currentSessionId) {
+        button.classList.add("chat-session-item--active");
+    }
+    const title = document.createElement("p");
+    title.className = "chat-session-title";
+    const titleText = (session.title || "Новая сессия").toString();
+    title.textContent = titleText.length > 60 ? `${titleText.slice(0, 57)}…` : titleText;
+    const preview = document.createElement("p");
+    preview.className = "chat-session-preview";
+    const previewText = (session.preview || "Нет сообщений").toString();
+    preview.textContent = previewText.length > 80 ? `${previewText.slice(0, 77)}…` : previewText;
+    const meta = document.createElement("div");
+    meta.className = "chat-session-meta";
+    const updated = document.createElement("span");
+    updated.textContent = session.last_message_at ? formatDate(session.last_message_at) : "Обновлений нет";
+    meta.appendChild(updated);
+    button.append(title, preview, meta);
+    if (session.id) {
+        button.addEventListener("click", () => selectSession(session.id));
+    } else {
+        button.disabled = true;
+    }
+    return button;
 }
 
 function renderFiles() {
