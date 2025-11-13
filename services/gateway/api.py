@@ -10,7 +10,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
-from typing import Any, Iterable, Literal, Mapping
+from typing import Any, Iterable, Literal, Mapping, Sequence
 from urllib.parse import urlencode
 
 import mimetypes
@@ -259,6 +259,16 @@ def ensure_user(request: Request) -> AuthenticatedUser:
     )
     request.state.current_user = auth_user
     return auth_user
+
+
+def maybe_user(request: Request) -> AuthenticatedUser | None:
+    """Return the authenticated user if the Authorization header is present, otherwise None."""
+    if not request.headers.get("Authorization"):
+        return None
+    try:
+        return ensure_user(request)
+    except HTTPException:
+        return None
 
 
 def ensure_admin(request: Request) -> None:
@@ -1601,6 +1611,27 @@ def _event_data_payload(payload: dict[str, Any] | None) -> dict[str, Any]:
     return data
 
 
+def _summarize_actor_domains(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    summary: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        actor_id = row.get("actor_id")
+        if not actor_id:
+            continue
+        entry = summary.setdefault(
+            actor_id,
+            {
+                "actor_id": actor_id,
+                "actor_display_name": row.get("actor_display_name") or row.get("actor_id"),
+                "actor_type": row.get("actor_type"),
+                "domains": [],
+            },
+        )
+        domain_key = row.get("data_domain_key")
+        if domain_key and domain_key not in entry["domains"]:
+            entry["domains"].append(domain_key)
+    return list(summary.values())
+
+
 def _ops_page_context(
     summary: dict[str, Any] | None,
     form: dict[str, Any],
@@ -1627,6 +1658,7 @@ def _ops_page_context(
         "policies": policies or [],
         "data_domains": data_domains or [],
         "data_domain_access": data_domain_access or [],
+        "data_domain_access_summary": _summarize_actor_domains(data_domain_access or []),
     }
 
 
@@ -3357,6 +3389,124 @@ def _chat_actor_envelope(user: AuthenticatedUser, *, source: str = "web-chat") -
     }
 
 
+def _store_chat_message_entry(
+    *,
+    owner_actor_id: uuid.UUID,
+    role: str,
+    message_text: str,
+    trace_id: str | None,
+    attachments: Sequence[str] | None = None,
+    metadata: Mapping[str, Any] | None = None,
+) -> None:
+    payload = {
+        "id": uuid.uuid4(),
+        "owner_actor_id": owner_actor_id,
+        "role": role,
+        "message_text": message_text,
+        "attachments": [str(value) for value in (attachments or [])],
+        "metadata": dict(metadata or {}),
+        "trace_id": uuid.UUID(trace_id) if trace_id else None,
+    }
+    session: Session = SessionLocal()
+    try:
+        session.execute(sa.insert(models.chat_messages).values(**payload))
+        session.commit()
+    except Exception:  # pragma: no cover - diagnostics
+        session.rollback()
+        logger.exception("chat_message_store_failed", role=role)
+    finally:
+        session.close()
+
+
+def _record_chat_message_event(
+    action: str,
+    *,
+    actor_id: str,
+    trace_id: str,
+    data: Mapping[str, Any],
+) -> None:
+    session: Session = SessionLocal()
+    try:
+        session.execute(
+            sa.insert(models.audit_log).values(
+                tenant_id=CHAT_TENANT_ID,
+                actor=actor_id,
+                action=action,
+                obj_type="chat_message",
+                obj_id=trace_id,
+                data=dict(data),
+            )
+        )
+        session.commit()
+    except Exception:  # pragma: no cover - diagnostics
+        session.rollback()
+        logger.exception("chat_message_audit_failed", action=action)
+    finally:
+        session.close()
+
+
+def _chat_message_domains(domains: Iterable[Mapping[str, Any]]) -> list[str]:
+    seen: list[str] = []
+    for domain in domains:
+        key = (domain.get("key") or "").strip().lower()
+        if not key:
+            continue
+        if key not in seen:
+            seen.append(key)
+    return seen
+
+
+def _policy_metadata_from_payload(payload: Mapping[str, Any] | None) -> dict[str, Any]:
+    metadata: dict[str, Any] = {}
+    if not payload:
+        return metadata
+    for field in _POLICY_META_FIELDS:
+        value = payload.get(field)
+        if value is not None:
+            metadata[field] = value
+    return metadata
+
+
+def _complete_chat_message(
+    *,
+    owner_actor_id: uuid.UUID,
+    actor_id: str,
+    trace_id: str,
+    response_text: str,
+    blocked: bool,
+    reason: str | None,
+    attachments: Sequence[str],
+    domains: Sequence[str],
+    policy: Mapping[str, Any] | None = None,
+    banner: str | None = None,
+) -> None:
+    metadata: dict[str, Any] = {
+        "blocked": blocked,
+        "reason": reason,
+        "domains": list(domains),
+        "attachments": list(attachments),
+    }
+    if banner:
+        metadata["banner"] = banner
+    metadata.update(policy or {})
+    _store_chat_message_entry(
+        owner_actor_id=owner_actor_id,
+        role="assistant",
+        message_text=response_text,
+        trace_id=trace_id,
+        attachments=attachments,
+        metadata=metadata,
+    )
+    event_payload = dict(metadata)
+    event_payload["message_text"] = response_text
+    _record_chat_message_event(
+        "chat_message_finished",
+        actor_id=actor_id,
+        trace_id=trace_id,
+        data=event_payload,
+    )
+
+
 def _enqueue_chat_file_vet_job(session: Session, *, file_id: uuid.UUID, owner: AuthenticatedUser) -> str:
     now = datetime.now(timezone.utc)
     trace_id = uuid.uuid4()
@@ -3380,6 +3530,11 @@ def _enqueue_chat_file_vet_job(session: Session, *, file_id: uuid.UUID, owner: A
             attempts=0,
             created_at=now,
         )
+    )
+    session.execute(
+        sa.update(models.chat_files)
+        .where(models.chat_files.c.id == file_id)
+        .values(vet_trace_id=trace_id)
     )
     logger.info(
         "chat_file_vet_job_enqueued",
@@ -3406,7 +3561,15 @@ def _fetch_chat_file_rows(session: Session, attachment_ids: list[str]) -> dict[s
                     models.chat_files.c.vet_status,
                     models.chat_files.c.vet_reason,
                     models.chat_files.c.original_name,
+                    models.chat_files.c.mime_type,
+                    models.chat_files.c.size_bytes,
                     models.chat_files.c.data_domain_id,
+                    models.chat_files.c.vet_policy_key,
+                    models.chat_files.c.vet_policy_version,
+                    models.chat_files.c.vet_policy_version_id,
+                    models.chat_files.c.vet_policy_source,
+                    models.chat_files.c.vet_trace_id,
+                    models.chat_files.c.created_at,
                 ).where(models.chat_files.c.id == file_uuid)
             )
             .mappings()
@@ -3416,6 +3579,34 @@ def _fetch_chat_file_rows(session: Session, attachment_ids: list[str]) -> dict[s
             results[str(row["id"])] = dict(row)
     _populate_data_domain_fields(session, results.values())
     return results
+
+
+def _load_chat_files_for_owner(session: Session, actor_id: uuid.UUID) -> list[dict[str, Any]]:
+    rows = (
+        session.execute(
+            sa.select(
+                models.chat_files.c.id,
+                models.chat_files.c.original_name,
+                models.chat_files.c.mime_type,
+                models.chat_files.c.size_bytes,
+                models.chat_files.c.vet_status,
+                models.chat_files.c.vet_reason,
+                models.chat_files.c.data_domain_id,
+                models.chat_files.c.vet_policy_key,
+                models.chat_files.c.vet_policy_version,
+                models.chat_files.c.vet_policy_version_id,
+                models.chat_files.c.vet_policy_source,
+                models.chat_files.c.vet_trace_id,
+                models.chat_files.c.created_at,
+            )
+            .where(models.chat_files.c.owner_actor_id == actor_id)
+            .order_by(models.chat_files.c.created_at.desc())
+        )
+        .mappings()
+        .all()
+    )
+    _populate_data_domain_fields(session, rows)
+    return [dict(row) for row in rows]
 
 
 def _select_chat_files_for_tools(session: Session, file_ids: list[uuid.UUID]) -> list[Mapping[str, Any]]:
@@ -3504,6 +3695,75 @@ async def auth_login(payload: AuthLoginRequest) -> JSONResponse:
     return JSONResponse({"ok": True, "access_token": token, "token_type": "bearer"})
 
 
+@app.get("/chat/profile")
+async def chat_profile(current_user: AuthenticatedUser = Depends(ensure_user)) -> JSONResponse:
+    actor_uuid = uuid.UUID(current_user.actor_id)
+    session: Session = SessionLocal()
+    try:
+        actor_row = _get_actor_row(session, actor_uuid)
+        domain_stmt = (
+            sa.select(
+                models.data_domain_access.c.data_domain_id.label("data_domain_id"),
+                models.data_domains.c.key,
+                models.data_domains.c.description,
+            )
+            .select_from(
+                models.data_domain_access.join(
+                    models.data_domains,
+                    models.data_domain_access.c.data_domain_id == models.data_domains.c.id,
+                )
+            )
+            .where(models.data_domain_access.c.actor_id == actor_uuid)
+            .order_by(models.data_domains.c.key.asc())
+        )
+        domain_rows = session.execute(domain_stmt).mappings().all()
+        available_domains = (
+            session.execute(
+                sa.select(
+                    models.data_domains.c.id,
+                    models.data_domains.c.key,
+                    models.data_domains.c.description,
+                ).order_by(models.data_domains.c.key.asc())
+            )
+            .mappings()
+            .all()
+        )
+    finally:
+        session.close()
+    domain_payload = [
+        {
+            "id": str(row.get("data_domain_id")),
+            "key": row.get("key"),
+            "description": row.get("description"),
+        }
+        for row in domain_rows
+    ]
+    available_payload = [
+        {
+            "id": str(row.get("id")),
+            "key": row.get("key"),
+            "description": row.get("description"),
+        }
+        for row in available_domains
+    ]
+    actor_type = (actor_row or {}).get("actor_type") or "human"
+    roles = [actor_type]
+    response = {
+        "ok": True,
+        "user": {
+            "username": current_user.username,
+            "actor_id": current_user.actor_id,
+            "actor_type": actor_type,
+            "display_name": (actor_row or {}).get("display_name") or current_user.username,
+            "roles": roles,
+            "domains": domain_payload,
+            "available_domains": available_payload,
+            "can_access_admin": actor_type in {"ops", "service"},
+        },
+    }
+    return JSONResponse(response)
+
+
 @app.post("/chat/upload")
 async def chat_upload(
     current_user: AuthenticatedUser = Depends(ensure_user),
@@ -3549,7 +3809,7 @@ async def chat_upload(
                 vet_reason=None,
             )
         )
-        _enqueue_chat_file_vet_job(session, file_id=file_id, owner=current_user)
+        vet_trace_id = _enqueue_chat_file_vet_job(session, file_id=file_id, owner=current_user)
         session.commit()
     except Exception:
         session.rollback()
@@ -3564,8 +3824,26 @@ async def chat_upload(
         path=str(target_path),
         vet_status="uploaded",
         data_domain=domain_key,
+        vet_trace_id=vet_trace_id,
     )
-    return JSONResponse({"ok": True, "file_id": str(file_id), "vet_status": "uploaded", "data_domain_key": domain_key})
+    file_payload = {
+        "file_id": str(file_id),
+        "original_name": filename,
+        "mime_type": mime_type,
+        "size_bytes": size_bytes,
+        "vet_status": "uploaded",
+        "vet_reason": None,
+        "data_domain_key": domain_key,
+        "vet_trace_id": vet_trace_id,
+    }
+    response_body = {
+        "ok": True,
+        "file_id": file_payload["file_id"],
+        "vet_status": "uploaded",
+        "data_domain_key": domain_key,
+        "file": file_payload,
+    }
+    return JSONResponse(response_body)
 
 
 @app.post("/chat/send")
@@ -3578,14 +3856,14 @@ async def chat_send(
     attachment_rows: dict[str, Mapping[str, Any]] = {}
     missing_domains: list[dict[str, Any]] = []
     file_domains: list[dict[str, Any]] = []
+    owner_uuid = uuid.UUID(current_user.actor_id)
     session: Session = SessionLocal()
     try:
         attachments = _ensure_owned_attachments(session, payload.attachment_ids, current_user.actor_id)
         attachment_rows = _fetch_chat_file_rows(session, attachments)
         if attachments:
             file_domains = _unique_file_domains(attachment_rows.values())
-            actor_uuid = uuid.UUID(current_user.actor_id)
-            allowed = _actor_domain_access_ids(session, actor_uuid)
+            allowed = _actor_domain_access_ids(session, owner_uuid)
             missing_domains = [
                 domain
                 for domain in file_domains
@@ -3593,6 +3871,49 @@ async def chat_send(
             ]
     finally:
         session.close()
+    domain_keys = _chat_message_domains(file_domains)
+    message_text = payload.message.strip()
+    conversation_mode = "file_analysis" if attachments else "text_guarded"
+    mode_metadata = {"mode": conversation_mode}
+    start_metadata = {
+        "domains": domain_keys,
+        "attachments": attachments,
+        "has_files": bool(attachments),
+        "mode": conversation_mode,
+    }
+    _store_chat_message_entry(
+        owner_actor_id=owner_uuid,
+        role="user",
+        message_text=message_text,
+        trace_id=trace_id,
+        attachments=attachments,
+        metadata=start_metadata,
+    )
+    start_event = dict(start_metadata)
+    start_event["message_text"] = message_text
+    _record_chat_message_event(
+        "chat_message_started",
+        actor_id=current_user.actor_id,
+        trace_id=trace_id,
+        data=start_event,
+    )
+
+    def _emit_upstream_error() -> JSONResponse:
+        return_text = "Chat backend unavailable"
+        _complete_chat_message(
+            owner_actor_id=owner_uuid,
+            actor_id=current_user.actor_id,
+            trace_id=trace_id,
+            response_text=return_text,
+            blocked=False,
+            reason="upstream_error",
+            attachments=attachments,
+            domains=domain_keys,
+            policy=mode_metadata,
+            banner="pipeline_error",
+        )
+        return _chat_upstream_error_response()
+
     if missing_domains:
         _record_data_domain_event(
             "data_domain_access_denied",
@@ -3600,6 +3921,18 @@ async def chat_send(
             trace_id=trace_id,
             file_ids=attachments,
             domains=missing_domains,
+        )
+        _complete_chat_message(
+            owner_actor_id=owner_uuid,
+            actor_id=current_user.actor_id,
+            trace_id=trace_id,
+            response_text=CHAT_FILE_DOMAIN_DENIED_MESSAGE,
+            blocked=True,
+            reason=DATA_DOMAIN_DENIED_REASON,
+            attachments=attachments,
+            domains=domain_keys,
+            policy=mode_metadata,
+            banner="domain_denied",
         )
         return _chat_data_access_denied_response(trace_id, missing_domains)
     if attachments:
@@ -3612,7 +3945,6 @@ async def chat_send(
     toolgate_actor_id = CHAT_PIPELINE_ACTOR_ID
     tenant_id = CHAT_TENANT_ID
     job_type = CHAT_JOB_TYPE
-    message_text = payload.message.strip()
     user_metadata = {
         "username": current_user.username,
         "actor_id": current_user.actor_id,
@@ -3626,18 +3958,30 @@ async def chat_send(
         "user_metadata": user_metadata,
     }
     if attachments:
-        blocked = [
+        blocked_files = [
             row for row in attachment_rows.values() if row.get("vet_status") in {"blocked", "error"}
         ]
-        if blocked:
-            reasons = [row.get("vet_reason") for row in blocked if row.get("vet_reason")]
+        if blocked_files:
+            reasons = [row.get("vet_reason") for row in blocked_files if row.get("vet_reason")]
+            _complete_chat_message(
+                owner_actor_id=owner_uuid,
+                actor_id=current_user.actor_id,
+                trace_id=trace_id,
+                response_text=CHAT_FILE_BLOCKED_MESSAGE,
+                blocked=True,
+                reason="file_blocked",
+                attachments=attachments,
+                domains=domain_keys,
+                policy=mode_metadata,
+                banner="file_blocked",
+            )
             return _chat_file_guard_response(
                 ok=False,
                 blocked=True,
                 reason="file_blocked",
                 message=CHAT_FILE_BLOCKED_MESSAGE,
                 extra={
-                    "blocked_ids": [str(row["id"]) for row in blocked],
+                    "blocked_ids": [str(row["id"]) for row in blocked_files],
                     "vet_reason": reasons[0] if reasons else None,
                 },
             )
@@ -3645,6 +3989,18 @@ async def chat_send(
             row for row in attachment_rows.values() if row.get("vet_status") == "uploaded"
         ]
         if pending:
+            _complete_chat_message(
+                owner_actor_id=owner_uuid,
+                actor_id=current_user.actor_id,
+                trace_id=trace_id,
+                response_text=CHAT_FILE_PENDING_MESSAGE,
+                blocked=True,
+                reason="vet_pending",
+                attachments=attachments,
+                domains=domain_keys,
+                policy=mode_metadata,
+                banner="vet_pending",
+            )
             return _chat_file_guard_response(
                 ok=False,
                 blocked=True,
@@ -3680,19 +4036,19 @@ async def chat_send(
         response = await _toolgate_jobs_execute(body)
     except httpx.HTTPError as exc:
         logger.error("chat_toolgate_unavailable", error=str(exc))
-        return _chat_upstream_error_response()
+        return _emit_upstream_error()
     if response.status_code >= 400:
         logger.warning("chat_toolgate_error", status=response.status_code, body=response.text[:200])
-        return _chat_upstream_error_response()
+        return _emit_upstream_error()
     try:
         payload_json = response.json()
     except json.JSONDecodeError as exc:
         logger.warning("chat_toolgate_invalid_json", error=str(exc))
-        return _chat_upstream_error_response()
+        return _emit_upstream_error()
     trace_hint = payload_json.get("trace_id") or trace_id
     data = _extract_pipeline_data(payload_json)
     if not isinstance(data, dict):
-        return _chat_upstream_error_response()
+        return _emit_upstream_error()
     blocked = bool(data.get("blocked", False))
     reply_text = (
         data.get("final_text")
@@ -3710,6 +4066,9 @@ async def chat_send(
     _merge_policy_metadata(final_payload, data)
     if trace_hint:
         final_payload["trace_id"] = trace_hint
+    policy_meta = _policy_metadata_from_payload(final_payload)
+    if trace_hint and trace_hint != trace_id:
+        policy_meta["pipeline_trace_id"] = trace_hint
     data_ok = data.get("ok")
     pipeline_ok = payload_json.get("ok")
     is_ok = data_ok if data_ok is not None else pipeline_ok
@@ -3719,9 +4078,77 @@ async def chat_send(
             final_payload["reason"] = payload_json.get("error") or data.get("error") or "chat_error"
         if not final_payload.get("message"):
             final_payload["message"] = "Не удалось обработать запрос"
+        failure_reason = final_payload.get("reason")
+        failure_text = final_payload.get("message", "Не удалось обработать запрос")
+        failure_meta = dict(policy_meta)
+        failure_meta.update(mode_metadata)
+        _complete_chat_message(
+            owner_actor_id=owner_uuid,
+            actor_id=current_user.actor_id,
+            trace_id=trace_id,
+            response_text=failure_text,
+            blocked=bool(final_payload.get("blocked", False)),
+            reason=failure_reason,
+            attachments=attachments,
+            domains=domain_keys,
+            policy=failure_meta,
+            banner="pipeline_failed",
+        )
         return JSONResponse(status_code=200, content=final_payload)
     final_payload["ok"] = True
+    success_banner = "guard_passed" if not blocked else "guard_blocked"
+    success_meta = dict(policy_meta)
+    success_meta.update(mode_metadata)
+    _complete_chat_message(
+        owner_actor_id=owner_uuid,
+        actor_id=current_user.actor_id,
+        trace_id=trace_id,
+        response_text=reply_text,
+        blocked=blocked,
+        reason=reason,
+        attachments=attachments,
+        domains=domain_keys,
+        policy=success_meta,
+        banner=success_banner,
+    )
     return JSONResponse(status_code=200, content=final_payload)
+
+
+@app.get("/chat/history")
+async def chat_history(
+    limit: int = Query(50, ge=1, le=200),
+    current_user: AuthenticatedUser = Depends(ensure_user),
+) -> JSONResponse:
+    actor_uuid = uuid.UUID(current_user.actor_id)
+    session: Session = SessionLocal()
+    try:
+        stmt = (
+            sa.select(
+                models.chat_messages.c.id,
+                models.chat_messages.c.role,
+                models.chat_messages.c.message_text,
+                models.chat_messages.c.attachments,
+                models.chat_messages.c.metadata,
+                models.chat_messages.c.trace_id,
+                models.chat_messages.c.created_at,
+            )
+            .where(models.chat_messages.c.owner_actor_id == actor_uuid)
+            .order_by(models.chat_messages.c.created_at.desc())
+            .limit(limit)
+        )
+        rows = session.execute(stmt).mappings().all()
+        attachment_ids: list[str] = []
+        for row in rows:
+            for attachment_id in row.get("attachments") or []:
+                attachment_ids.append(str(attachment_id))
+        attachment_rows = _fetch_chat_file_rows(session, attachment_ids)
+        file_rows = _load_chat_files_for_owner(session, actor_uuid)
+    finally:
+        session.close()
+    rows.reverse()
+    messages = [_serialize_chat_history_message(row, attachment_rows) for row in rows]
+    files = [_serialize_chat_file(row) for row in file_rows]
+    return JSONResponse({"messages": messages, "files": files})
 
 
 def _serialize_chat_file(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -3734,7 +4161,48 @@ def _serialize_chat_file(row: Mapping[str, Any]) -> dict[str, Any]:
         "vet_reason": row.get("vet_reason"),
         "data_domain_id": str(row.get("data_domain_id")) if row.get("data_domain_id") else None,
         "data_domain_key": row.get("data_domain_key"),
+        "vet_policy_key": row.get("vet_policy_key"),
+        "vet_policy_version": row.get("vet_policy_version"),
+        "vet_policy_version_id": str(row.get("vet_policy_version_id")) if row.get("vet_policy_version_id") else None,
+        "vet_policy_source": row.get("vet_policy_source"),
+        "vet_trace_id": str(row.get("vet_trace_id")) if row.get("vet_trace_id") else None,
+        "created_at": _serialize_timestamp(row.get("created_at")),
     }
+
+
+def _serialize_chat_history_message(
+    row: Mapping[str, Any],
+    attachments: Mapping[str, Mapping[str, Any]],
+) -> dict[str, Any]:
+    metadata = dict(row.get("metadata") or {})
+    attachment_ids = [str(value) for value in (row.get("attachments") or [])]
+    files = []
+    for attachment_id in attachment_ids:
+        file_row = attachments.get(attachment_id)
+        if file_row:
+            files.append(_serialize_chat_file(file_row))
+    entry = {
+        "id": str(row["id"]),
+        "from": row.get("role") or "system",
+        "text": row.get("message_text"),
+        "files": files,
+        "trace_id": str(row["trace_id"]) if row.get("trace_id") else None,
+        "blocked": bool(metadata.get("blocked", False)),
+        "reason": metadata.get("reason"),
+        "domains": metadata.get("domains") or [],
+        "banner": metadata.get("banner"),
+        "created_at": _serialize_timestamp(row.get("created_at")),
+    }
+    pipeline_trace_id = metadata.get("pipeline_trace_id")
+    if pipeline_trace_id:
+        entry["pipeline_trace_id"] = pipeline_trace_id
+    if metadata.get("mode"):
+        entry["mode"] = metadata.get("mode")
+    for field in _POLICY_META_FIELDS:
+        value = metadata.get(field)
+        if value is not None:
+            entry[field] = value
+    return entry
 
 
 @app.post("/internal/tools/chat-file/load")
@@ -3806,7 +4274,14 @@ async def tool_chat_file_vet(payload: ChatFileVetPayload) -> dict[str, Any]:
         result = session.execute(
             sa.update(models.chat_files)
             .where(models.chat_files.c.id == payload.file_id)
-            .values(vet_status=vet_status, vet_reason=vet_reason)
+            .values(
+                vet_status=vet_status,
+                vet_reason=vet_reason,
+                vet_policy_key=policy_meta.get("policy_key"),
+                vet_policy_version=policy_meta.get("policy_version"),
+                vet_policy_version_id=policy_meta.get("policy_version_id"),
+                vet_policy_source=policy_meta.get("policy_source"),
+            )
         )
         if result.rowcount == 0:
             session.rollback()
@@ -3995,10 +4470,9 @@ async def tool_chat_input_guard(payload: ChatInputGuardRequest) -> dict[str, Any
 async def tool_chat_llm(payload: ChatLLMRequest) -> dict[str, Any]:
     sanitized_prompt = _truncate_chat_text(payload.message_text)
     context_lines = [entry.strip() for entry in payload.chat_context if entry.strip()]
-    response_sections: list[str] = []
+    response_sections: list[str] = [f"Echo: {sanitized_prompt}"]
     if context_lines:
-        response_sections.append("Контекст: " + " | ".join(context_lines[-3:]))
-    response_sections.append(f"Ответ: {sanitized_prompt}")
+        response_sections.append("Context: " + " | ".join(context_lines[-3:]))
     response_text = "\n".join(response_sections)
     logger.debug(
         "chat_llm_responded",
@@ -4071,6 +4545,7 @@ async def tool_chat_output_guard(payload: ChatOutputGuardRequest) -> dict[str, A
 
 
 @app.get("/chat", response_class=HTMLResponse)
-async def chat_page(request: Request, current_user: AuthenticatedUser = Depends(ensure_user)) -> HTMLResponse:
-    context = {"username": current_user.username}
+async def chat_page(request: Request) -> HTMLResponse:
+    current_user = maybe_user(request)
+    context = {"username": current_user.username if current_user else None}
     return templates.TemplateResponse(request, "chat.html", context)

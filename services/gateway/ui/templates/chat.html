@@ -1,34 +1,120 @@
 {% extends "base.html" %}
-{% block title %}Svarok Chat{% endblock %}
+{% block title %}Svarok Chat Console{% endblock %}
 {% block content %}
-<section class="panel chat-panel">
-    <h1>Чат-демо для {{ username }}</h1>
-    <div class="chat-messages" id="chat-messages">
-        <p class="placeholder">Сообщения будут отображаться здесь.</p>
-    </div>
-    <div class="chat-guard-status">
-        <p class="success-hint">
-            Текстовые сообщения идут через пайплайн <code>chat_guarded_v1</code> (input guard → LLM → output guard).
-        </p>
-        <p class="blocked-hint">
-            Если политика сработает, UI покажет сообщение <span class="blocked-label">«Ответ заблокирован политикой»</span>.
-        </p>
-    </div>
-    <form class="chat-form" method="post">
-        <label class="field">
-            <span>Сообщение</span>
-            <textarea name="message" rows="4" placeholder="Введите запрос для чат-пайплайна"></textarea>
-        </label>
-        <div class="chat-actions">
-            <label class="field">
-                <span>Вложение</span>
-                <input type="file" name="file" />
-            </label>
-            <button type="submit">Отправить</button>
+<section class="panel chat-console">
+    <header class="chat-intro">
+        <div>
+            <p class="mono muted">SVAROK Chat Console v1</p>
+            <h1>Integrated demo chat</h1>
+            <p class="muted">Логинимся, загружаем файлы, следим за guard-пайплайном и открываем /replay по trace_id — всё в одном окне.</p>
         </div>
-        <p class="hint">
-            Файлы отправляются через <code>/chat/upload</code>, сообщения — через <code>/chat/send</code>.
-        </p>
-    </form>
+        <div class="chat-intro__actions">
+            <span class="badge">chat_guarded_v1</span>
+            <span class="badge">file_analysis_guarded_v1</span>
+            <span class="badge success">db-backed policies</span>
+        </div>
+    </header>
+
+    <div id="chat-login" class="chat-auth-panel">
+        <div class="chat-auth-card">
+            <h2>Войти в консоль</h2>
+            <p class="muted">Используйте демо-аккаунт (например, бухгалтер/админ) и получите bearer token через /auth/login.</p>
+            <form id="chat-login-form" class="chat-form">
+                <label class="field">
+                    <span>Username</span>
+                    <input type="text" name="username" autocomplete="username" placeholder="demo-user" />
+                </label>
+                <label class="field">
+                    <span>Password</span>
+                    <input type="password" name="password" autocomplete="current-password" placeholder="••••" />
+                </label>
+                <button type="submit" class="btn">Войти</button>
+                <p class="form-hint muted">Запрос уходит в <code>/auth/login</code>, токен сохраняется локально и используется для всех API-вызовов.</p>
+                <div id="chat-login-error" class="flash flash--error hidden"></div>
+            </form>
+        </div>
+    </div>
+
+    <div id="chat-app" class="chat-app hidden" data-username="{{ username or '' }}">
+        <header class="chat-app__header">
+            <div>
+                <h2 id="chat-actor-name">—</h2>
+                <div class="chat-actor-meta">
+                    <span class="badge muted" id="chat-actor-type"></span>
+                    <div id="chat-actor-domains" class="chat-domain-badges"></div>
+                </div>
+            </div>
+            <div class="chat-header-actions">
+                <button id="chat-admin-link" class="btn ghost hidden" type="button" data-target="/ops">Admin Panel</button>
+                <button id="chat-logout" class="btn ghost" type="button">Выйти</button>
+            </div>
+        </header>
+
+        <div class="chat-app__layout">
+            <aside class="chat-sidebar">
+                <article class="chat-panel-card">
+                    <div class="chat-panel-card__header">
+                        <div>
+                            <h3>Вложения</h3>
+                            <p class="muted">Файл → <code>/chat/upload</code> → vet job + доменный контроль.</p>
+                        </div>
+                        <span class="badge info" id="chat-domain-mode">generic</span>
+                    </div>
+                    <form id="chat-upload-form" class="chat-form">
+                        <label class="field">
+                            <span>Файл</span>
+                            <input type="file" name="file" />
+                        </label>
+                        <label class="field">
+                            <span>Домен данных</span>
+                            <select name="data_domain_key" id="chat-domain-select">
+                                <option value="generic">generic</option>
+                            </select>
+                        </label>
+                        <button type="submit" class="btn block">Загрузить</button>
+                        <p class="form-hint muted">Файлы попадают в in-memory DB, vet trace_id сразу доступен для /replay.</p>
+                        <div id="chat-upload-error" class="flash flash--error hidden"></div>
+                    </form>
+                </article>
+                <article class="chat-panel-card">
+                    <div class="chat-panel-card__header">
+                        <div>
+                            <h3>Файлы</h3>
+                            <p class="muted">Домены + vet-статусы + trace id.</p>
+                        </div>
+                        <button id="chat-refresh-files" type="button" class="btn ghost small">Обновить</button>
+                    </div>
+                    <div id="chat-files-list" class="chat-files-list">
+                        <p class="placeholder">Нет загруженных файлов.</p>
+                    </div>
+                </article>
+            </aside>
+
+            <section class="chat-main">
+                <div id="chat-banners" class="chat-banner-stack"></div>
+                <div class="chat-messages" id="chat-messages">
+                    <p class="placeholder">Сообщения появятся после отправки.</p>
+                </div>
+                <form id="chat-send-form" class="chat-form chat-compose">
+                    <label class="field">
+                        <span>Сообщение</span>
+                        <textarea name="message" rows="4" placeholder="Опишите, что нужно сделать на защищённом пайплайне" required></textarea>
+                    </label>
+                    <label class="field">
+                        <span>ID файлов (опционально)</span>
+                        <input type="text" name="attachment_ids" placeholder="uuid1, uuid2" />
+                        <small class="muted">Можно указать несколько file_id через запятую.</small>
+                    </label>
+                    <button type="submit" class="btn block">Отправить</button>
+                    <p class="form-hint muted">
+                        Текст → <code>/chat/send</code> → input guard → chat_llm → output guard.
+                        Trace ID и кнопка «View Audit» появятся у каждого сообщения.
+                    </p>
+                    <div id="chat-send-error" class="flash flash--error hidden"></div>
+                </form>
+            </section>
+        </div>
+    </div>
 </section>
+<script type="module" src="{{ url_for('ui_static', path='chat-console.js') }}"></script>
 {% endblock %}

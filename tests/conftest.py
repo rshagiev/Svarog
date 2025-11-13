@@ -68,6 +68,7 @@ class InMemoryDB:
     pipeline_steps: list[dict[str, Any]] = field(default_factory=list)
     users: dict[str, dict[str, Any]] = field(default_factory=dict)
     chat_files: dict[str, dict[str, Any]] = field(default_factory=dict)
+    chat_messages: list[dict[str, Any]] = field(default_factory=list)
 
     def session_factory(self) -> "FakeSession":
         return FakeSession(self)
@@ -850,8 +851,30 @@ class FakeSession:
                 entry["data_domain_id"] = uuid.UUID(domain_id)
             entry.setdefault("vet_status", "uploaded")
             entry.setdefault("vet_reason", None)
+            entry.setdefault("vet_policy_key", None)
+            entry.setdefault("vet_policy_version", None)
+            entry.setdefault("vet_policy_version_id", None)
+            entry.setdefault("vet_policy_source", None)
+            entry.setdefault("vet_trace_id", None)
             file_id = entry["id"]
             self._store.chat_files[str(file_id)] = entry
+        elif table == "chat_messages":
+            entry = values.copy()
+            entry.setdefault("id", uuid.uuid4())
+            entry.setdefault("created_at", datetime.now(timezone.utc))
+            owner_actor_id = entry.get("owner_actor_id")
+            if isinstance(owner_actor_id, str):
+                entry["owner_actor_id"] = uuid.UUID(owner_actor_id)
+            trace_id = entry.get("trace_id")
+            if isinstance(trace_id, str):
+                entry["trace_id"] = uuid.UUID(trace_id)
+            attachments = entry.get("attachments")
+            if attachments is None:
+                entry["attachments"] = []
+            metadata = entry.get("metadata")
+            if metadata is None:
+                entry["metadata"] = {}
+            self._store.chat_messages.append(entry)
         elif table == "job_tool_router":
             entry = values.copy()
             entry.setdefault("created_at", datetime.now(timezone.utc))
@@ -1077,6 +1100,8 @@ class FakeSession:
             rows = list(self._store.data_domain_access)
         elif table == "tool_permissions":
             rows = list(self._store.tool_permissions)
+        elif table == "chat_messages":
+            rows = list(self._store.chat_messages)
         elif table == "users":
             rows = list(self._store.users.values())
         elif table == "chat_files":
@@ -1230,6 +1255,7 @@ def user_factory(in_memory_db: InMemoryDB):  # noqa: ARG001
         username: str = "demo_user",
         password: str = "secret",
         actor_id: uuid.UUID | None = None,
+        actor_type: str = "human",
     ) -> dict[str, str]:
         session = gateway_api.SessionLocal()
         actor_uuid = actor_id or uuid.uuid4()
@@ -1238,7 +1264,7 @@ def user_factory(in_memory_db: InMemoryDB):  # noqa: ARG001
             session.execute(
                 sa.insert(gateway_models.actors).values(
                     actor_id=actor_uuid,
-                    actor_type="human",
+                    actor_type=actor_type,
                     display_name=username,
                 )
             )

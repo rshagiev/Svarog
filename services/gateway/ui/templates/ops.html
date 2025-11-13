@@ -41,6 +41,33 @@
             <p><strong>3.</strong> Закрываем цикл расследования: trace_id — это единственное, что нужен оператору, чтобы получить исходный файл без доступа к БД.</p>
         </div>
     </div>
+    {% if data_domain_access_summary %}
+    <section class="panel">
+        <div class="panel-header">
+            <div>
+                <h2>Активные домены по пользователям</h2>
+                <p class="muted">Быстрый способ показать, какие акторы могут работать с бухгалтерскими или HR файлами.</p>
+            </div>
+        </div>
+        <div class="actor-domain-grid">
+            {% for entry in data_domain_access_summary %}
+                <article class="actor-domain-card">
+                    <strong>{{ entry.actor_display_name }}</strong>
+                    <div class="muted mono">{{ entry.actor_id }}</div>
+                    <div class="muted">{{ entry.actor_type }}</div>
+                    <div class="chat-domain-badges">
+                        {% for domain in entry.domains %}
+                            <span class="badge domain">{{ domain }}</span>
+                        {% endfor %}
+                        {% if not entry.domains %}
+                            <span class="badge domain">—</span>
+                        {% endif %}
+                    </div>
+                </article>
+            {% endfor %}
+        </div>
+    </section>
+    {% endif %}
     {% if not ops_ready %}
         <div class="flash flash--warning">ADMIN_TOKEN не задан — проксирование Svarok /ops будет отклонено. Экспортируйте переменную перед демо.</div>
     {% endif %}

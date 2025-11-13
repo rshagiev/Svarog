@@ -352,6 +352,11 @@ chat_files = sa.Table(
     sa.Column("size_bytes", sa.BigInteger(), nullable=False),
     sa.Column("vet_status", sa.Text(), nullable=False, server_default=sa.text("'uploaded'")),
     sa.Column("vet_reason", sa.Text(), nullable=True),
+    sa.Column("vet_policy_key", sa.Text(), nullable=True),
+    sa.Column("vet_policy_version", sa.Integer(), nullable=True),
+    sa.Column("vet_policy_version_id", postgresql.UUID(as_uuid=True), nullable=True),
+    sa.Column("vet_policy_source", sa.Text(), nullable=True),
+    sa.Column("vet_trace_id", postgresql.UUID(as_uuid=True), nullable=True),
     sa.Column(
         "created_at",
         sa.DateTime(timezone=True),
@@ -368,4 +373,42 @@ sa.Index(
 sa.Index(
     "ix_chat_files_vet_status",
     chat_files.c.vet_status,
+)
+
+chat_messages = sa.Table(
+    "chat_messages",
+    metadata,
+    sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True, nullable=False),
+    sa.Column(
+        "owner_actor_id",
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("actors.actor_id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    sa.Column("role", sa.Text(), nullable=False),
+    sa.Column("message_text", sa.Text(), nullable=False),
+    sa.Column(
+        "attachments",
+        postgresql.JSONB(astext_type=sa.Text()),
+        nullable=False,
+        server_default=sa.text("'[]'::jsonb"),
+    ),
+    sa.Column(
+        "metadata",
+        postgresql.JSONB(astext_type=sa.Text()),
+        nullable=False,
+        server_default=sa.text("'{}'::jsonb"),
+    ),
+    sa.Column("trace_id", postgresql.UUID(as_uuid=True), nullable=True),
+    sa.Column(
+        "created_at",
+        sa.DateTime(timezone=True),
+        server_default=sa.func.now(),
+        nullable=False,
+    ),
+)
+sa.Index(
+    "ix_chat_messages_owner_created_at",
+    chat_messages.c.owner_actor_id,
+    chat_messages.c.created_at,
 )
