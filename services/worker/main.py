@@ -443,7 +443,7 @@ class JobWorker:
         if job.job_type == "leshiy_vet":
             await self._process_leshiy_job(job)
             return
-        raise ValueError(f"unsupported_job_type:{job.job_type}")
+        await self._process_pipeline_job(job)
 
     async def _run_with_heartbeat(self, job: JobRecord) -> None:
         if self._heartbeat_seconds <= 0:
@@ -567,6 +567,33 @@ class JobWorker:
             doc_id=doc_id,
             job_type=job.job_type,
             tool_name=resolved_tool,
+            status_code=result.get("status_code"),
+        )
+
+    async def _process_pipeline_job(self, job: JobRecord) -> None:
+        tenant_id = job.tenant_id or job.payload.get("tenant_id")
+        if not tenant_id:
+            raise ValueError("job payload missing tenant_id")
+        actor_payload = job.actor or coerce_actor_envelope(job.payload.get("actor"))
+        actor_id = self._resolve_tool_actor(actor_payload)
+        try:
+            result = await self._call_toolgate(
+                job_type=job.job_type,
+                tenant_id=tenant_id,
+                trace_id=job.trace_id,
+                payload=job.payload,
+                actor_id=actor_id,
+            )
+        except httpx.HTTPStatusError as exc:
+            reason = self._poison_reason_from_http_error(exc)
+            if reason:
+                raise PoisonJobError(reason) from exc
+            raise
+        logger.info(
+            "toolgate_pipeline_job_completed",
+            job_id=job.id,
+            job_type=job.job_type,
+            pipeline_name=result.get("pipeline_name"),
             status_code=result.get("status_code"),
         )
 

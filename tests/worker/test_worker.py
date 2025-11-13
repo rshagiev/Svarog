@@ -214,11 +214,11 @@ async def test_lease_timeout_reacquire() -> None:
 
 
 @pytest.mark.asyncio
-async def test_worker_unsupported_job_type_fails_fast() -> None:
+async def test_worker_pipeline_job_failure_marks_failed(monkeypatch: pytest.MonkeyPatch) -> None:
     clock = FakeClock()
     repo = InMemoryJobRepository(clock.now)
-    job_id = repo.add_job(payload={"doc_id": str(uuid.uuid4()), "tenant_id": "demo"})
-    repo.jobs[job_id].job_type = "unknown_type"
+    job_id = repo.add_job(payload={"doc_id": str(uuid.uuid4()), "tenant_id": "demo", "actor": {"actor_id": "a"}})
+    repo.jobs[job_id].job_type = "chat_file_analysis"
 
     worker = worker_main.JobWorker(
         session_factory=None,
@@ -228,10 +228,15 @@ async def test_worker_unsupported_job_type_fails_fast() -> None:
         clock=clock.now,
     )
 
+    async def raise_failure(**kwargs):
+        raise RuntimeError("router_error")
+
+    monkeypatch.setattr(worker, "_call_toolgate", raise_failure)
+
     assert await worker.process_once()
     job_state = repo.jobs[job_id]
     assert job_state.status == "failed"
-    assert job_state.fail_reason and "unsupported_job_type" in job_state.fail_reason
+    assert job_state.fail_reason and "router_error" in job_state.fail_reason
 
 
 @pytest.mark.asyncio

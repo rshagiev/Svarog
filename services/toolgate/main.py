@@ -774,6 +774,13 @@ async def _execute_tool_envelope(
     try:
         await schema_validator.validate(tool, payload)
     except fastjsonschema.JsonSchemaException as exc:
+        logger.warning(
+            "tool_payload_invalid",
+            tool_name=tool.name,
+            trace_id=body.trace_id,
+            reason=str(exc),
+            job_type=job_type,
+        )
         raise HTTPException(status_code=422, detail="invalid_payload") from exc
 
     limit_reason = await _acquire_limits(tool)
@@ -917,6 +924,11 @@ def _pipeline_step_payload(
 ) -> dict[str, Any]:
     if step.input_mode == "previous_step_output":
         if isinstance(previous_output, dict):
+            logger.debug(
+                "pipeline_step_previous_output",
+                pipeline_step=step.step_name,
+                keys=list(previous_output.keys()),
+            )
             return dict(previous_output)
         if previous_output is None:
             return {}
@@ -1015,7 +1027,14 @@ async def execute_pipeline(
             response = _pipeline_response(pipeline, body, steps, ok=False, final_output=None, error=str(reason))
             return response, status_code
 
-        step_status = "completed" if content.get("ok") else "failed"
+        inner_data = content.get("data")
+        inner_error = content.get("error")
+        step_success = bool(content.get("ok"))
+        if isinstance(inner_data, dict) and step_success:
+            step_success = inner_data.get("ok", True)
+            if not inner_error:
+                inner_error = inner_data.get("error")
+        step_status = "completed" if step_success else "failed"
         step_result = PipelineStepResult(
             step_order=step.step_order,
             step_name=step.step_name,
@@ -1024,10 +1043,10 @@ async def execute_pipeline(
             status=step_status,
             status_code=int(content.get("status_code") or http_status),
             output=content.get("data"),
-            error=content.get("error"),
+            error=inner_error,
         )
         steps.append(step_result)
-        if content.get("ok"):
+        if step_success:
             previous_output = content.get("data")
             completed_payload = dict(step_payload)
             completed_payload.update({"status_code": step_result.status_code})

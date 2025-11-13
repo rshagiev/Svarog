@@ -45,6 +45,7 @@ async def test_chat_upload_success(gateway_client, user_factory, tmp_path, monke
                     gateway_models.chat_files.c.owner_actor_id,
                     gateway_models.chat_files.c.stored_path,
                     gateway_models.chat_files.c.size_bytes,
+                    gateway_models.chat_files.c.vet_status,
                 ).where(gateway_models.chat_files.c.id == file_uuid)
             )
             .mappings()
@@ -55,7 +56,9 @@ async def test_chat_upload_success(gateway_client, user_factory, tmp_path, monke
     assert stored is not None
     assert str(stored["owner_actor_id"]) == user["actor_id"]
     assert stored["size_bytes"] == 5
+    assert stored["vet_status"] == "uploaded"
     assert Path(stored["stored_path"]).exists()
+    assert body["vet_status"] == "uploaded"
 
 
 @pytest.mark.asyncio
@@ -85,3 +88,79 @@ async def test_chat_upload_requires_auth(gateway_client, user_factory, tmp_path,
     )
 
     assert response.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_chat_upload_enqueues_vet_job(gateway_client, user_factory, tmp_path, monkeypatch):
+    user = user_factory(username="vetjob", password="secret")
+    uploads_dir = tmp_path / "uploads4"
+    uploads_dir.mkdir()
+    monkeypatch.setattr(gateway_api, "CHAT_UPLOAD_DIR", uploads_dir)
+    token = await _login(gateway_client, user["username"], user["password"])
+
+    response = await gateway_client.post(
+        "/chat/upload",
+        headers={"Authorization": f"Bearer {token}"},
+        files={"file": ("notes.txt", b"safe content", "text/plain")},
+    )
+
+    assert response.status_code == 200
+    file_uuid = uuid.UUID(response.json()["file_id"])
+    session = gateway_api.SessionLocal()
+    try:
+        job_row = (
+            session.execute(
+                sa.select(gateway_models.jobs.c.job_type, gateway_models.jobs.c.doc_id).where(
+                    gateway_models.jobs.c.doc_id == file_uuid
+                )
+            )
+            .mappings()
+            .first()
+        )
+    finally:
+        session.close()
+    assert job_row is not None
+    assert job_row["job_type"] == gateway_api.CHAT_FILE_VET_JOB_TYPE
+
+
+@pytest.mark.asyncio
+async def test_chat_upload_vet_job_updates_status(
+    gateway_client,
+    user_factory,
+    tmp_path,
+    monkeypatch,
+    worker_runner,
+):
+    user = user_factory(username="vetrun", password="secret")
+    uploads_dir = tmp_path / "uploads5"
+    uploads_dir.mkdir()
+    monkeypatch.setattr(gateway_api, "CHAT_UPLOAD_DIR", uploads_dir)
+    token = await _login(gateway_client, user["username"], user["password"])
+
+    response = await gateway_client.post(
+        "/chat/upload",
+        headers={"Authorization": f"Bearer {token}"},
+        files={"file": ("notes.txt", b"clean text", "text/plain")},
+    )
+
+    assert response.status_code == 200
+    file_uuid = uuid.UUID(response.json()["file_id"])
+
+    await worker_runner()
+
+    session = gateway_api.SessionLocal()
+    try:
+        row = (
+            session.execute(
+                sa.select(gateway_models.chat_files.c.vet_status, gateway_models.chat_files.c.vet_reason).where(
+                    gateway_models.chat_files.c.id == file_uuid
+                )
+            )
+            .mappings()
+            .first()
+        )
+    finally:
+        session.close()
+    assert row is not None
+    assert row["vet_status"] == "vetted_ok"
+    assert row["vet_reason"] is None

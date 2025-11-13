@@ -25,3 +25,5 @@ async def test_chat_ui_renders_with_token(gateway_client, user_factory):
 
     assert response.status_code == 200
     assert "<textarea" in response.text
+    assert "chat_guarded_v1" in response.text
+    assert "Ответ заблокирован политикой" in response.text

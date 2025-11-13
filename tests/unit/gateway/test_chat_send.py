@@ -29,9 +29,8 @@ async def _login(client, username: str, password: str) -> str:
 
 
 @pytest.mark.asyncio
-async def test_chat_send_happy_path(gateway_client, user_factory, chat_file_factory, monkeypatch):
+async def test_chat_send_without_attachments_calls_chat_pipeline(gateway_client, user_factory, monkeypatch):
     user = user_factory(username="chatter", password="secret")
-    attachment_id = chat_file_factory(owner_actor_id=uuid.UUID(user["actor_id"]))
     token = await _login(gateway_client, user["username"], user["password"])
 
     calls = {}
@@ -45,7 +44,7 @@ async def test_chat_send_happy_path(gateway_client, user_factory, chat_file_fact
                 "data": {
                     "ok": True,
                     "blocked": False,
-                    "reply": "Привет, это ответ",
+                    "final_text": "Привет, это ответ",
                     "reason": None,
                 },
                 "trace_id": body["trace_id"],
@@ -56,7 +55,7 @@ async def test_chat_send_happy_path(gateway_client, user_factory, chat_file_fact
 
     response = await gateway_client.post(
         "/chat/send",
-        json={"message": "Привет", "attachment_ids": [str(attachment_id)]},
+        json={"message": "Привет", "attachment_ids": []},
         headers={"Authorization": f"Bearer {token}"},
     )
 
@@ -66,8 +65,9 @@ async def test_chat_send_happy_path(gateway_client, user_factory, chat_file_fact
     assert body["blocked"] is False
     assert body["message"] == "Привет, это ответ"
     assert calls["body"]["job_type"] == gateway_api.CHAT_JOB_TYPE
-    assert calls["body"]["actor_id"] == user["actor_id"]
-    assert calls["body"]["payload"]["attachment_ids"] == [str(attachment_id)]
+    assert calls["body"]["actor_id"] == gateway_api.CHAT_PIPELINE_ACTOR_ID
+    assert calls["body"]["payload"]["message_text"] == "Привет"
+    assert calls["body"]["payload"]["chat_session_id"] == user["actor_id"]
 
 
 @pytest.mark.asyncio
@@ -103,6 +103,138 @@ async def test_chat_send_access_denied_response(gateway_client, user_factory, mo
     assert body["blocked"] is True
     assert body["reason"] == "access_denied"
     assert "бухгалтерии" in body["message"]
+
+
+@pytest.mark.asyncio
+async def test_chat_send_without_attachments_propagates_guard_error(gateway_client, user_factory, monkeypatch):
+    user = user_factory(username="guard-block", password="secret")
+    token = await _login(gateway_client, user["username"], user["password"])
+    calls: dict[str, Any] = {}
+
+    async def fake_toolgate_call(body):
+        calls["body"] = body
+        return StubResponse(
+            payload={
+                "ok": False,
+                "route_kind": "pipeline",
+                "pipeline_name": "chat_guarded_v1",
+                "data": None,
+                "trace_id": body["trace_id"],
+                "pipeline_result": {
+                    "ok": False,
+                    "error": "policy_blocked",
+                    "final_output": None,
+                    "steps": [
+                        {
+                            "status": "failed",
+                            "output": {
+                                "ok": False,
+                                "blocked": True,
+                                "error": "policy_blocked",
+                                "reason": "keyword:blocked",
+                                "message": "Сообщение заблокировано политикой",
+                            },
+                        }
+                    ],
+                },
+            }
+        )
+
+    monkeypatch.setattr(gateway_api, "_toolgate_jobs_execute", fake_toolgate_call)
+
+    response = await gateway_client.post(
+        "/chat/send",
+        json={"message": "blocked content"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ok"] is False
+    assert body["blocked"] is True
+    assert body["reason"] == "policy_blocked"
+    assert "политикой" in body["message"]
+    assert calls["body"]["payload"]["message_text"] == "blocked content"
+
+
+@pytest.mark.asyncio
+async def test_chat_send_blocks_when_file_blocked(gateway_client, user_factory, chat_file_factory):
+    user = user_factory(username="blocked_file", password="secret")
+    file_id = chat_file_factory(owner_actor_id=uuid.UUID(user["actor_id"]), vet_status="blocked", vet_reason="policy")
+    token = await _login(gateway_client, user["username"], user["password"])
+
+    response = await gateway_client.post(
+        "/chat/send",
+        json={"message": "что внутри?", "attachment_ids": [str(file_id)]},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ok"] is False
+    assert body["blocked"] is True
+    assert body["reason"] == "file_blocked"
+
+
+@pytest.mark.asyncio
+async def test_chat_send_waits_for_pending_vet(gateway_client, user_factory, chat_file_factory):
+    user = user_factory(username="pending_file", password="secret")
+    file_id = chat_file_factory(owner_actor_id=uuid.UUID(user["actor_id"]), vet_status="uploaded")
+    token = await _login(gateway_client, user["username"], user["password"])
+
+    response = await gateway_client.post(
+        "/chat/send",
+        json={"message": "готово?", "attachment_ids": [str(file_id)]},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ok"] is False
+    assert body["blocked"] is True
+    assert body["reason"] == "vet_pending"
+
+
+@pytest.mark.asyncio
+async def test_chat_send_with_vetted_files_calls_analysis(gateway_client, user_factory, chat_file_factory, monkeypatch):
+    user = user_factory(username="filechat", password="secret")
+    file_id = chat_file_factory(owner_actor_id=uuid.UUID(user["actor_id"]), vet_status="vetted_ok")
+    token = await _login(gateway_client, user["username"], user["password"])
+
+    captured: dict[str, Any] = {}
+
+    async def fake_toolgate_call(body):
+        captured["body"] = body
+        return StubResponse(
+            payload={
+                "ok": True,
+                "route_kind": "pipeline",
+                "pipeline_name": "file_analysis_guarded_v1",
+                "data": {
+                    "ok": True,
+                    "blocked": False,
+                    "reply": "analysis result",
+                    "reason": None,
+                },
+                "trace_id": body["trace_id"],
+            }
+        )
+
+    monkeypatch.setattr(gateway_api, "_toolgate_jobs_execute", fake_toolgate_call)
+
+    response = await gateway_client.post(
+        "/chat/send",
+        json={"message": "проанализируй", "attachment_ids": [str(file_id)]},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ok"] is True
+    assert captured["body"]["job_type"] == gateway_api.CHAT_FILE_ANALYSIS_JOB_TYPE
+    assert captured["body"]["actor_id"] == gateway_api.CHAT_PIPELINE_ACTOR_ID
+    assert captured["body"]["payload"]["file_ids"] == [str(file_id)]
+    assert captured["body"]["payload"]["message_text"] == "проанализируй"
 
 
 @pytest.mark.asyncio

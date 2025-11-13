@@ -38,7 +38,7 @@ async def test_chat_flow_calls_toolgate_with_actor(gateway_client, user_factory,
                 "data": {
                     "ok": True,
                     "blocked": False,
-                    "reply": "pong",
+                    "final_text": "pong",
                     "reason": None,
                 },
             }
@@ -56,5 +56,6 @@ async def test_chat_flow_calls_toolgate_with_actor(gateway_client, user_factory,
     body = response.json()
     assert body["ok"] is True
     assert captured["body"]["job_type"] == gateway_api.CHAT_JOB_TYPE
-    assert captured["body"]["actor_id"] == user["actor_id"]
-    assert captured["body"]["payload"]["message"] == "ping"
+    assert captured["body"]["actor_id"] == gateway_api.CHAT_PIPELINE_ACTOR_ID
+    assert captured["body"]["payload"]["message_text"] == "ping"
+    assert captured["body"]["payload"]["chat_session_id"] == user["actor_id"]

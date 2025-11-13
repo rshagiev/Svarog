@@ -31,6 +31,19 @@ from services.toolgate import main as toolgate_main
 from services.worker import main as worker_main
 
 DEMO_ACTOR_ID = uuid.UUID("64656d6f-2d61-646d-696e-000000000000")
+CHAT_FILE_TOOL_NAMES = [
+    "chat_file_loader",
+    "chat_file_vet_guard",
+    "chat_files_guard",
+    "chat_files_loader",
+    "chat_file_analysis",
+]
+CHAT_TEXT_TOOL_NAMES = [
+    "chat_input_guard",
+    "chat_llm",
+    "chat_output_guard",
+]
+ALL_CHAT_TOOL_NAMES = [*CHAT_FILE_TOOL_NAMES, *CHAT_TEXT_TOOL_NAMES]
 
 
 @dataclass
@@ -53,6 +66,145 @@ class InMemoryDB:
 
     def session_factory(self) -> "FakeSession":
         return FakeSession(self)
+
+
+def _seed_chat_file_pipelines(store: InMemoryDB) -> None:
+    now = datetime.now(timezone.utc)
+    vet_pipeline_id = uuid.uuid4()
+    analysis_pipeline_id = uuid.uuid4()
+    store.pipelines[vet_pipeline_id] = {
+        "id": vet_pipeline_id,
+        "name": "file_vet_v1",
+        "description": "Chat file vetting pipeline",
+        "enabled": True,
+        "created_at": now,
+    }
+    store.pipelines[analysis_pipeline_id] = {
+        "id": analysis_pipeline_id,
+        "name": "file_analysis_guarded_v1",
+        "description": "Guarded chat file analysis pipeline",
+        "enabled": True,
+        "created_at": now,
+    }
+    store.pipeline_steps.extend(
+        [
+            {
+                "id": uuid.uuid4(),
+                "pipeline_id": vet_pipeline_id,
+                "step_order": 1,
+                "step_name": "load_file",
+                "tool_name": "chat_file_loader",
+                "input_mode": "initial_payload",
+                "created_at": now,
+            },
+            {
+                "id": uuid.uuid4(),
+                "pipeline_id": vet_pipeline_id,
+                "step_order": 2,
+                "step_name": "vet_guard",
+                "tool_name": "chat_file_vet_guard",
+                "input_mode": "previous_step_output",
+                "created_at": now,
+            },
+            {
+                "id": uuid.uuid4(),
+                "pipeline_id": analysis_pipeline_id,
+                "step_order": 1,
+                "step_name": "ensure_vetted",
+                "tool_name": "chat_files_guard",
+                "input_mode": "initial_payload",
+                "created_at": now,
+            },
+            {
+                "id": uuid.uuid4(),
+                "pipeline_id": analysis_pipeline_id,
+                "step_order": 2,
+                "step_name": "load_files",
+                "tool_name": "chat_files_loader",
+                "input_mode": "initial_payload",
+                "created_at": now,
+            },
+            {
+                "id": uuid.uuid4(),
+                "pipeline_id": analysis_pipeline_id,
+                "step_order": 3,
+                "step_name": "analyze_files",
+                "tool_name": "chat_file_analysis",
+                "input_mode": "previous_step_output",
+                "created_at": now,
+            },
+        ]
+    )
+    store.job_tool_router["chat_file_vet"] = {
+        "job_type": "chat_file_vet",
+        "tool_name": None,
+        "route_kind": "pipeline",
+        "pipeline_name": "file_vet_v1",
+        "enabled": True,
+        "created_at": now,
+        "updated_at": now,
+    }
+    store.job_tool_router["chat_file_analysis"] = {
+        "job_type": "chat_file_analysis",
+        "tool_name": None,
+        "route_kind": "pipeline",
+        "pipeline_name": "file_analysis_guarded_v1",
+        "enabled": True,
+        "created_at": now,
+        "updated_at": now,
+    }
+
+
+def _seed_chat_guarded_pipeline(store: InMemoryDB) -> None:
+    now = datetime.now(timezone.utc)
+    pipeline_id = uuid.uuid4()
+    store.pipelines[pipeline_id] = {
+        "id": pipeline_id,
+        "name": "chat_guarded_v1",
+        "description": "Guarded chat pipeline",
+        "enabled": True,
+        "created_at": now,
+    }
+    store.pipeline_steps.extend(
+        [
+            {
+                "id": uuid.uuid4(),
+                "pipeline_id": pipeline_id,
+                "step_order": 1,
+                "step_name": "input_guard",
+                "tool_name": "chat_input_guard",
+                "input_mode": "initial_payload",
+                "created_at": now,
+            },
+            {
+                "id": uuid.uuid4(),
+                "pipeline_id": pipeline_id,
+                "step_order": 2,
+                "step_name": "generate_response",
+                "tool_name": "chat_llm",
+                "input_mode": "previous_step_output",
+                "created_at": now,
+            },
+            {
+                "id": uuid.uuid4(),
+                "pipeline_id": pipeline_id,
+                "step_order": 3,
+                "step_name": "output_guard",
+                "tool_name": "chat_output_guard",
+                "input_mode": "previous_step_output",
+                "created_at": now,
+            },
+        ]
+    )
+    store.job_tool_router["chat_message"] = {
+        "job_type": "chat_message",
+        "tool_name": None,
+        "route_kind": "pipeline",
+        "pipeline_name": "chat_guarded_v1",
+        "enabled": True,
+        "created_at": now,
+        "updated_at": now,
+    }
 
 
 class ToolRegistryStub:
@@ -89,6 +241,175 @@ class ToolRegistryStub:
                 timeout_ms=2000,
                 max_retries=0,
                 retry_backoff_ms=0,
+                max_concurrency=0,
+                qps_limit=0,
+                updated_at=now,
+            ),
+            "chat_file_loader": toolgate_main.ToolRecord(
+                name="chat_file_loader",
+                description="Loads chat file metadata and content",
+                endpoint_url="http://gateway:8080/internal/tools/chat-file/load",
+                http_method="POST",
+                request_schema={
+                    "type": "object",
+                    "required": ["file_id"],
+                    "properties": {
+                        "file_id": {"type": "string"},
+                        "include_content": {"type": "boolean"},
+                    },
+                    "additionalProperties": True,
+                },
+                timeout_ms=5000,
+                max_retries=1,
+                retry_backoff_ms=250,
+                max_concurrency=0,
+                qps_limit=0,
+                updated_at=now,
+            ),
+            "chat_file_vet_guard": toolgate_main.ToolRecord(
+                name="chat_file_vet_guard",
+                description="Applies guardrails to chat files",
+                endpoint_url="http://gateway:8080/internal/tools/chat-file/vet",
+                http_method="POST",
+                request_schema={
+                    "type": "object",
+                    "required": ["file_id", "content_b64"],
+                    "properties": {
+                        "file_id": {"type": "string"},
+                        "content_b64": {"type": "string"},
+                    },
+                    "additionalProperties": True,
+                },
+                timeout_ms=5000,
+                max_retries=1,
+                retry_backoff_ms=250,
+                max_concurrency=0,
+                qps_limit=0,
+                updated_at=now,
+            ),
+            "chat_files_guard": toolgate_main.ToolRecord(
+                name="chat_files_guard",
+                description="Checks vetted status for chat files",
+                endpoint_url="http://gateway:8080/internal/tools/chat-files/guard",
+                http_method="POST",
+                request_schema={
+                    "type": "object",
+                    "required": ["file_ids"],
+                    "properties": {
+                        "file_ids": {"type": "array", "items": {"type": "string"}},
+                    },
+                    "additionalProperties": True,
+                },
+                timeout_ms=5000,
+                max_retries=1,
+                retry_backoff_ms=250,
+                max_concurrency=0,
+                qps_limit=0,
+                updated_at=now,
+            ),
+            "chat_files_loader": toolgate_main.ToolRecord(
+                name="chat_files_loader",
+                description="Loads vetted chat files for downstream analysis",
+                endpoint_url="http://gateway:8080/internal/tools/chat-files/load",
+                http_method="POST",
+                request_schema={
+                    "type": "object",
+                    "required": ["file_ids"],
+                    "properties": {
+                        "file_ids": {"type": "array", "items": {"type": "string"}},
+                    },
+                    "additionalProperties": True,
+                },
+                timeout_ms=5000,
+                max_retries=1,
+                retry_backoff_ms=250,
+                max_concurrency=0,
+                qps_limit=0,
+                updated_at=now,
+            ),
+            "chat_file_analysis": toolgate_main.ToolRecord(
+                name="chat_file_analysis",
+                description="Performs guarded analysis for chat attachments",
+                endpoint_url="http://gateway:8080/internal/tools/chat-files/analyze",
+                http_method="POST",
+                request_schema={
+                    "type": "object",
+                    "required": ["files", "message_text"],
+                    "properties": {
+                        "files": {"type": "array", "items": {"type": "object"}},
+                        "message_text": {"type": "string"},
+                    },
+                    "additionalProperties": True,
+                },
+                timeout_ms=15000,
+                max_retries=1,
+                retry_backoff_ms=500,
+                max_concurrency=0,
+                qps_limit=0,
+                updated_at=now,
+            ),
+            "chat_input_guard": toolgate_main.ToolRecord(
+                name="chat_input_guard",
+                description="Guards chat prompts before LLM",
+                endpoint_url="http://gateway:8080/internal/tools/chat-guard/input",
+                http_method="POST",
+                request_schema={
+                    "type": "object",
+                    "required": ["actor_id", "chat_session_id", "message_text"],
+                    "properties": {
+                        "actor_id": {"type": "string"},
+                        "chat_session_id": {"type": "string"},
+                        "message_text": {"type": "string"},
+                    },
+                    "additionalProperties": True,
+                },
+                timeout_ms=5000,
+                max_retries=1,
+                retry_backoff_ms=250,
+                max_concurrency=0,
+                qps_limit=0,
+                updated_at=now,
+            ),
+            "chat_llm": toolgate_main.ToolRecord(
+                name="chat_llm",
+                description="Generates chat responses",
+                endpoint_url="http://gateway:8080/internal/tools/chat-guard/llm",
+                http_method="POST",
+                request_schema={
+                    "type": "object",
+                    "required": ["actor_id", "chat_session_id", "message_text"],
+                    "properties": {
+                        "actor_id": {"type": "string"},
+                        "chat_session_id": {"type": "string"},
+                        "message_text": {"type": "string"},
+                    },
+                    "additionalProperties": True,
+                },
+                timeout_ms=15000,
+                max_retries=1,
+                retry_backoff_ms=500,
+                max_concurrency=0,
+                qps_limit=0,
+                updated_at=now,
+            ),
+            "chat_output_guard": toolgate_main.ToolRecord(
+                name="chat_output_guard",
+                description="Guards LLM responses",
+                endpoint_url="http://gateway:8080/internal/tools/chat-guard/output",
+                http_method="POST",
+                request_schema={
+                    "type": "object",
+                    "required": ["actor_id", "chat_session_id", "response_text"],
+                    "properties": {
+                        "actor_id": {"type": "string"},
+                        "chat_session_id": {"type": "string"},
+                        "response_text": {"type": "string"},
+                    },
+                    "additionalProperties": True,
+                },
+                timeout_ms=5000,
+                max_retries=1,
+                retry_backoff_ms=250,
                 max_concurrency=0,
                 qps_limit=0,
                 updated_at=now,
@@ -379,6 +700,8 @@ class FakeSession:
             owner_actor_id = entry.get("owner_actor_id")
             if isinstance(owner_actor_id, str):
                 entry["owner_actor_id"] = uuid.UUID(owner_actor_id)
+            entry.setdefault("vet_status", "uploaded")
+            entry.setdefault("vet_reason", None)
             file_id = entry["id"]
             self._store.chat_files[str(file_id)] = entry
         elif table == "job_tool_router":
@@ -608,24 +931,17 @@ def in_memory_db(monkeypatch: pytest.MonkeyPatch) -> InMemoryDB:
         "display_name": "Demo Admin",
         "created_at": datetime.now(timezone.utc),
     }
-    store.tool_permissions.append(
-        {
-            "id": 1,
-            "actor_id": DEMO_ACTOR_ID,
-            "tool_name": "leshiy_vet",
-            "effect": "allow",
-            "created_at": datetime.now(timezone.utc),
-        }
-    )
-    store.tool_permissions.append(
-        {
-            "id": 2,
-            "actor_id": DEMO_ACTOR_ID,
-            "tool_name": "test_echo",
-            "effect": "allow",
-            "created_at": datetime.now(timezone.utc),
-        }
-    )
+    permission_names = ["leshiy_vet", "test_echo", *ALL_CHAT_TOOL_NAMES]
+    for idx, tool_name in enumerate(permission_names, start=1):
+        store.tool_permissions.append(
+            {
+                "id": idx,
+                "actor_id": DEMO_ACTOR_ID,
+                "tool_name": tool_name,
+                "effect": "allow",
+                "created_at": datetime.now(timezone.utc),
+            }
+        )
     now = datetime.now(timezone.utc)
     store.job_tool_router["leshiy_vet"] = {
         "job_type": "leshiy_vet",
@@ -645,6 +961,8 @@ def in_memory_db(monkeypatch: pytest.MonkeyPatch) -> InMemoryDB:
         "created_at": now,
         "updated_at": now,
     }
+    _seed_chat_file_pipelines(store)
+    _seed_chat_guarded_pipeline(store)
     return store
 
 
@@ -700,6 +1018,8 @@ def chat_file_factory(in_memory_db: InMemoryDB):  # noqa: ARG001
         stored_path: str | None = None,
         mime_type: str = "text/plain",
         size_bytes: int = 5,
+        vet_status: str = "uploaded",
+        vet_reason: str | None = None,
     ) -> uuid.UUID:
         session = gateway_api.SessionLocal()
         file_id = uuid.uuid4()
@@ -712,6 +1032,8 @@ def chat_file_factory(in_memory_db: InMemoryDB):  # noqa: ARG001
                     stored_path=stored_path or f"/tmp/{file_id}",
                     mime_type=mime_type,
                     size_bytes=size_bytes,
+                    vet_status=vet_status,
+                    vet_reason=vet_reason,
                 )
             )
             session.commit()
@@ -744,11 +1066,21 @@ def test_echo_sync_client(in_memory_db: InMemoryDB) -> Iterator[TestClient]:  # 
 
 
 @pytest.fixture
+def gateway_sync_client(in_memory_db: InMemoryDB) -> Iterator[TestClient]:  # noqa: ARG001
+    client = TestClient(gateway_api.app)
+    try:
+        yield client
+    finally:
+        client.close()
+
+
+@pytest.fixture
 def toolgate_sync_client(
     monkeypatch: pytest.MonkeyPatch,
     in_memory_db: InMemoryDB,  # noqa: ARG001
     leshiy_sync_client: TestClient,
     test_echo_sync_client: TestClient,
+    gateway_sync_client: TestClient,
 ) -> Iterator[TestClient]:
     async def _call_tool_stub(
         tool: toolgate_main.ToolRecord,
@@ -763,6 +1095,8 @@ def toolgate_sync_client(
             client = leshiy_sync_client
         elif tool.name == "test_echo":
             client = test_echo_sync_client
+        elif tool.name in ALL_CHAT_TOOL_NAMES:
+            client = gateway_sync_client
         else:
             return False, 400, None, f"unknown_tool:{tool.name}", 1
         resp = client.post(path, json=payload)
@@ -794,6 +1128,7 @@ def worker_runner(
     in_memory_db: InMemoryDB,  # noqa: ARG001
     leshiy_sync_client: TestClient,
     test_echo_sync_client: TestClient,
+    gateway_sync_client: TestClient,
     toolgate_sync_client: TestClient,
 ) -> Callable[[int], Awaitable[None]]:
     worker = worker_main.JobWorker(gateway_api.SessionLocal, heartbeat_seconds=0)
@@ -849,6 +1184,8 @@ def worker_runner(
             client = leshiy_sync_client
         elif tool.name == "test_echo":
             client = test_echo_sync_client
+        elif tool.name in ALL_CHAT_TOOL_NAMES:
+            client = gateway_sync_client
         else:
             return False, 400, None, f"unknown_tool:{tool.name}", 1
         resp = client.post(path, json=payload)

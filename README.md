@@ -103,20 +103,38 @@ curl -X POST http://localhost:8000/auth/login \
 ## Чат-демо поверх TOOL-GATE
 
 - Web UI `/chat` использует тот же bearer-токен, что и API. Без токена ручка возвращает `401`.
-- Файлы грузятся на gateway через `POST /chat/upload` (multipart `file=`). Хранилище на диске задаётся `CHAT_UPLOAD_DIR`, а метаданные лежат в таблице `chat_files`.
-- Сообщения отправляются через `POST /chat/send`:
+- `POST /chat/upload` сохраняет файл в `CHAT_UPLOAD_DIR`, создаёт запись в `chat_files` и сразу ставит задачу `chat_file_vet` (pipeline `file_vet_v1`). Пока vet не завершён, статус `vet_status=uploaded`.
+- Статусы `chat_files`:
+  - `uploaded` — файл ожидает пайплайна vetting.
+  - `vetted_ok` — прошёл проверку, его можно отправлять в анализ.
+  - `blocked`/`error` — политика запретила использование; `/chat/send` вернёт `reason=file_blocked`.
+- Сообщения через `POST /chat/send`:
   - Тело: `{ "message": "<текст>", "attachment_ids": ["<uuid>", ...] }`.
-  - Gateway проверяет владение файлами (по `owner_actor_id`) и вызывает TOOL-GATE `/v1/jobs/execute` с `job_type=chat_message`, `tenant_id=CHAT_TENANT_ID` и `actor_id` пользователя.
-  - Ответ пайплайна адаптируется к `{ ok, blocked, reason, message, trace_id? }`.
-- Для дебага можно включить HTML-чат (`GET /chat`), который подсвечивает базовый UX и точки интеграции: `upload → file_id`, `send → чат-ответ`.
+  - Если вложения присутствуют, Gateway проверяет `vet_status` и:
+    - `blocked/error` → мгновенный ответ `{"ok":false,"reason":"file_blocked"}` без вызова TOOL-GATE.
+    - `uploaded` → ответ `vet_pending`, пока `chat_file_vet` не завершится.
+    - `vetted_ok` → вызов TOOL-GATE с `job_type=chat_file_analysis`, пайплайн `file_analysis_guarded_v1`.
+  - Сообщения **без вложений** всегда создают `job_type=chat_message`, и job router отправляет их в `chat_guarded_v1`: `chat_input_guard` → `chat_llm` → `chat_output_guard`. Input guard возвращает `reason=policy_blocked`, если сам запрос нарушает политику, output guard — `reason=output_policy_blocked`, если финальный ответ содержит запрещённые паттерны. Всё это видно в `/replay/{trace_id}`.
+- Ответ пайплайна нормализуется до `{ ok, blocked, reason, message, trace_id }`, чтобы UI мог подсветить исход.
+- Для дебага используйте `/replay/{trace_id}` — там будут `job_leased` и `pipeline_*` события для `file_vet_v1` / `file_analysis_guarded_v1` / `chat_guarded_v1`.
+
+### Guarded Chat
+
+`chat_guarded_v1` — единый текстовый маршрут:
+
+1. **Input guard (`chat_input_guard`)** проверяет prompt, ищет запрещённые ключевые слова, режет шум и возвращает нормализованный текст. При блокировке downstream шаги не вызовутся.
+2. **LLM (`chat_llm`)** работает с очищенным prompt и коротким контекстом (tail ≤3 сообщений) и формирует ответ.
+3. **Output guard (`chat_output_guard`)** проверяет результат, применяет пост-фильтры и отрезает ответ до безопасной длины (по умолчанию ≤4000 символов). В случае нарушения возвращает `blocked=True` и ошибку `output_policy_blocked`.
+
+В `tools`, `tool_permissions` и `job_tool_router` можно переопределить эндпоинты/лимиты без изменения кода, а `/ops` → Job routes покажет актуальную конфигурацию. Реплей по `trace_id` фиксирует `pipeline_step_*` для всех трёх инструментов, поэтому ops/безопасники видят, где именно сработала политика.
 
 Минимальный цикл:
 
 1. Создать пользователя.
 2. `POST /auth/login` → получить токен.
-3. (опционально) `POST /chat/upload` → `file_id`.
-4. `POST /chat/send` с сообщением и `attachment_ids`.
-5. Проверить, что TOOL-GATE увидел `job_type="chat_message"` и `actor_id` пользователя (см. e2e тест `tests/e2e/test_chat_flow.py`).
+3. `POST /chat/upload` → сохранить файл (`vet_status=uploaded`, job `chat_file_vet`).
+4. Дождаться воркера (`make demo-jobs` или `worker_runner`), убедиться, что `chat_files.vet_status='vetted_ok'`.
+5. `POST /chat/send` с сообщением и `attachment_ids` → TOOL-GATE вызовет pipeline `file_analysis_guarded_v1` и вернёт summary.
 
 ## Тестовое покрытие
 

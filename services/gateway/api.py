@@ -66,6 +66,27 @@ TOOLGATE_TOKEN = os.getenv("TOOLGATE_TOKEN", "dev-toolgate")
 TOOLGATE_TIMEOUT = float(os.getenv("GATEWAY_TOOLGATE_TIMEOUT", "10"))
 CHAT_JOB_TYPE = os.getenv("CHAT_JOB_TYPE", "chat_message")
 CHAT_TENANT_ID = os.getenv("CHAT_TENANT_ID", "demo")
+CHAT_FILE_TENANT_ID = os.getenv("CHAT_FILE_TENANT_ID", CHAT_TENANT_ID)
+CHAT_FILE_VET_JOB_TYPE = os.getenv("CHAT_FILE_VET_JOB_TYPE", "chat_file_vet")
+CHAT_FILE_ANALYSIS_JOB_TYPE = os.getenv("CHAT_FILE_ANALYSIS_JOB_TYPE", "chat_file_analysis")
+CHAT_FILE_BLOCKED_MESSAGE = os.getenv("CHAT_FILE_BLOCKED_MESSAGE", "Файл заблокирован политиками")
+CHAT_FILE_PENDING_MESSAGE = os.getenv("CHAT_FILE_PENDING_MESSAGE", "Файл ещё проверяется, попробуйте позже")
+CHAT_PIPELINE_ACTOR_ID = os.getenv("CHAT_PIPELINE_ACTOR_ID", "64656d6f-2d61-646d-696e-000000000000")
+CHAT_TEXT_INPUT_BLOCKLIST = (
+    "blocked",
+    "forbidden",
+    "malware",
+    "запрещено",
+    "секретно",
+)
+CHAT_TEXT_OUTPUT_BLOCKLIST = (
+    "secret",
+    "classified",
+    "blocked",
+    "запрещено",
+    "утечка",
+)
+CHAT_RESPONSE_MAX_CHARS = 4000
 ADMIN_TOKEN = os.getenv("ADMIN_TOKEN", "dev-admin")
 OPS_ACTOR_ID = os.getenv("OPS_ACTOR_ID", "ops-admin")
 SVAROK_ADMIN_TOKEN = os.getenv("SVAROK_ADMIN_TOKEN", "dev-admin-token")
@@ -365,6 +386,90 @@ class ChatSendRequest(BaseModel):
     @classmethod
     def _default_attachments(cls, value: list[str] | None) -> list[str]:
         return value or []
+
+
+class ChatFileLoadRequest(BaseModel):
+    file_id: uuid.UUID
+    include_content: bool = True
+
+
+class ChatFileVetPayload(BaseModel):
+    file_id: uuid.UUID
+    content_b64: str
+    original_name: str | None = None
+    mime_type: str | None = None
+    size_bytes: int | None = None
+
+
+class ChatFilesGuardRequest(BaseModel):
+    file_ids: list[uuid.UUID]
+    actor_id: str | None = None
+    message_text: str | None = None
+
+
+class ChatFilesLoadRequest(BaseModel):
+    file_ids: list[uuid.UUID]
+    actor_id: str | None = None
+    message_text: str | None = None
+
+
+class ChatFileRecordPayload(BaseModel):
+    file_id: uuid.UUID
+    original_name: str | None = None
+    mime_type: str | None = None
+    size_bytes: int | None = None
+    content_b64: str
+
+
+class ChatFileAnalysisRequest(BaseModel):
+    files: list[ChatFileRecordPayload]
+    message_text: str
+    actor_id: str | None = None
+    actor_username: str | None = None
+
+
+class ChatInputGuardRequest(BaseModel):
+    actor_id: str
+    chat_session_id: str
+    message_text: str
+    chat_context: list[str] = Field(default_factory=list)
+    user_metadata: dict[str, Any] | None = None
+
+    @field_validator("message_text")
+    @classmethod
+    def _message_required(cls, value: str) -> str:
+        if not value or not value.strip():
+            raise ValueError("message_text_required")
+        return value
+
+
+class ChatLLMRequest(BaseModel):
+    actor_id: str
+    chat_session_id: str
+    message_text: str
+    chat_context: list[str] = Field(default_factory=list)
+    user_metadata: dict[str, Any] | None = None
+
+    @field_validator("message_text")
+    @classmethod
+    def _llm_message_required(cls, value: str) -> str:
+        if not value or not value.strip():
+            raise ValueError("message_text_required")
+        return value
+
+
+class ChatOutputGuardRequest(BaseModel):
+    actor_id: str
+    chat_session_id: str
+    response_text: str
+    user_metadata: dict[str, Any] | None = None
+
+    @field_validator("response_text")
+    @classmethod
+    def _response_required(cls, value: str) -> str:
+        if not value or not value.strip():
+            raise ValueError("response_text_required")
+        return value
 
 
 class IngestRequest(BaseModel):
@@ -2266,6 +2371,41 @@ def _ensure_owned_attachments(session: Session, attachment_ids: list[str], actor
     return [str(value) for value in normalized]
 
 
+def _detect_blocked_keyword(text: str, keywords: tuple[str, ...]) -> str | None:
+    lowered = text.lower()
+    for keyword in keywords:
+        if keyword in lowered:
+            return keyword
+    return None
+
+
+def _truncate_chat_text(value: str) -> str:
+    value = value.strip()
+    if len(value) <= CHAT_RESPONSE_MAX_CHARS:
+        return value
+    return value[:CHAT_RESPONSE_MAX_CHARS]
+
+
+def _extract_pipeline_data(payload_json: Mapping[str, Any]) -> dict[str, Any] | None:
+    data = payload_json.get("data")
+    if isinstance(data, dict):
+        return data
+    pipeline_result = payload_json.get("pipeline_result")
+    if not isinstance(pipeline_result, dict):
+        return None
+    final_output = pipeline_result.get("final_output")
+    if isinstance(final_output, dict):
+        return final_output
+    steps = pipeline_result.get("steps")
+    if isinstance(steps, list):
+        for step in steps:
+            if isinstance(step, dict) and step.get("status") == "failed":
+                output = step.get("output")
+                if isinstance(output, dict):
+                    return output
+    return None
+
+
 def _chat_upstream_error_response() -> JSONResponse:
     return JSONResponse(
         status_code=502,
@@ -2276,6 +2416,120 @@ def _chat_upstream_error_response() -> JSONResponse:
             "message": "Chat backend unavailable",
         },
     )
+
+
+def _chat_actor_envelope(user: AuthenticatedUser, *, source: str = "web-chat") -> ActorEnvelope:
+    return {
+        "actor_id": user.actor_id,
+        "actor_type": "human",
+        "display_name": user.username,
+        "source": source,
+    }
+
+
+def _enqueue_chat_file_vet_job(session: Session, *, file_id: uuid.UUID, owner: AuthenticatedUser) -> str:
+    now = datetime.now(timezone.utc)
+    trace_id = uuid.uuid4()
+    payload = {
+        "file_id": str(file_id),
+        "tenant_id": CHAT_FILE_TENANT_ID,
+        "trace_id": str(trace_id),
+        "actor": _chat_actor_envelope(owner, source="chat_upload"),
+        "chat_session_id": owner.actor_id,
+        "owner_actor_id": owner.actor_id,
+    }
+    session.execute(
+        sa.insert(models.jobs).values(
+            doc_id=file_id,
+            job_type=CHAT_FILE_VET_JOB_TYPE,
+            trace_id=trace_id,
+            payload=payload,
+            run_at=now,
+            status="pending",
+            priority=0,
+            attempts=0,
+            created_at=now,
+        )
+    )
+    logger.info(
+        "chat_file_vet_job_enqueued",
+        file_id=str(file_id),
+        trace_id=str(trace_id),
+        job_type=CHAT_FILE_VET_JOB_TYPE,
+    )
+    return str(trace_id)
+
+
+def _fetch_chat_file_rows(session: Session, attachment_ids: list[str]) -> dict[str, Mapping[str, Any]]:
+    if not attachment_ids:
+        return {}
+    results: dict[str, Mapping[str, Any]] = {}
+    for raw_id in attachment_ids:
+        try:
+            file_uuid = uuid.UUID(raw_id)
+        except (TypeError, ValueError):
+            continue
+        row = (
+            session.execute(
+                sa.select(
+                    models.chat_files.c.id,
+                    models.chat_files.c.vet_status,
+                    models.chat_files.c.vet_reason,
+                    models.chat_files.c.original_name,
+                ).where(models.chat_files.c.id == file_uuid)
+            )
+            .mappings()
+            .first()
+        )
+        if row:
+            results[str(row["id"])] = row
+    return results
+
+
+def _select_chat_files_for_tools(session: Session, file_ids: list[uuid.UUID]) -> list[Mapping[str, Any]]:
+    if not file_ids:
+        return []
+    rows: list[Mapping[str, Any]] = []
+    for file_id in file_ids:
+        row = (
+            session.execute(
+                sa.select(
+                    models.chat_files.c.id,
+                    models.chat_files.c.owner_actor_id,
+                    models.chat_files.c.original_name,
+                    models.chat_files.c.stored_path,
+                    models.chat_files.c.mime_type,
+                    models.chat_files.c.size_bytes,
+                    models.chat_files.c.vet_status,
+                    models.chat_files.c.vet_reason,
+                ).where(models.chat_files.c.id == file_id)
+            )
+            .mappings()
+            .first()
+        )
+        if row:
+            rows.append(row)
+    return rows
+
+
+def _chat_file_guard_response(
+    *,
+    ok: bool,
+    message: str,
+    reason: str,
+    blocked: bool,
+    status_code: int = 200,
+    extra: dict[str, Any] | None = None,
+) -> JSONResponse:
+    payload: dict[str, Any] = {
+        "ok": ok,
+        "blocked": blocked,
+        "reason": reason,
+        "message": message,
+    }
+    if extra:
+        payload.update(extra)
+    return JSONResponse(status_code=status_code, content=payload)
 
 
 @app.post("/auth/login")
@@ -2333,8 +2587,11 @@ async def chat_upload(
                 stored_path=str(target_path),
                 mime_type=mime_type,
                 size_bytes=size_bytes,
+                vet_status="uploaded",
+                vet_reason=None,
             )
         )
+        _enqueue_chat_file_vet_job(session, file_id=file_id, owner=current_user)
         session.commit()
     except Exception:
         session.rollback()
@@ -2342,8 +2599,14 @@ async def chat_upload(
         raise
     finally:
         session.close()
-    logger.info("chat_file_uploaded", user=current_user.username, file_id=str(file_id), path=str(target_path))
-    return JSONResponse({"ok": True, "file_id": str(file_id)})
+    logger.info(
+        "chat_file_uploaded",
+        user=current_user.username,
+        file_id=str(file_id),
+        path=str(target_path),
+        vet_status="uploaded",
+    )
+    return JSONResponse({"ok": True, "file_id": str(file_id), "vet_status": "uploaded"})
 
 
 @app.post("/chat/send")
@@ -2354,23 +2617,74 @@ async def chat_send(
     session: Session = SessionLocal()
     try:
         attachments = _ensure_owned_attachments(session, payload.attachment_ids, current_user.actor_id)
+        attachment_rows = _fetch_chat_file_rows(session, attachments)
     finally:
         session.close()
+    if attachments:
+        logger.debug(
+            "chat_send_attachment_statuses",
+            attachment_count=len(attachments),
+            statuses=[{"file_id": file_id, "vet_status": (attachment_rows.get(file_id) or {}).get("vet_status")} for file_id in attachments],
+        )
+    actor_payload = _chat_actor_envelope(current_user)
+    toolgate_actor_id = CHAT_PIPELINE_ACTOR_ID
+    tenant_id = CHAT_TENANT_ID
+    job_type = CHAT_JOB_TYPE
+    message_text = payload.message.strip()
+    user_metadata = {
+        "username": current_user.username,
+        "actor_id": current_user.actor_id,
+        "source": "web-chat",
+    }
+    request_payload: dict[str, Any] = {
+        "actor_id": current_user.actor_id,
+        "chat_session_id": current_user.actor_id,
+        "message_text": message_text,
+        "chat_context": [],
+        "user_metadata": user_metadata,
+    }
+    if attachments:
+        blocked = [
+            row for row in attachment_rows.values() if row.get("vet_status") in {"blocked", "error"}
+        ]
+        if blocked:
+            reasons = [row.get("vet_reason") for row in blocked if row.get("vet_reason")]
+            return _chat_file_guard_response(
+                ok=False,
+                blocked=True,
+                reason="file_blocked",
+                message=CHAT_FILE_BLOCKED_MESSAGE,
+                extra={
+                    "blocked_ids": [str(row["id"]) for row in blocked],
+                    "vet_reason": reasons[0] if reasons else None,
+                },
+            )
+        pending = [
+            row for row in attachment_rows.values() if row.get("vet_status") == "uploaded"
+        ]
+        if pending:
+            return _chat_file_guard_response(
+                ok=False,
+                blocked=True,
+                reason="vet_pending",
+                message=CHAT_FILE_PENDING_MESSAGE,
+                extra={"pending_ids": [str(row["id"]) for row in pending]},
+            )
+        job_type = CHAT_FILE_ANALYSIS_JOB_TYPE
+        tenant_id = CHAT_FILE_TENANT_ID
+        request_payload = {
+            "message_text": message_text,
+            "file_ids": attachments,
+            "actor": actor_payload,
+            "user_metadata": user_metadata,
+        }
     trace_id = str(uuid.uuid4())
     body = {
-        "job_type": CHAT_JOB_TYPE,
+        "job_type": job_type,
         "trace_id": trace_id,
-        "tenant_id": CHAT_TENANT_ID,
-        "actor_id": current_user.actor_id,
-        "payload": {
-            "message": payload.message,
-            "attachment_ids": attachments,
-            "user_metadata": {
-                "username": current_user.username,
-                "actor_id": current_user.actor_id,
-                "source": "web-chat",
-            },
-        },
+        "tenant_id": tenant_id,
+        "actor_id": toolgate_actor_id,
+        "payload": request_payload,
     }
     try:
         response = await _toolgate_jobs_execute(body)
@@ -2385,13 +2699,19 @@ async def chat_send(
     except json.JSONDecodeError as exc:
         logger.warning("chat_toolgate_invalid_json", error=str(exc))
         return _chat_upstream_error_response()
-    trace_hint = payload_json.get("trace_id")
-    data = payload_json.get("data")
+    trace_hint = payload_json.get("trace_id") or trace_id
+    data = _extract_pipeline_data(payload_json)
     if not isinstance(data, dict):
         return _chat_upstream_error_response()
     blocked = bool(data.get("blocked", False))
-    reply_text = data.get("reply") or "Не удалось обработать запрос"
-    reason = data.get("reason")
+    reply_text = (
+        data.get("final_text")
+        or data.get("reply")
+        or data.get("response_text")
+        or data.get("message")
+        or "Не удалось обработать запрос"
+    )
+    reason = data.get("error") or data.get("reason") or payload_json.get("error")
     final_payload = {
         "blocked": blocked,
         "reason": reason,
@@ -2399,15 +2719,328 @@ async def chat_send(
     }
     if trace_hint:
         final_payload["trace_id"] = trace_hint
-    if not data.get("ok", False):
+    data_ok = data.get("ok")
+    pipeline_ok = payload_json.get("ok")
+    is_ok = data_ok if data_ok is not None else pipeline_ok
+    if not is_ok:
         final_payload["ok"] = False
-        if "reason" not in final_payload or final_payload["reason"] is None:
-            final_payload["reason"] = "chat_error"
-        if "message" not in final_payload or not final_payload["message"]:
+        if final_payload.get("reason") is None:
+            final_payload["reason"] = payload_json.get("error") or data.get("error") or "chat_error"
+        if not final_payload.get("message"):
             final_payload["message"] = "Не удалось обработать запрос"
         return JSONResponse(status_code=200, content=final_payload)
     final_payload["ok"] = True
     return JSONResponse(status_code=200, content=final_payload)
+
+
+def _serialize_chat_file(row: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "file_id": str(row["id"]),
+        "original_name": row.get("original_name"),
+        "mime_type": row.get("mime_type"),
+        "size_bytes": row.get("size_bytes"),
+        "vet_status": row.get("vet_status"),
+        "vet_reason": row.get("vet_reason"),
+    }
+
+
+@app.post("/internal/tools/chat-file/load")
+async def tool_chat_file_load(payload: ChatFileLoadRequest) -> dict[str, Any]:
+    session: Session = SessionLocal()
+    try:
+        row = (
+            session.execute(
+                sa.select(
+                    models.chat_files.c.id,
+                    models.chat_files.c.original_name,
+                    models.chat_files.c.mime_type,
+                    models.chat_files.c.size_bytes,
+                    models.chat_files.c.vet_status,
+                    models.chat_files.c.vet_reason,
+                    models.chat_files.c.stored_path,
+                ).where(models.chat_files.c.id == payload.file_id)
+            )
+            .mappings()
+            .first()
+        )
+    finally:
+        session.close()
+    if not row:
+        return {"ok": False, "error": "file_not_found", "status_code": 404}
+    data = _serialize_chat_file(row)
+    if payload.include_content:
+        try:
+            content = Path(row["stored_path"]).read_bytes()
+        except OSError as exc:
+            logger.warning("chat_tool_file_missing", file_id=str(payload.file_id), error=str(exc))
+            return {"ok": False, "error": "file_missing", "status_code": 409}
+        data["content_b64"] = base64.b64encode(content).decode("utf-8")
+    data["ok"] = True
+    data["status_code"] = 200
+    return data
+
+
+@app.post("/internal/tools/chat-file/vet")
+async def tool_chat_file_vet(payload: ChatFileVetPayload) -> dict[str, Any]:
+    try:
+        decoded = base64.b64decode(payload.content_b64)
+    except binascii.Error:
+        decoded = b""
+        vet_status = "error"
+        vet_reason = "decode_failed"
+    else:
+        text = decoded.decode("utf-8", errors="ignore").lower()
+        blocked_keyword = next((word for word in ("malware", "blocked", "запрещено") if word in text), None)
+        if blocked_keyword:
+            vet_status = "blocked"
+            vet_reason = f"keyword:{blocked_keyword}"
+        elif payload.size_bytes and payload.size_bytes > MAX_UPLOAD_MB * 1024 * 1024:
+            vet_status = "error"
+            vet_reason = "file_too_large"
+        else:
+            vet_status = "vetted_ok"
+            vet_reason = None
+    session: Session = SessionLocal()
+    try:
+        result = session.execute(
+            sa.update(models.chat_files)
+            .where(models.chat_files.c.id == payload.file_id)
+            .values(vet_status=vet_status, vet_reason=vet_reason)
+        )
+        if result.rowcount == 0:
+            session.rollback()
+            return {"ok": False, "error": "file_not_found", "status_code": 404}
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+    logger.info(
+        "chat_file_vet_completed",
+        file_id=str(payload.file_id),
+        vet_status=vet_status,
+        vet_reason=vet_reason,
+    )
+    return {
+        "ok": True,
+        "status_code": 200,
+        "file_id": str(payload.file_id),
+        "vet_status": vet_status,
+        "vet_reason": vet_reason,
+    }
+
+
+@app.post("/internal/tools/chat-files/guard")
+async def tool_chat_files_guard(payload: ChatFilesGuardRequest) -> dict[str, Any]:
+    if not payload.file_ids:
+        return {"ok": False, "error": "file_ids_required", "status_code": 400}
+    session: Session = SessionLocal()
+    try:
+        rows = _select_chat_files_for_tools(session, payload.file_ids)
+    finally:
+        session.close()
+    if len(rows) != len(payload.file_ids):
+        return {"ok": False, "error": "file_not_found", "status_code": 404}
+    blocked = [row for row in rows if row["vet_status"] in {"blocked", "error"}]
+    logger.debug(
+        "chat_files_guard_statuses",
+        total=len(rows),
+        blocked=len(blocked),
+        pending=sum(1 for row in rows if row["vet_status"] == "uploaded"),
+    )
+    if blocked:
+        return {
+            "ok": False,
+            "status_code": 409,
+            "error": "file_blocked",
+            "blocked_ids": [str(row["id"]) for row in blocked],
+            "vet_reason": blocked[0]["vet_reason"],
+        }
+    pending = [row for row in rows if row["vet_status"] == "uploaded"]
+    if pending:
+        return {
+            "ok": False,
+            "status_code": 409,
+            "error": "vet_pending",
+            "pending_ids": [str(row["id"]) for row in pending],
+        }
+    return {
+        "ok": True,
+        "status_code": 200,
+        "file_ids": [str(row["id"]) for row in rows],
+        "actor_id": payload.actor_id,
+        "message_text": payload.message_text,
+    }
+
+
+@app.post("/internal/tools/chat-files/load")
+async def tool_chat_files_load(payload: ChatFilesLoadRequest) -> dict[str, Any]:
+    if not payload.file_ids:
+        return {"ok": False, "error": "file_ids_required", "status_code": 400}
+    session: Session = SessionLocal()
+    try:
+        rows = _select_chat_files_for_tools(session, payload.file_ids)
+    finally:
+        session.close()
+    if len(rows) != len(payload.file_ids):
+        return {"ok": False, "error": "file_not_found", "status_code": 404}
+    files: list[dict[str, Any]] = []
+    for row in rows:
+        try:
+            content = Path(row["stored_path"]).read_bytes()
+        except OSError as exc:
+            logger.warning("chat_tool_file_missing", file_id=str(row["id"]), error=str(exc))
+            return {"ok": False, "error": "file_missing", "status_code": 409}
+        entry = _serialize_chat_file(row)
+        entry["content_b64"] = base64.b64encode(content).decode("utf-8")
+        files.append(entry)
+    return {
+        "ok": True,
+        "status_code": 200,
+        "files": files,
+        "actor_id": payload.actor_id,
+        "message_text": payload.message_text,
+    }
+
+
+@app.post("/internal/tools/chat-files/analyze")
+async def tool_chat_files_analyze(payload: ChatFileAnalysisRequest) -> dict[str, Any]:
+    if not payload.files:
+        return {"ok": False, "status_code": 400, "error": "files_required"}
+    summaries: list[str] = []
+    for record in payload.files:
+        try:
+            decoded = base64.b64decode(record.content_b64)
+            decoded_text = decoded.decode("utf-8", errors="ignore")
+        except binascii.Error:
+            decoded_text = ""
+        snippet = decoded_text.strip()[:200] if decoded_text else ""
+        label = record.original_name or str(record.file_id)
+        if snippet:
+            summaries.append(f"{label}: {snippet}")
+        else:
+            summaries.append(f"{label}: <binary/{record.mime_type or 'unknown'}>")
+    reply_sections: list[str] = []
+    if payload.message_text:
+        reply_sections.append(f"Сообщение: {payload.message_text.strip()}")
+    reply_sections.append("Анализ файлов:\n" + "\n".join(summaries))
+    reply_text = "\n\n".join(reply_sections)
+    return {
+        "ok": True,
+        "status_code": 200,
+        "reply": reply_text,
+        "blocked": False,
+        "reason": None,
+        "files_analyzed": len(payload.files),
+    }
+
+
+@app.post("/internal/tools/chat-guard/input")
+async def tool_chat_input_guard(payload: ChatInputGuardRequest) -> dict[str, Any]:
+    normalized = _truncate_chat_text(payload.message_text)
+    keyword = _detect_blocked_keyword(normalized, CHAT_TEXT_INPUT_BLOCKLIST)
+    if keyword:
+        logger.info(
+            "chat_input_guard_blocked",
+            actor_id=payload.actor_id,
+            chat_session_id=payload.chat_session_id,
+            keyword=keyword,
+        )
+        return {
+            "ok": False,
+            "status_code": 200,
+            "blocked": True,
+            "reason": f"keyword:{keyword}",
+            "error": "policy_blocked",
+            "message": "Сообщение заблокировано политикой",
+        }
+    limited_context = [entry.strip() for entry in (payload.chat_context[-3:] if payload.chat_context else []) if entry]
+    result = {
+        "ok": True,
+        "status_code": 200,
+        "blocked": False,
+        "reason": None,
+        "message_text": normalized,
+        "chat_context": limited_context,
+        "actor_id": payload.actor_id,
+        "chat_session_id": payload.chat_session_id,
+        "user_metadata": payload.user_metadata or {},
+    }
+    logger.debug(
+        "chat_input_guard_passed",
+        actor_id=payload.actor_id,
+        chat_session_id=payload.chat_session_id,
+        context=len(limited_context),
+    )
+    return result
+
+
+@app.post("/internal/tools/chat-guard/llm")
+async def tool_chat_llm(payload: ChatLLMRequest) -> dict[str, Any]:
+    sanitized_prompt = _truncate_chat_text(payload.message_text)
+    context_lines = [entry.strip() for entry in payload.chat_context if entry.strip()]
+    response_sections: list[str] = []
+    if context_lines:
+        response_sections.append("Контекст: " + " | ".join(context_lines[-3:]))
+    response_sections.append(f"Ответ: {sanitized_prompt}")
+    response_text = "\n".join(response_sections)
+    logger.debug(
+        "chat_llm_responded",
+        actor_id=payload.actor_id,
+        chat_session_id=payload.chat_session_id,
+        prompt_len=len(sanitized_prompt),
+    )
+    return {
+        "ok": True,
+        "status_code": 200,
+        "response_text": response_text,
+        "actor_id": payload.actor_id,
+        "chat_session_id": payload.chat_session_id,
+        "chat_context": context_lines[-3:],
+        "blocked": False,
+        "reason": None,
+        "user_metadata": payload.user_metadata or {},
+    }
+
+
+@app.post("/internal/tools/chat-guard/output")
+async def tool_chat_output_guard(payload: ChatOutputGuardRequest) -> dict[str, Any]:
+    normalized = _truncate_chat_text(payload.response_text)
+    keyword = _detect_blocked_keyword(normalized, CHAT_TEXT_OUTPUT_BLOCKLIST)
+    if keyword:
+        reason = f"keyword:{keyword}"
+        logger.info(
+            "chat_output_guard_blocked",
+            actor_id=payload.actor_id,
+            chat_session_id=payload.chat_session_id,
+            keyword=keyword,
+        )
+        return {
+            "ok": False,
+            "status_code": 200,
+            "blocked": True,
+            "reason": reason,
+            "error": "output_policy_blocked",
+            "message": "Ответ заблокирован политикой",
+        }
+    logger.debug(
+        "chat_output_guard_passed",
+        actor_id=payload.actor_id,
+        chat_session_id=payload.chat_session_id,
+        length=len(normalized),
+    )
+    return {
+        "ok": True,
+        "status_code": 200,
+        "blocked": False,
+        "reason": None,
+        "final_text": normalized,
+        "reply": normalized,
+        "actor_id": payload.actor_id,
+        "chat_session_id": payload.chat_session_id,
+        "user_metadata": payload.user_metadata or {},
+    }
 
 
 @app.get("/chat", response_class=HTMLResponse)

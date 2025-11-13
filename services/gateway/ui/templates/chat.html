@@ -6,6 +6,14 @@
     <div class="chat-messages" id="chat-messages">
         <p class="placeholder">Сообщения будут отображаться здесь.</p>
     </div>
+    <div class="chat-guard-status">
+        <p class="success-hint">
+            Текстовые сообщения идут через пайплайн <code>chat_guarded_v1</code> (input guard → LLM → output guard).
+        </p>
+        <p class="blocked-hint">
+            Если политика сработает, UI покажет сообщение <span class="blocked-label">«Ответ заблокирован политикой»</span>.
+        </p>
+    </div>
     <form class="chat-form" method="post">
         <label class="field">
             <span>Сообщение</span>

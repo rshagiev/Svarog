@@ -46,8 +46,10 @@ async def test_admin_list_pipelines_and_steps(gateway_client, in_memory_db: InMe
     assert payload["ok"] is True
     pipeline_rows = payload["pipelines"]
     assert pipeline_rows
-    assert pipeline_rows[0]["name"] == "ops_chain"
-    assert pipeline_rows[0]["step_count"] == 2
+    names = [row["name"] for row in pipeline_rows]
+    assert "ops_chain" in names
+    ops_row = next(row for row in pipeline_rows if row["name"] == "ops_chain")
+    assert ops_row["step_count"] == 2
 
     steps_response = await gateway_client.get(f"/admin/pipelines/{pipeline_id}/steps", headers=ADMIN_HEADERS)
     assert steps_response.status_code == 200

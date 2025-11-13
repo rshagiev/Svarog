@@ -98,3 +98,31 @@ curl -X POST "$GATEWAY_URL/admin/job-routes" \
    - `tool_permissions` для актора.
    - Ответ TOOL-GATE в логах (`gateway` и `toolgate` контейнеры).
    - Корректность заголовка `Authorization` и срока жизни токена (`SVAROK_AUTH_TOKEN_TTL`).
+
+## Chat Files & Vetting
+
+- **Статусы `chat_files`.**
+  - `uploaded` — файл сохранён на диск, задача `chat_file_vet` ещё не завершилась.
+  - `vetted_ok` — файл проверен пайплайном `file_vet_v1`, доступен для анализа.
+  - `blocked` — политика запретила использование (ответ `/chat/send` вернёт `reason=file_blocked`).
+  - `error` — пайплайн не смог обработать файл (техническая ошибка или формат не поддержан).
+- **Пайплайны.**
+  - `file_vet_v1`: шаг `chat_file_loader` → `chat_file_vet_guard`. Запускается автоматически после `/chat/upload` через job `chat_file_vet`.
+  - `file_analysis_guarded_v1`: шаги `chat_files_guard` → `chat_files_loader` → `chat_file_analysis`. Используется в `/chat/send`, когда все вложения уже `vetted_ok`.
+- **Диагностика.**
+  - Проверить очередь: `SELECT job_type, status FROM jobs WHERE job_type='chat_file_vet' ORDER BY id DESC LIMIT 5;`
+  - Узнать статус файла: `SELECT vet_status, vet_reason FROM chat_files WHERE id = '<file_uuid>';`
+  - Повторно запустить vet: обновите `vet_status='uploaded'` и удалите старую задачу либо создайте новую через `INSERT INTO jobs (...) VALUES (..., 'chat_file_vet', ...)`.
+  - Трассировка: `/replay/{trace_id}` должна содержать `job_leased`, `pipeline_started`, `pipeline_step_*` и `pipeline_completed` с `pipeline_name=file_vet_v1` / `file_analysis_guarded_v1`.
+- **Troubleshooting.**
+  - Если `/chat/send` отвечает `vet_pending`, дождитесь завершения `chat_file_vet` или ускорьте воркер.
+  - Для ручной разблокировки измените `vet_status` и `vet_reason`, но обязательно задокументируйте операцию в `audit_log`.
+
+## Guarded text chat
+
+- **Пайплайн.** `chat_guarded_v1` состоит из трёх шагов: `chat_input_guard` (фильтрация/нормализация prompt) → `chat_llm` (генерация ответа) → `chat_output_guard` (финальная проверка и обрезка). Все текстовые сообщения без вложений идут через `job_type=chat_message` и попадают в этот пайплайн.
+- **Диагностика блокировок.**
+  - Если input guard что-то запретил, `/chat/send` вернёт `reason=policy_blocked`, а в `/replay/{trace_id}` последним событием будет `pipeline_failed` после шага `chat_input_guard`.
+  - Если output guard сработал уже на готовом ответе, причина будет `output_policy_blocked`, а в `pipeline_step_*` видно, что упал шаг `chat_output_guard`.
+- **Настройка инструментов.** Три guard-инструмента живут в таблице `tools` (см. миграцию `20251120_0001`). Через `/admin/tools` или SQL можно обновить `endpoint_url`, таймауты и лимиты. Дайте доступ нужным сервисным идентичностям через `tool_permissions`, после чего обновите `job_tool_router`, если нужен другой пайплайн/версии.
+- **Ops-последовательность.** При расследовании проблем включайте в отчёт `trace_id`, шаг (`input_guard`/`output_guard`) и конкретный keyword (`keyword:*` в `reason`). Это позволяет быстро отличить пользовательскую ошибку от пост-генерации, а также сверить историю изменений в политиках.

@@ -269,6 +269,8 @@ chat_files = sa.Table(
     sa.Column("stored_path", sa.Text(), nullable=False),
     sa.Column("mime_type", sa.Text(), nullable=False),
     sa.Column("size_bytes", sa.BigInteger(), nullable=False),
+    sa.Column("vet_status", sa.Text(), nullable=False, server_default=sa.text("'uploaded'")),
+    sa.Column("vet_reason", sa.Text(), nullable=True),
     sa.Column(
         "created_at",
         sa.DateTime(timezone=True),
@@ -281,4 +283,8 @@ sa.Index(
     "ix_chat_files_owner_actor_created_at",
     chat_files.c.owner_actor_id,
     chat_files.c.created_at,
+)
+sa.Index(
+    "ix_chat_files_vet_status",
+    chat_files.c.vet_status,
 )
