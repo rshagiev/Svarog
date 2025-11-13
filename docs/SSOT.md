@@ -11,7 +11,7 @@
 
 ## Актуальные артефакты
 - `git_sha`: `58f18ba8be0eec766a44822078a398d38248d364`
-- `schema_revision`: `20251122_0001` (последняя миграция Alembic)
+- `schema_revision`: `20251124_0001` (последняя миграция Alembic)
 - `openapi_checksum`: `c1bf23f5da62f2dd5b058e7f32794a0f255362b1c65b0f5b4f45c178cd70a68b`
 - `policy_presets_hash`: `afabbbfac21f448913c2ce219431c4551bcc79b45d72b8f84f1d5118e209af9a`
 - `generated_at`: см. `docs/_ssot.json`
@@ -23,7 +23,7 @@
 
 ## Контракты и сущности
 - **API:** `docs/contracts/openapi.md` (выжимка из `docs/API/openapi-v1.yaml`), `docs/runbooks/demo_script.md` и `docs/runbooks/backpressure_triage.md` содержат примеры `curl`/Requeue.
-- **DB:** `docs/contracts/db.md` описывает таблицы `documents`, `document_blobs`, `jobs`, `audit_log`, `policies`, `policy_versions`, `events_outbox`, `canary_runs`, индексы и constraints. `chat_files` теперь хранит `data_domain_id` (FK → `data_domains`), таблица `data_domains` описывает справочник доменов, а `data_domain_access` — биндинги actor ↔ domain (уникальные пары, `effect=allow`).
+- **DB:** `docs/contracts/db.md` описывает таблицы `documents`, `document_blobs`, `jobs`, `audit_log`, `policies`, `policy_versions`, `events_outbox`, `canary_runs`, индексы и constraints. `chat_files` теперь хранит `data_domain_id` (FK → `data_domains`), таблица `data_domains` описывает справочник доменов, а `data_domain_access` — биндинги actor ↔ domain (уникальные пары, `effect=allow`). Новая таблица `chat_sessions` держит заголовок и таймстемпы каждой пользовательской сессии, а `chat_messages.chat_session_id` теперь ссылается на неё, чтобы `/chat/history` и `/chat/sessions` стали session-aware.
 - **События:** `docs/contracts/events.md` разбирает `audit_log.*` (ingest_received, job_leased, decision_made, job_requeued, doc_downloaded и др.) и трассировки пайплайнов `file_vet_v1`/`file_analysis_guarded_v1`/`chat_guarded_v1`.
 - **Политики:** `docs/contracts/policies.md` фиксирует `reason_code` и пресеты. Истина — `policies` + `policy_versions` (активная версия берётся из БД, fallback на `configs/policies/pol-preset-*.json` нужен только для bootstrap/dev).
 

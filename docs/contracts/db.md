@@ -174,6 +174,53 @@
 }
 ```
 
+### Таблица `chat_sessions`
+```json
+{
+  "columns": [
+    {"name": "id", "type": "UUID", "nullable": false},
+    {"name": "user_id", "type": "UUID", "nullable": false},
+    {"name": "title", "type": "TEXT", "nullable": false},
+    {"name": "created_at", "type": "TIMESTAMP WITH TIME ZONE", "nullable": false},
+    {"name": "updated_at", "type": "TIMESTAMP WITH TIME ZONE", "nullable": false},
+    {"name": "last_message_at", "type": "TIMESTAMP WITH TIME ZONE", "nullable": true}
+  ],
+  "primary_key": ["id"],
+  "indexes": [
+    {"name": "ix_chat_sessions_user_created_at", "columns": ["user_id", "created_at"]}
+  ],
+  "foreign_keys": [
+    {"name": "chat_sessions_user_id_fkey", "columns": ["user_id"], "references": ["users", "id"], "ondelete": "CASCADE"}
+  ]
+}
+```
+
+### Таблица `chat_messages`
+```json
+{
+  "columns": [
+    {"name": "id", "type": "UUID", "nullable": false},
+    {"name": "owner_actor_id", "type": "UUID", "nullable": false},
+    {"name": "role", "type": "TEXT", "nullable": false},
+    {"name": "message_text", "type": "TEXT", "nullable": false},
+    {"name": "attachments", "type": "JSONB", "nullable": false},
+    {"name": "metadata", "type": "JSONB", "nullable": false},
+    {"name": "trace_id", "type": "UUID", "nullable": true},
+    {"name": "chat_session_id", "type": "UUID", "nullable": false},
+    {"name": "created_at", "type": "TIMESTAMP WITH TIME ZONE", "nullable": false}
+  ],
+  "primary_key": ["id"],
+  "indexes": [
+    {"name": "ix_chat_messages_owner_created_at", "columns": ["owner_actor_id", "created_at"]},
+    {"name": "ix_chat_messages_session_created_at", "columns": ["chat_session_id", "created_at"]}
+  ],
+  "foreign_keys": [
+    {"name": "chat_messages_owner_actor_id_fkey", "columns": ["owner_actor_id"], "references": ["actors", "actor_id"], "ondelete": "CASCADE"},
+    {"name": "chat_messages_chat_session_id_fkey", "columns": ["chat_session_id"], "references": ["chat_sessions", "id"], "ondelete": "CASCADE"}
+  ]
+}
+```
+
 ### Таблица `data_domains`
 ```json
 {

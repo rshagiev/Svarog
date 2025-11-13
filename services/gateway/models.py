@@ -375,6 +375,37 @@ sa.Index(
     chat_files.c.vet_status,
 )
 
+chat_sessions = sa.Table(
+    "chat_sessions",
+    metadata,
+    sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True, nullable=False),
+    sa.Column(
+        "user_id",
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    sa.Column("title", sa.Text(), nullable=False, server_default=sa.text("'New chat'::text")),
+    sa.Column(
+        "created_at",
+        sa.DateTime(timezone=True),
+        server_default=sa.func.now(),
+        nullable=False,
+    ),
+    sa.Column(
+        "updated_at",
+        sa.DateTime(timezone=True),
+        server_default=sa.func.now(),
+        nullable=False,
+    ),
+    sa.Column("last_message_at", sa.DateTime(timezone=True), nullable=True),
+)
+sa.Index(
+    "ix_chat_sessions_user_created_at",
+    chat_sessions.c.user_id,
+    chat_sessions.c.created_at,
+)
+
 chat_messages = sa.Table(
     "chat_messages",
     metadata,
@@ -401,6 +432,12 @@ chat_messages = sa.Table(
     ),
     sa.Column("trace_id", postgresql.UUID(as_uuid=True), nullable=True),
     sa.Column(
+        "chat_session_id",
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("chat_sessions.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    sa.Column(
         "created_at",
         sa.DateTime(timezone=True),
         server_default=sa.func.now(),
@@ -410,5 +447,10 @@ chat_messages = sa.Table(
 sa.Index(
     "ix_chat_messages_owner_created_at",
     chat_messages.c.owner_actor_id,
+    chat_messages.c.created_at,
+)
+sa.Index(
+    "ix_chat_messages_session_created_at",
+    chat_messages.c.chat_session_id,
     chat_messages.c.created_at,
 )

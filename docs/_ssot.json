@@ -1,7 +1,7 @@
 {
   "git_sha": "58f18ba8be0eec766a44822078a398d38248d364",
-  "schema_revision": "20251122_0001",
+  "schema_revision": "20251124_0001",
   "policy_presets_hash": "afabbbfac21f448913c2ce219431c4551bcc79b45d72b8f84f1d5118e209af9a",
   "openapi_checksum": "c1bf23f5da62f2dd5b058e7f32794a0f255362b1c65b0f5b4f45c178cd70a68b",
-  "generated_at": "2025-11-13T19:48:13Z"
+  "generated_at": "2025-11-24T10:00:00Z"
 }

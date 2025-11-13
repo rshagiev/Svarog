@@ -96,6 +96,9 @@ CHAT_TEXT_OUTPUT_BLOCKLIST_DEFAULT = (
     "утечка",
 )
 CHAT_RESPONSE_MAX_CHARS = 4000
+CHAT_SESSION_PREVIEW_CHARS = 200
+NEW_CHAT_SESSION_TITLE = "New chat"
+DEFAULT_CHAT_SESSION_TITLE = "Default session"
 FILE_VET_BLOCKLIST_DEFAULT = ("malware", "blocked", "запрещено")
 DOCX_POLICY_PRESET = os.getenv("DOCX_POLICY_PRESET", "docx_default")
 CHAT_INPUT_POLICY_PRESET = os.getenv("CHAT_INPUT_POLICY_PRESET", "chat_input_default")
@@ -406,6 +409,7 @@ class AuthLoginRequest(BaseModel):
 class ChatSendRequest(BaseModel):
     message: str
     attachment_ids: list[str] = Field(default_factory=list)
+    session_id: uuid.UUID | None = None
 
     @field_validator("message")
     @classmethod
@@ -418,6 +422,10 @@ class ChatSendRequest(BaseModel):
     @classmethod
     def _default_attachments(cls, value: list[str] | None) -> list[str]:
         return value or []
+
+
+class ChatSessionCreateRequest(BaseModel):
+    title: str | None = None
 
 
 class ChatFileLoadRequest(BaseModel):
@@ -575,6 +583,11 @@ def _normalize_pipeline_name(value: str | None) -> str | None:
     if not normalized:
         raise ValueError("pipeline_name_required")
     return normalized
+
+
+def _normalize_session_title(value: str | None) -> str:
+    normalized = (value or "").strip()
+    return normalized or NEW_CHAT_SESSION_TITLE
 
 
 def _clean_display_name(value: str | None) -> str | None:
@@ -3283,6 +3296,196 @@ def _ensure_owned_attachments(session: Session, attachment_ids: list[str], actor
     return [str(value) for value in normalized]
 
 
+def _chat_session_ordering() -> list[Any]:
+    return [
+        sa.desc(sa.func.coalesce(models.chat_sessions.c.last_message_at, models.chat_sessions.c.created_at)),
+        models.chat_sessions.c.created_at.desc(),
+    ]
+
+
+def _get_chat_session_row(
+    session: Session,
+    *,
+    user_id: uuid.UUID,
+    session_id: uuid.UUID,
+) -> Mapping[str, Any] | None:
+    stmt = (
+        sa.select(
+            models.chat_sessions.c.id,
+            models.chat_sessions.c.user_id,
+            models.chat_sessions.c.title,
+            models.chat_sessions.c.created_at,
+            models.chat_sessions.c.updated_at,
+            models.chat_sessions.c.last_message_at,
+        )
+        .where(models.chat_sessions.c.id == session_id)
+        .where(models.chat_sessions.c.user_id == user_id)
+        .limit(1)
+    )
+    return session.execute(stmt).mappings().first()
+
+
+def _ensure_owned_chat_session(
+    session: Session,
+    *,
+    user_id: uuid.UUID,
+    session_id: uuid.UUID,
+) -> Mapping[str, Any]:
+    row = _get_chat_session_row(session, user_id=user_id, session_id=session_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="chat_session_not_found")
+    return row
+
+
+def _ensure_default_chat_session(
+    session: Session,
+    *,
+    user_id: uuid.UUID,
+) -> Mapping[str, Any]:
+    default_stmt = (
+        sa.select(
+            models.chat_sessions.c.id,
+            models.chat_sessions.c.user_id,
+            models.chat_sessions.c.title,
+            models.chat_sessions.c.created_at,
+            models.chat_sessions.c.updated_at,
+            models.chat_sessions.c.last_message_at,
+        )
+        .where(models.chat_sessions.c.user_id == user_id)
+        .where(models.chat_sessions.c.title == DEFAULT_CHAT_SESSION_TITLE)
+        .order_by(models.chat_sessions.c.created_at.asc())
+        .limit(1)
+    )
+    row = session.execute(default_stmt).mappings().first()
+    if row:
+        return row
+
+    fallback_stmt = (
+        sa.select(
+            models.chat_sessions.c.id,
+            models.chat_sessions.c.user_id,
+            models.chat_sessions.c.title,
+            models.chat_sessions.c.created_at,
+            models.chat_sessions.c.updated_at,
+            models.chat_sessions.c.last_message_at,
+        )
+        .where(models.chat_sessions.c.user_id == user_id)
+        .order_by(*_chat_session_ordering())
+        .limit(1)
+    )
+    row = session.execute(fallback_stmt).mappings().first()
+    if row:
+        return row
+
+    new_id = uuid.uuid4()
+    now = datetime.now(timezone.utc)
+    session.execute(
+        sa.insert(models.chat_sessions).values(
+            id=new_id,
+            user_id=user_id,
+            title=DEFAULT_CHAT_SESSION_TITLE,
+            created_at=now,
+            updated_at=now,
+            last_message_at=None,
+        )
+    )
+    session.commit()
+    created = _get_chat_session_row(session, user_id=user_id, session_id=new_id)
+    if not created:
+        raise HTTPException(status_code=500, detail="chat_session_init_failed")
+    return created
+
+
+def _touch_chat_session(chat_session_id: uuid.UUID, *, last_message_at: datetime | None = None) -> None:
+    session: Session = SessionLocal()
+    try:
+        now = datetime.now(timezone.utc)
+        values: dict[str, Any] = {"updated_at": now}
+        if last_message_at is not None:
+            values["last_message_at"] = last_message_at
+        session.execute(
+            sa.update(models.chat_sessions)
+            .where(models.chat_sessions.c.id == chat_session_id)
+            .values(**values)
+        )
+        session.commit()
+    except Exception:  # pragma: no cover - defensive
+        session.rollback()
+        logger.warning("chat_session_touch_failed", chat_session_id=str(chat_session_id))
+    finally:
+        session.close()
+
+
+def _session_preview_text(text: str | None) -> str | None:
+    if not text:
+        return None
+    value = text.strip()
+    if not value:
+        return None
+    if len(value) <= CHAT_SESSION_PREVIEW_CHARS:
+        return value
+    return value[-CHAT_SESSION_PREVIEW_CHARS:]
+
+
+def _chat_session_preview_map(
+    session: Session,
+    session_ids: Sequence[uuid.UUID],
+) -> dict[uuid.UUID, str | None]:
+    if not session_ids:
+        return {}
+    last_created = (
+        sa.select(
+            models.chat_messages.c.chat_session_id.label("chat_session_id"),
+            sa.func.max(models.chat_messages.c.created_at).label("max_created_at"),
+        )
+        .where(models.chat_messages.c.chat_session_id.in_(session_ids))
+        .group_by(models.chat_messages.c.chat_session_id)
+        .subquery()
+    )
+    stmt = (
+        sa.select(
+            models.chat_messages.c.chat_session_id,
+            models.chat_messages.c.message_text,
+        )
+        .select_from(
+            models.chat_messages.join(
+                last_created,
+                sa.and_(
+                    models.chat_messages.c.chat_session_id == last_created.c.chat_session_id,
+                    models.chat_messages.c.created_at == last_created.c.max_created_at,
+                ),
+            )
+        )
+    )
+    rows = session.execute(stmt).mappings().all()
+    previews: dict[uuid.UUID, str | None] = {}
+    for row in rows:
+        session_value = row.get("chat_session_id")
+        try:
+            session_id = session_value if isinstance(session_value, uuid.UUID) else uuid.UUID(str(session_value))
+        except (TypeError, ValueError):
+            continue
+        previews[session_id] = _session_preview_text(row.get("message_text"))
+    return previews
+
+
+def _serialize_chat_session(row: Mapping[str, Any], preview_map: Mapping[uuid.UUID, str | None]) -> dict[str, Any]:
+    raw_id = row.get("id")
+    try:
+        session_id = raw_id if isinstance(raw_id, uuid.UUID) else uuid.UUID(str(raw_id))
+    except (TypeError, ValueError):
+        session_id = None
+    preview = preview_map.get(session_id) if session_id else None
+    return {
+        "id": str(session_id) if session_id else None,
+        "title": row.get("title"),
+        "created_at": _serialize_timestamp(row.get("created_at")),
+        "updated_at": _serialize_timestamp(row.get("updated_at")),
+        "last_message_at": _serialize_timestamp(row.get("last_message_at")),
+        "preview": preview,
+    }
+
+
 def _detect_blocked_keyword(text: str, keywords: tuple[str, ...]) -> str | None:
     lowered = text.lower()
     for keyword in keywords:
@@ -3397,7 +3600,10 @@ def _store_chat_message_entry(
     trace_id: str | None,
     attachments: Sequence[str] | None = None,
     metadata: Mapping[str, Any] | None = None,
+    chat_session_id: uuid.UUID,
+    created_at: datetime | None = None,
 ) -> None:
+    created = created_at or datetime.now(timezone.utc)
     payload = {
         "id": uuid.uuid4(),
         "owner_actor_id": owner_actor_id,
@@ -3406,6 +3612,8 @@ def _store_chat_message_entry(
         "attachments": [str(value) for value in (attachments or [])],
         "metadata": dict(metadata or {}),
         "trace_id": uuid.UUID(trace_id) if trace_id else None,
+        "chat_session_id": chat_session_id,
+        "created_at": created,
     }
     session: Session = SessionLocal()
     try:
@@ -3479,16 +3687,19 @@ def _complete_chat_message(
     domains: Sequence[str],
     policy: Mapping[str, Any] | None = None,
     banner: str | None = None,
+    chat_session_id: uuid.UUID,
 ) -> None:
     metadata: dict[str, Any] = {
         "blocked": blocked,
         "reason": reason,
         "domains": list(domains),
         "attachments": list(attachments),
+        "chat_session_id": str(chat_session_id),
     }
     if banner:
         metadata["banner"] = banner
     metadata.update(policy or {})
+    created_at = datetime.now(timezone.utc)
     _store_chat_message_entry(
         owner_actor_id=owner_actor_id,
         role="assistant",
@@ -3496,15 +3707,19 @@ def _complete_chat_message(
         trace_id=trace_id,
         attachments=attachments,
         metadata=metadata,
+        chat_session_id=chat_session_id,
+        created_at=created_at,
     )
     event_payload = dict(metadata)
     event_payload["message_text"] = response_text
+    event_payload["chat_session_id"] = str(chat_session_id)
     _record_chat_message_event(
         "chat_message_finished",
         actor_id=actor_id,
         trace_id=trace_id,
         data=event_payload,
     )
+    _touch_chat_session(chat_session_id, last_message_at=created_at)
 
 
 def _enqueue_chat_file_vet_job(session: Session, *, file_id: uuid.UUID, owner: AuthenticatedUser) -> str:
@@ -3770,6 +3985,7 @@ async def chat_upload(
     file: UploadFile | None = File(None),
     data_domain_key: str = Form(DEFAULT_DATA_DOMAIN_KEY),
     data_domain_key_override: str | None = Query(default=None),
+    session_id: str | None = Form(default=None),
 ) -> JSONResponse:
     if file is None:
         raise HTTPException(status_code=400, detail="file_required")
@@ -3783,6 +3999,16 @@ async def chat_upload(
     stored_name = f"{file_id}_{filename}"
     target_path = CHAT_UPLOAD_DIR / stored_name
     domain_key = _normalize_data_domain_key(data_domain_key_override or data_domain_key)
+    if session_id:
+        try:
+            upload_session_id = uuid.UUID(session_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="invalid_session_id") from exc
+        session_check: Session = SessionLocal()
+        try:
+            _ensure_owned_chat_session(session_check, user_id=uuid.UUID(current_user.user_id), session_id=upload_session_id)
+        finally:
+            session_check.close()
     try:
         target_path.write_bytes(contents)
     except OSError as exc:
@@ -3857,6 +4083,14 @@ async def chat_send(
     missing_domains: list[dict[str, Any]] = []
     file_domains: list[dict[str, Any]] = []
     owner_uuid = uuid.UUID(current_user.actor_id)
+    user_uuid = uuid.UUID(current_user.user_id)
+    requested_session_id = payload.session_id
+    session_uuid = (
+        requested_session_id
+        if isinstance(requested_session_id, uuid.UUID)
+        else (uuid.UUID(str(requested_session_id)) if requested_session_id else None)
+    )
+    session_row: Mapping[str, Any]
     session: Session = SessionLocal()
     try:
         attachments = _ensure_owned_attachments(session, payload.attachment_ids, current_user.actor_id)
@@ -3869,8 +4103,21 @@ async def chat_send(
                 for domain in file_domains
                 if _ensure_uuid(domain.get("id")) not in allowed
             ]
+        if session_uuid:
+            session_row = _ensure_owned_chat_session(session, user_id=user_uuid, session_id=session_uuid)
+        else:
+            session_row = _ensure_default_chat_session(session, user_id=user_uuid)
     finally:
         session.close()
+    chat_session_id_value = session_row.get("id")
+    if not isinstance(chat_session_id_value, uuid.UUID):
+        try:
+            chat_session_id = uuid.UUID(str(chat_session_id_value))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=500, detail="chat_session_invalid") from exc
+    else:
+        chat_session_id = chat_session_id_value
+    session_id_str = str(chat_session_id)
     domain_keys = _chat_message_domains(file_domains)
     message_text = payload.message.strip()
     conversation_mode = "file_analysis" if attachments else "text_guarded"
@@ -3880,7 +4127,9 @@ async def chat_send(
         "attachments": attachments,
         "has_files": bool(attachments),
         "mode": conversation_mode,
+        "chat_session_id": session_id_str,
     }
+    user_message_created_at = datetime.now(timezone.utc)
     _store_chat_message_entry(
         owner_actor_id=owner_uuid,
         role="user",
@@ -3888,15 +4137,19 @@ async def chat_send(
         trace_id=trace_id,
         attachments=attachments,
         metadata=start_metadata,
+        chat_session_id=chat_session_id,
+        created_at=user_message_created_at,
     )
     start_event = dict(start_metadata)
     start_event["message_text"] = message_text
+    start_event["chat_session_id"] = session_id_str
     _record_chat_message_event(
         "chat_message_started",
         actor_id=current_user.actor_id,
         trace_id=trace_id,
         data=start_event,
     )
+    _touch_chat_session(chat_session_id, last_message_at=user_message_created_at)
 
     def _emit_upstream_error() -> JSONResponse:
         return_text = "Chat backend unavailable"
@@ -3911,6 +4164,7 @@ async def chat_send(
             domains=domain_keys,
             policy=mode_metadata,
             banner="pipeline_error",
+            chat_session_id=chat_session_id,
         )
         return _chat_upstream_error_response()
 
@@ -3933,6 +4187,7 @@ async def chat_send(
             domains=domain_keys,
             policy=mode_metadata,
             banner="domain_denied",
+            chat_session_id=chat_session_id,
         )
         return _chat_data_access_denied_response(trace_id, missing_domains)
     if attachments:
@@ -3952,7 +4207,7 @@ async def chat_send(
     }
     request_payload: dict[str, Any] = {
         "actor_id": current_user.actor_id,
-        "chat_session_id": current_user.actor_id,
+        "chat_session_id": session_id_str,
         "message_text": message_text,
         "chat_context": [],
         "user_metadata": user_metadata,
@@ -3974,6 +4229,7 @@ async def chat_send(
                 domains=domain_keys,
                 policy=mode_metadata,
                 banner="file_blocked",
+                chat_session_id=chat_session_id,
             )
             return _chat_file_guard_response(
                 ok=False,
@@ -4000,6 +4256,7 @@ async def chat_send(
                 domains=domain_keys,
                 policy=mode_metadata,
                 banner="vet_pending",
+                chat_session_id=chat_session_id,
             )
             return _chat_file_guard_response(
                 ok=False,
@@ -4024,6 +4281,7 @@ async def chat_send(
             "actor": actor_payload,
             "user_metadata": user_metadata,
             "file_domains": [domain.get("key") for domain in file_domains],
+            "chat_session_id": session_id_str,
         }
     body = {
         "job_type": job_type,
@@ -4074,6 +4332,7 @@ async def chat_send(
     is_ok = data_ok if data_ok is not None else pipeline_ok
     if not is_ok:
         final_payload["ok"] = False
+        final_payload["chat_session_id"] = session_id_str
         if final_payload.get("reason") is None:
             final_payload["reason"] = payload_json.get("error") or data.get("error") or "chat_error"
         if not final_payload.get("message"):
@@ -4093,9 +4352,11 @@ async def chat_send(
             domains=domain_keys,
             policy=failure_meta,
             banner="pipeline_failed",
+            chat_session_id=chat_session_id,
         )
         return JSONResponse(status_code=200, content=final_payload)
     final_payload["ok"] = True
+    final_payload["chat_session_id"] = session_id_str
     success_banner = "guard_passed" if not blocked else "guard_blocked"
     success_meta = dict(policy_meta)
     success_meta.update(mode_metadata)
@@ -4110,6 +4371,7 @@ async def chat_send(
         domains=domain_keys,
         policy=success_meta,
         banner=success_banner,
+        chat_session_id=chat_session_id,
     )
     return JSONResponse(status_code=200, content=final_payload)
 
@@ -4117,11 +4379,25 @@ async def chat_send(
 @app.get("/chat/history")
 async def chat_history(
     limit: int = Query(50, ge=1, le=200),
+    session_id: uuid.UUID | None = Query(default=None),
     current_user: AuthenticatedUser = Depends(ensure_user),
 ) -> JSONResponse:
     actor_uuid = uuid.UUID(current_user.actor_id)
+    user_uuid = uuid.UUID(current_user.user_id)
+    session_uuid = (
+        session_id
+        if isinstance(session_id, uuid.UUID)
+        else (uuid.UUID(str(session_id)) if session_id else None)
+    )
     session: Session = SessionLocal()
     try:
+        if session_uuid:
+            active_session = _ensure_owned_chat_session(session, user_id=user_uuid, session_id=session_uuid)
+        else:
+            active_session = _ensure_default_chat_session(session, user_id=user_uuid)
+        target_session_id = _ensure_uuid(active_session.get("id"))
+        if not target_session_id:
+            raise HTTPException(status_code=500, detail="chat_session_missing")
         stmt = (
             sa.select(
                 models.chat_messages.c.id,
@@ -4130,9 +4406,11 @@ async def chat_history(
                 models.chat_messages.c.attachments,
                 models.chat_messages.c.metadata,
                 models.chat_messages.c.trace_id,
+                models.chat_messages.c.chat_session_id,
                 models.chat_messages.c.created_at,
             )
             .where(models.chat_messages.c.owner_actor_id == actor_uuid)
+            .where(models.chat_messages.c.chat_session_id == target_session_id)
             .order_by(models.chat_messages.c.created_at.desc())
             .limit(limit)
         )
@@ -4202,7 +4480,80 @@ def _serialize_chat_history_message(
         value = metadata.get(field)
         if value is not None:
             entry[field] = value
+    session_value = row.get("chat_session_id")
+    if session_value:
+        try:
+            session_uuid = session_value if isinstance(session_value, uuid.UUID) else uuid.UUID(str(session_value))
+            entry["chat_session_id"] = str(session_uuid)
+        except (TypeError, ValueError):
+            entry["chat_session_id"] = None
     return entry
+
+
+@app.get("/chat/sessions")
+async def chat_sessions(current_user: AuthenticatedUser = Depends(ensure_user)) -> JSONResponse:
+    user_uuid = uuid.UUID(current_user.user_id)
+    session: Session = SessionLocal()
+    try:
+        stmt = (
+            sa.select(
+                models.chat_sessions.c.id,
+                models.chat_sessions.c.title,
+                models.chat_sessions.c.created_at,
+                models.chat_sessions.c.updated_at,
+                models.chat_sessions.c.last_message_at,
+            )
+            .where(models.chat_sessions.c.user_id == user_uuid)
+            .order_by(*_chat_session_ordering())
+        )
+        rows = session.execute(stmt).mappings().all()
+        session_ids: list[uuid.UUID] = []
+        for row in rows:
+            row_id = row.get("id")
+            try:
+                session_id = row_id if isinstance(row_id, uuid.UUID) else uuid.UUID(str(row_id))
+                session_ids.append(session_id)
+            except (TypeError, ValueError):
+                continue
+        preview_map = _chat_session_preview_map(session, session_ids)
+        items = [_serialize_chat_session(row, preview_map) for row in rows]
+    finally:
+        session.close()
+    return JSONResponse({"sessions": items})
+
+
+@app.post("/chat/sessions")
+async def chat_sessions_create(
+    payload: ChatSessionCreateRequest,
+    current_user: AuthenticatedUser = Depends(ensure_user),
+) -> JSONResponse:
+    user_uuid = uuid.UUID(current_user.user_id)
+    title = _normalize_session_title(payload.title)
+    session_id = uuid.uuid4()
+    session: Session = SessionLocal()
+    try:
+        now = datetime.now(timezone.utc)
+        session.execute(
+            sa.insert(models.chat_sessions).values(
+                id=session_id,
+                user_id=user_uuid,
+                title=title,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        session.commit()
+        row = _get_chat_session_row(session, user_id=user_uuid, session_id=session_id)
+        preview_map = _chat_session_preview_map(session, [session_id])
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+    if not row:
+        raise HTTPException(status_code=500, detail="chat_session_create_failed")
+    body = _serialize_chat_session(row, preview_map)
+    return JSONResponse(status_code=201, content={"session": body})
 
 
 @app.post("/internal/tools/chat-file/load")

@@ -69,6 +69,7 @@ class InMemoryDB:
     users: dict[str, dict[str, Any]] = field(default_factory=dict)
     chat_files: dict[str, dict[str, Any]] = field(default_factory=dict)
     chat_messages: list[dict[str, Any]] = field(default_factory=list)
+    chat_sessions: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def session_factory(self) -> "FakeSession":
         return FakeSession(self)
@@ -874,7 +875,23 @@ class FakeSession:
             metadata = entry.get("metadata")
             if metadata is None:
                 entry["metadata"] = {}
+            session_id = entry.get("chat_session_id")
+            if isinstance(session_id, str):
+                entry["chat_session_id"] = uuid.UUID(session_id)
             self._store.chat_messages.append(entry)
+        elif table == "chat_sessions":
+            entry = values.copy()
+            entry.setdefault("id", uuid.uuid4())
+            entry.setdefault("created_at", datetime.now(timezone.utc))
+            entry.setdefault("updated_at", entry["created_at"])
+            session_id = entry.get("id")
+            if isinstance(session_id, str):
+                entry["id"] = uuid.UUID(session_id)
+                session_id = entry["id"]
+            user_id = entry.get("user_id")
+            if isinstance(user_id, str):
+                entry["user_id"] = uuid.UUID(user_id)
+            self._store.chat_sessions[str(session_id)] = entry
         elif table == "job_tool_router":
             entry = values.copy()
             entry.setdefault("created_at", datetime.now(timezone.utc))
@@ -931,6 +948,8 @@ class FakeSession:
             records = self._store.policy_versions
         elif table == "policies":
             records = list(self._store.policies.values())
+        elif table == "chat_sessions":
+            records = list(self._store.chat_sessions.values())
         else:
             return FakeResult([])
         target = _where_value(statement.whereclause)
@@ -1006,6 +1025,11 @@ class FakeSession:
             keys_to_remove = [key for key, row in self._store.chat_files.items() if row.get(column) == value]
             for key in keys_to_remove:
                 self._store.chat_files.pop(key, None)
+                removed += 1
+        elif table == "chat_sessions":
+            keys_to_remove = [key for key, row in self._store.chat_sessions.items() if row.get(column) == value]
+            for key in keys_to_remove:
+                self._store.chat_sessions.pop(key, None)
                 removed += 1
         else:
             return FakeResult([], rowcount=0)
@@ -1110,6 +1134,8 @@ class FakeSession:
             rows = list(self._store.job_tool_router.values())
         elif table == "tools":
             rows = list(self._store.tools.values())
+        elif table == "chat_sessions":
+            rows = list(self._store.chat_sessions.values())
         elif table == "pipelines":
             rows = list(self._store.pipelines.values())
             if "step_count" in columns:

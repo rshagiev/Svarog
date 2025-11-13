@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 import json
+import uuid
 
 import pytest
 
+import sqlalchemy as sa
+
 from services.gateway import api as gateway_api
+from services.gateway import models as gateway_models
 
 
 class StubResponse:
@@ -58,4 +62,19 @@ async def test_chat_flow_calls_toolgate_with_actor(gateway_client, user_factory,
     assert captured["body"]["job_type"] == gateway_api.CHAT_JOB_TYPE
     assert captured["body"]["actor_id"] == gateway_api.CHAT_PIPELINE_ACTOR_ID
     assert captured["body"]["payload"]["message_text"] == "ping"
-    assert captured["body"]["payload"]["chat_session_id"] == user["actor_id"]
+    session = gateway_api.SessionLocal()
+    try:
+        user_uuid = uuid.UUID(user["user_id"])
+        session_id = (
+            session.execute(
+                sa.select(gateway_models.chat_sessions.c.id).where(
+                    gateway_models.chat_sessions.c.user_id == user_uuid
+                )
+            )
+            .scalars()
+            .first()
+        )
+    finally:
+        session.close()
+    assert session_id is not None
+    assert captured["body"]["payload"]["chat_session_id"] == str(session_id)
