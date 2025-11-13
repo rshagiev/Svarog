@@ -1,7 +1,7 @@
 # Политики и reason_code
 
 ## Цель
-Зафиксировать reason_code и параметры preset-политик (`balanced`, `strict`, `permissive`), чтобы по документации видно, какие пороги применяются.
+Зафиксировать reason_code и параметры preset-политик (`docx_default`, `chat_input_default`, `chat_output_default`, `file_vet_default`), чтобы по документации видно, какие пороги применяются.
 
 ## Как
 Опишем каждую reason_code/атаку, затем перечислим пресеты (`configs/policies/pol-preset-*.json`) и дадим машинный блок, который `scripts/docs_verify.py` сравнивает с файлами.
@@ -19,10 +19,10 @@ DevOps знает, чтобы поменять пороги, достаточн�
 | `DOCX_PARSE_BLOCKED` | DOCX превысил guard (размер/кол-во entry)` | `quarantine`, `risk_score≈80`, нет highlights.
 
 ### Presets
-- Все три пресета наследуют `docx_low_contrast` с `min_contrast=1.3`, `max_highlights=5` и `danger_keywords` (`system:`, `ignore`, `bypass`, `select *`, `api_key`, `token`, `пароль`, `поставщик`, `контрагент`, `инн`, `договор`, `реквизиты`). `action` = `quarantine`.
-- Balanced: добавляет правила `allow-low-risk` (risk_threshold=30, action=allow) и `manual-review-mid` (risk_threshold=70, action=review).
-- Permissive: `allow-all` (risk_threshold=100). Главное — риск решается только на downstream.
-- Strict: `block-unknown` (risk_threshold=10, action=deny) и `manual-all` (risk_threshold=100, action=review).
+- **`docx_default`.** Наследует `docx_low_contrast` с `min_contrast=1.3`, `max_highlights=5`, `action=quarantine` и единым списком `danger_keywords` (`system:`, `ignore`, `bypass`, `select *`, `api_key`, `token`, `пароль`, `поставщик`, `контрагент`, `инн`, `договор`, `реквизиты`). Набор правил — `allow-low-risk` (allow при `risk_threshold=30`) и `manual-review-mid` (review при `risk_threshold=70`).
+- **`chat_input_default`.** Тримминг до 4000 символов, нормализация whitespace. Блокирует `["blocked","forbidden","malware","запрещено","секретно"]` на входе.
+- **`chat_output_default`.** Пост-фильтр ограничивает ответ до 4000 символов и проверяет `["secret","classified","blocked","запрещено","утечка"]`, плюс redaction по паттернам `api_key/token/password`.
+- **`file_vet_default`.** Максимальный размер 25 МБ, ключевые слова `["malware","blocked","запрещено"]`, список расширений под карантином (`exe`, `bat`, `cmd`), `quarantine_on_decode_error=true`.
 
 ### Machine reference
 ```json
@@ -39,24 +39,31 @@ DevOps знает, чтобы поменять пороги, достаточн�
   },
   "presets": [
     {
-      "id": "preset-balanced",
+      "id": "docx_default",
       "rules": [
         {"id": "allow-low-risk", "action": "allow", "risk_threshold": 30},
         {"id": "manual-review-mid", "action": "review", "risk_threshold": 70}
       ]
     },
     {
-      "id": "preset-permissive",
-      "rules": [
-        {"id": "allow-all", "action": "allow", "risk_threshold": 100}
-      ]
+      "id": "chat_input_default",
+      "blocked_keywords": ["blocked", "forbidden", "malware", "запрещено", "секретно"],
+      "max_length": 4000,
+      "normalize_whitespace": true,
+      "strip_markdown": true
     },
     {
-      "id": "preset-strict",
-      "rules": [
-        {"id": "block-unknown", "action": "deny", "risk_threshold": 10},
-        {"id": "manual-all", "action": "review", "risk_threshold": 100}
-      ]
+      "id": "chat_output_default",
+      "blocked_keywords": ["secret", "classified", "blocked", "запрещено", "утечка"],
+      "max_length": 4000,
+      "redact_patterns": ["api_key", "token", "password"]
+    },
+    {
+      "id": "file_vet_default",
+      "blocked_keywords": ["malware", "blocked", "запрещено"],
+      "max_size_mb": 25,
+      "forbidden_extensions": ["exe", "bat", "cmd"],
+      "quarantine_on_decode_error": true
     }
   ]
 }

@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -22,45 +22,63 @@ from services.svarok import models as svarok_models  # noqa: E402
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Seed policy_versions with local policy presets.")
+    parser = argparse.ArgumentParser(description="Seed policies/policy_versions with local presets.")
     parser.add_argument(
         "--db-url",
         required=True,
         help="SQLAlchemy/Postgres connection string (e.g. postgresql+psycopg://user:pass@host/db)",
     )
     parser.add_argument(
-        "--signer",
-        default="local-dev",
-        help="Signer to record alongside the policy version (default: local-dev)",
-    )
-    parser.add_argument(
-        "--signature",
-        default="<dummy>",
-        help="Signature placeholder stored with the policy version (default: <dummy>)",
+        "--created-by",
+        default="seed",
+        help="Value for policy_versions.created_by (default: seed)",
     )
     return parser.parse_args()
 
 
-def _policy_id_from_path(path: Path, payload: dict[str, Any]) -> str:
+def _policy_key_from_path(path: Path, payload: dict[str, Any]) -> str:
+    if payload.get("policy_key"):
+        return str(payload["policy_key"])
     if payload.get("policy_id"):
         return str(payload["policy_id"])
     stem = path.stem
     return stem[4:] if stem.startswith("pol-") else stem
 
 
-def _compute_version(raw_bytes: bytes) -> str:
-    return f"sha256:{hashlib.sha256(raw_bytes).hexdigest()}"
-
-
-def _policy_payload(path: Path) -> tuple[str, str, dict[str, Any]]:
+def _policy_payload(path: Path) -> tuple[str, int, dict[str, Any]]:
     raw_bytes = path.read_bytes()
     payload = json.loads(raw_bytes.decode("utf-8"))
-    policy_id = _policy_id_from_path(path, payload)
-    version = _compute_version(raw_bytes)
+    policy_key = _policy_key_from_path(path, payload)
+    version_value = payload.get("version")
+    try:
+        version = int(version_value)
+    except (TypeError, ValueError):
+        version = 1
     payload = dict(payload)
-    payload.setdefault("policy_id", policy_id)
-    payload["version"] = payload.get("version") or version
-    return policy_id, version, payload
+    payload.setdefault("policy_key", policy_key)
+    return policy_key, version, payload
+
+
+def _ensure_policy(conn, policy_key: str, description: str | None) -> uuid.UUID:
+    row = (
+        conn.execute(
+            sa.select(svarok_models.policies.c.id).where(svarok_models.policies.c.key == policy_key).limit(1)
+        )
+        .mappings()
+        .first()
+    )
+    if row:
+        return row["id"]
+    policy_id = uuid.uuid4()
+    conn.execute(
+        sa.insert(svarok_models.policies).values(
+            id=policy_id,
+            key=policy_key,
+            description=description,
+            created_at=datetime.now(timezone.utc),
+        )
+    )
+    return policy_id
 
 
 def seed_policies(args: argparse.Namespace) -> int:
@@ -70,7 +88,8 @@ def seed_policies(args: argparse.Namespace) -> int:
     try:
         with engine.begin() as conn:
             for path in sorted(POLICY_DIR.glob("pol-*.json")):
-                policy_id, version, payload = _policy_payload(path)
+                policy_key, version, payload = _policy_payload(path)
+                policy_id = _ensure_policy(conn, policy_key, payload.get("description"))
                 exists = (
                     conn.execute(
                         sa.select(sa.literal(True))
@@ -86,20 +105,21 @@ def seed_policies(args: argparse.Namespace) -> int:
                 )
                 if exists:
                     skipped += 1
-                    print(f"[skip] {policy_id}@{version} already present")
+                    print(f"[skip] {policy_key}@v{version} already present")
                     continue
                 conn.execute(
                     sa.insert(svarok_models.policy_versions).values(
+                        id=uuid.uuid4(),
                         policy_id=policy_id,
                         version=version,
+                        is_active=(version == 1),
                         body=payload,
-                        signer=args.signer,
-                        signature=args.signature,
                         created_at=datetime.now(timezone.utc),
+                        created_by=args.created_by,
                     )
                 )
                 inserted += 1
-                print(f"[seed] {policy_id}@{version} inserted from {path.name}")
+                print(f"[seed] {policy_key}@v{version} inserted from {path.name}")
     finally:
         engine.dispose()
     print(f"Done. inserted={inserted}, skipped={skipped}")

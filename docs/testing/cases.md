@@ -20,4 +20,4 @@
 | Quarantine download | `/ops/doc/{doc_id}/download` | Только `status in (quarantine, failed)` разрешён, `Content-Disposition` header. | `audit_log.doc_downloaded`, `Content-Disposition` includes `doc_id.bin`.
 
 ### Known gaps
-- Не тестируем egress/LLM (см. roadmap). `tests` не покрывают `policy_versions.signature` (отложено).
+- Не тестируем egress/LLM (см. roadmap). `tests` не покрывают подписи в policy store (`policy_versions.created_by`/подписи), это отложено.

@@ -96,6 +96,29 @@ class _EndpointFormatter(dict[str, str]):
         return "{" + key + "}"
 
 
+_POLICY_META_FIELDS = ("policy_key", "policy_version", "policy_version_id", "policy_source")
+
+
+def _extract_policy_metadata(content: Mapping[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(content, Mapping):
+        return {}
+    metadata: dict[str, Any] = {}
+    for field in _POLICY_META_FIELDS:
+        value = content.get(field)
+        if value is None:
+            inner = content.get("data")
+            if isinstance(inner, Mapping):
+                value = inner.get(field)
+        if value is not None:
+            metadata[field] = value
+    return metadata
+
+
+def _attach_policy_metadata(target: dict[str, Any], metadata: Mapping[str, Any]) -> None:
+    for key, value in metadata.items():
+        target[key] = value
+
+
 class ToolRegistry:
     def __init__(
         self,
@@ -849,7 +872,7 @@ async def _execute_tool_envelope(
         job_type=job_type,
         status_code=status_code,
         latency_ms=latency_ms,
-        data=data if ok else None,
+        data=data,
         error=error_message if not ok else None,
     )
 
@@ -865,6 +888,9 @@ async def _execute_tool_envelope(
         "actor_id": str(body.actor_id),
         "job_type": job_type,
     }
+    metadata = _extract_policy_metadata(envelope.data if envelope else None)
+    if metadata:
+        audit_payload.update(metadata)
     if ok:
         audit_logger.log(
             tenant_id=body.tenant_id,
@@ -1027,6 +1053,7 @@ async def execute_pipeline(
             response = _pipeline_response(pipeline, body, steps, ok=False, final_output=None, error=str(reason))
             return response, status_code
 
+        policy_metadata = _extract_policy_metadata(content)
         inner_data = content.get("data")
         inner_error = content.get("error")
         step_success = bool(content.get("ok"))
@@ -1050,6 +1077,8 @@ async def execute_pipeline(
             previous_output = content.get("data")
             completed_payload = dict(step_payload)
             completed_payload.update({"status_code": step_result.status_code})
+            if policy_metadata:
+                completed_payload.update(policy_metadata)
             audit_logger.log(
                 tenant_id=body.tenant_id,
                 trace_id=body.trace_id,
@@ -1068,7 +1097,14 @@ async def execute_pipeline(
 
         error_message = step_result.error or "pipeline_step_failed"
         status_code = http_status
-        _log_pipeline_failed(pipeline, body, step, reason=error_message, status_code=status_code)
+        _log_pipeline_failed(
+            pipeline,
+            body,
+            step,
+            reason=error_message,
+            status_code=status_code,
+            policy_metadata=policy_metadata,
+        )
         response = _pipeline_response(pipeline, body, steps, ok=False, final_output=None, error=error_message)
         return response, status_code
 
@@ -1097,6 +1133,7 @@ def _log_pipeline_failed(
     *,
     reason: str,
     status_code: int,
+    policy_metadata: Mapping[str, Any] | None = None,
 ) -> None:
     payload = _pipeline_event_payload(pipeline, body)
     payload.update(
@@ -1108,6 +1145,8 @@ def _log_pipeline_failed(
             "tool_name": step.tool_name,
         }
     )
+    if policy_metadata:
+        payload.update(policy_metadata)
     audit_logger.log(
         tenant_id=body.tenant_id,
         trace_id=body.trace_id,

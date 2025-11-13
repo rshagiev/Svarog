@@ -82,9 +82,35 @@ async def test_replay_handles_missing_trace(svarok_store: InMemoryDB) -> None:
 
 @pytest.mark.asyncio
 async def test_policies_endpoint_lists_versions(svarok_store: InMemoryDB) -> None:
-    svarok_store.policy_versions.append({"policy_id": "baseline", "version": "1"})
+    policy_uuid = uuid.uuid4()
+    svarok_store.policies[str(policy_uuid)] = {
+        "id": policy_uuid,
+        "key": "baseline",
+        "description": "test",
+        "created_at": datetime.now(timezone.utc),
+    }
+    version_id = uuid.uuid4()
+    svarok_store.policy_versions.append(
+        {
+            "id": version_id,
+            "policy_id": policy_uuid,
+            "version": 1,
+            "is_active": True,
+            "body": {"rules": []},
+            "created_at": datetime.now(timezone.utc),
+            "created_by": "unit",
+        }
+    )
     payload = await svarok_api.list_policies()
-    assert payload == [{"policy_id": "baseline", "version": "1"}]
+    assert payload == [
+        {
+            "policy_id": str(policy_uuid),
+            "policy_key": "baseline",
+            "version": 1,
+            "version_id": str(version_id),
+            "is_active": True,
+        }
+    ]
 
 
 @pytest.mark.asyncio

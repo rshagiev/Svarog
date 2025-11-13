@@ -18,7 +18,7 @@
 - **heartbeat:** `Worker` обновляет `jobs.leased_until` каждые `HEARTBEAT_SECONDS`; потеря lease ведёт к `LeaseLostError`, `job_timeout_requeue` в логах и `failed_poison`.
 - **ADMIN_TOKEN / X-Admin-Token:** единственный RBAC-механизм для `/ops/*` и `/ops` UI. Нельзя обойти — middleware `_require_admin` сравнивает с env.
 - **quarantine / DLQ:** Документ-подозрение (`status=quarantine`) хранится в `documents`, `document_blobs`. `/ops/doc/{doc_id}/download` скачивает с `Content-Disposition`, логирует `audit_log.doc_downloaded`.
-- **policy preset:** `configs/policies/pol-preset-balanced|permissive|strict` задают `docx_low_contrast`, `rules` и шаблоны reason_code; хэшируется (`policy_presets_hash`) и версионируется в `policy_versions`.
+- **policy preset:** `configs/policies/pol-preset-*.json` (`docx_default`, `chat_input_default`, `chat_output_default`, `file_vet_default`) задают детекторные пороги/блок-листы; хэшируются (`policy_presets_hash`) и синхронятся с `policies` + `policy_versions`.
 
 ### Known gaps
 - Нет отдельного `tool bus`/multi model router; roadmap описан в `docs/security/policy.md`.

@@ -398,20 +398,36 @@ def metrics() -> Response:  # pragma: no cover - trivial
 
 
 @app.get("/policies")
-async def list_policies() -> list[dict[str, str]]:
+async def list_policies() -> list[dict[str, Any]]:
     session: Session = SessionLocal()
     try:
-        rows = (
-            session.execute(
-                sa.select(models.policy_versions.c.policy_id, models.policy_versions.c.version)
+        stmt = (
+            sa.select(
+                models.policies.c.id.label("policy_id"),
+                models.policies.c.key.label("policy_key"),
+                models.policy_versions.c.id.label("version_id"),
+                models.policy_versions.c.version,
+                models.policy_versions.c.is_active,
             )
-            .mappings()
-            .all()
+            .select_from(
+                models.policies.join(models.policy_versions, models.policy_versions.c.policy_id == models.policies.c.id)
+            )
+            .order_by(models.policies.c.key.asc(), models.policy_versions.c.version.desc())
         )
+        rows = session.execute(stmt).mappings().all()
     finally:
         session.close()
     _policy_gauge.set(len(rows))
-    return [dict(row) for row in rows]
+    return [
+        {
+            "policy_id": str(row["policy_id"]),
+            "policy_key": row["policy_key"],
+            "version": int(row["version"]),
+            "version_id": str(row["version_id"]),
+            "is_active": bool(row["is_active"]),
+        }
+        for row in rows
+    ]
 
 
 @app.get("/replay/{trace_id}", response_model=ReplayResponse)

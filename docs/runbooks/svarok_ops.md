@@ -126,3 +126,14 @@ curl -X POST "$GATEWAY_URL/admin/job-routes" \
   - Если output guard сработал уже на готовом ответе, причина будет `output_policy_blocked`, а в `pipeline_step_*` видно, что упал шаг `chat_output_guard`.
 - **Настройка инструментов.** Три guard-инструмента живут в таблице `tools` (см. миграцию `20251120_0001`). Через `/admin/tools` или SQL можно обновить `endpoint_url`, таймауты и лимиты. Дайте доступ нужным сервисным идентичностям через `tool_permissions`, после чего обновите `job_tool_router`, если нужен другой пайплайн/версии.
 - **Ops-последовательность.** При расследовании проблем включайте в отчёт `trace_id`, шаг (`input_guard`/`output_guard`) и конкретный keyword (`keyword:*` в `reason`). Это позволяет быстро отличить пользовательскую ошибку от пост-генерации, а также сверить историю изменений в политиках.
+
+## Policy Store
+
+- **Истина в БД.** Таблица `policies` хранит ключ/описание, `policy_versions` — конкретные JSON тела. Только один `policy_versions.is_active=true` на политику, поэтому guards и Leshiy всегда берут один и тот же snapshot.
+- **Admin API.**
+  - `GET /admin/policies` показывает все политики и активную версию (`active_version`, `active_version_id`).
+  - `GET /admin/policies/{id}/versions` — список версий (номер, `created_at`, `is_active`).
+  - `POST /admin/policies/{id}/activate {"version":2}` — помечает нужную версию активной, остальные `is_active=false`; событие `policy_version_activated` падает в `audit_log`.
+- **Fallback.** При старте гарды читают БД, но если записей нет, используют локальные файлы `configs/policies/pol-preset-*.json`. Это удобно для dev/CI: базовая политика всегда доступна.
+- **Ops UI.** В `Gateway /ops` добавлен блок Policies: таблица ключ/активная версия и простая форма с `policy_id`, `version` и `X-Admin-Token`. Это дублирует API и позволяет на демо включить другую версию без psql.
+- **Реплей.** Каждая guard-решение теперь несёт `policy_key`, `policy_version`, `policy_version_id` и `policy_source` (db/file). В `/replay/{trace_id}` и `audit_log` видно, какой snapshot применился на момент allow/deny.

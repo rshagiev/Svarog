@@ -39,6 +39,10 @@ CORE_FILES_FULL=(
   "configs/policies/pol-preset-balanced.json"
   "configs/policies/pol-preset-permissive.json"
   "configs/policies/pol-preset-strict.json"
+  "configs/policies/pol-preset-docx_default.json"
+  "configs/policies/pol-preset-chat_input_default.json"
+  "configs/policies/pol-preset-chat_output_default.json"
+  "configs/policies/pol-preset-file_vet_default.json"
   "alembic.ini"
 )
 

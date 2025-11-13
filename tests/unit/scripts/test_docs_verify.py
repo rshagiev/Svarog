@@ -48,7 +48,7 @@ def _policy_spec() -> dict[str, Any]:
         },
         "presets": [
             {
-                "id": "preset-balanced",
+                "id": "docx_default",
                 "rules": [
                     {"id": "allow-low-risk", "action": "allow", "risk_threshold": 30},
                 ],
@@ -75,5 +75,5 @@ def test_compare_db_policies_accepts_matching_payload():
             "danger_keywords": ["ignore", "system:"],
         },
     }
-    errors = docs_verify.compare_db_policies(spec, {"preset-balanced": db_payload})
+    errors = docs_verify.compare_db_policies(spec, {"docx_default": db_payload})
     assert errors == []

@@ -9,20 +9,45 @@
 ## Результат
 Инженеры получают актуальную карту таблиц и индексов; миграции можно сверить с розовой диаграммой в этом файле.
 
+### Таблица `policies`
+```json
+{
+  "columns": [
+    {"name": "id", "type": "UUID", "nullable": false},
+    {"name": "key", "type": "TEXT", "nullable": false},
+    {"name": "description", "type": "TEXT", "nullable": true},
+    {"name": "created_at", "type": "TIMESTAMP WITH TIME ZONE", "nullable": false}
+  ],
+  "primary_key": ["id"],
+  "unique_constraints": [
+    {"name": "policies_key_key", "columns": ["key"]}
+  ],
+  "indexes": []
+}
+```
+
 ### Таблица `policy_versions`
 ```json
 {
   "columns": [
-    {"name": "policy_id", "type": "TEXT", "nullable": false},
-    {"name": "version", "type": "TEXT", "nullable": false},
+    {"name": "id", "type": "UUID", "nullable": false},
+    {"name": "policy_id", "type": "UUID", "nullable": false},
+    {"name": "version", "type": "INTEGER", "nullable": false},
+    {"name": "is_active", "type": "BOOLEAN", "nullable": false},
     {"name": "body", "type": "JSONB", "nullable": false},
-    {"name": "signer", "type": "TEXT", "nullable": false},
-    {"name": "signature", "type": "TEXT", "nullable": false},
-    {"name": "created_at", "type": "TIMESTAMP WITH TIME ZONE", "nullable": false}
+    {"name": "created_at", "type": "TIMESTAMP WITH TIME ZONE", "nullable": false},
+    {"name": "created_by", "type": "TEXT", "nullable": true}
   ],
-  "primary_key": ["policy_id", "version"],
-  "unique_constraints": [],
-  "indexes": []
+  "primary_key": ["id"],
+  "unique_constraints": [
+    {"name": "uq_policy_versions_policy_version", "columns": ["policy_id", "version"]}
+  ],
+  "indexes": [
+    {"name": "ix_policy_versions_policy_active", "columns": ["policy_id", "is_active"]}
+  ],
+  "foreign_keys": [
+    {"name": "policy_versions_policy_id_fkey", "columns": ["policy_id"], "references": ["policies", "id"], "ondelete": "CASCADE"}
+  ]
 }
 ```
 

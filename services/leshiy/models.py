@@ -37,17 +37,34 @@ documents = sa.Table(
     ),
 )
 
+policies = sa.Table(
+    "policies",
+    metadata,
+    sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()")),
+    sa.Column("key", sa.Text(), nullable=False, unique=True),
+    sa.Column("description", sa.Text(), nullable=True),
+    sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+)
+
 policy_versions = sa.Table(
     "policy_versions",
     metadata,
-    sa.Column("policy_id", sa.Text(), nullable=False),
-    sa.Column("version", sa.Text(), nullable=False),
+    sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()")),
+    sa.Column(
+        "policy_id",
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("policies.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    sa.Column("version", sa.Integer(), nullable=False),
+    sa.Column("is_active", sa.Boolean(), nullable=False, server_default=sa.text("FALSE")),
     sa.Column("body", postgresql.JSONB(astext_type=sa.Text()), nullable=False),
-    sa.Column("signer", sa.Text(), nullable=False),
-    sa.Column("signature", sa.Text(), nullable=False),
-    sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
-    sa.PrimaryKeyConstraint("policy_id", "version", name="pk_policy_versions"),
+    sa.Column("created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),
+    sa.Column("created_by", sa.Text(), nullable=True),
+    sa.UniqueConstraint("policy_id", "version", name="uq_policy_versions_policy_version"),
 )
+
+sa.Index("ix_policy_versions_policy_active", policy_versions.c.policy_id, policy_versions.c.is_active)
 
 audit_log = sa.Table(
     "audit_log",

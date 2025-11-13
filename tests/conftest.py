@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 import httpx
+import json
 import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
@@ -54,6 +55,7 @@ class InMemoryDB:
     audit_log: list[dict[str, Any]] = field(default_factory=list)
     audit_seq: int = 0
     kpi_row: dict[str, Any] | None = None
+    policies: dict[str, dict[str, Any]] = field(default_factory=dict)
     policy_versions: list[dict[str, Any]] = field(default_factory=list)
     actors: dict[str, dict[str, Any]] = field(default_factory=dict)
     tool_permissions: list[dict[str, Any]] = field(default_factory=list)
@@ -205,6 +207,59 @@ def _seed_chat_guarded_pipeline(store: InMemoryDB) -> None:
         "created_at": now,
         "updated_at": now,
     }
+
+
+def _seed_policy_defaults(store: InMemoryDB) -> None:
+    policy_dir = ROOT_DIR / "configs" / "policies"
+    presets = {
+        "docx_default": "pol-preset-docx_default.json",
+        "chat_input_default": "pol-preset-chat_input_default.json",
+        "chat_output_default": "pol-preset-chat_output_default.json",
+        "file_vet_default": "pol-preset-file_vet_default.json",
+    }
+    now = datetime.now(timezone.utc)
+    for key, filename in presets.items():
+        path = policy_dir / filename
+        if not path.exists():
+            continue
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        version_value = payload.get("version")
+        try:
+            version = int(version_value)
+        except (TypeError, ValueError):
+            version = 1
+        policy_id = uuid.uuid4()
+        store.policies[str(policy_id)] = {
+            "id": policy_id,
+            "key": key,
+            "description": payload.get("description"),
+            "created_at": now,
+        }
+        store.policy_versions.append(
+            {
+                "id": uuid.uuid4(),
+                "policy_id": policy_id,
+                "version": version,
+                "is_active": True,
+                "body": payload,
+                "created_at": now,
+                "created_by": "tests",
+            }
+        )
+
+
+def ensure_docx_policy(store: InMemoryDB, *, reason: str = "tests_seed") -> None:
+    from services.leshiy import policies as policy_loader
+
+    target_key = leshiy_api.DOCX_POLICY_PRESET
+    has_docx = any(entry.get("key") == target_key for entry in store.policies.values())
+    if not has_docx:
+        _seed_policy_defaults(store)
+        has_docx = any(entry.get("key") == target_key for entry in store.policies.values())
+        if not has_docx:
+            raise AssertionError("docx policy seeding failed")
+    policy_loader.invalidate_policy_cache(target_key)
+    leshiy_api._refresh_policy(reason, use_db=True)
 
 
 class ToolRegistryStub:
@@ -500,9 +555,9 @@ def _matches_clause(clause: Any, row: dict[str, Any]) -> bool:
         if op == sqla_operators.gt:
             return False if left_value is None else left_value > value
         if op == sqla_operators.is_:
-            return left_value is value
+            return left_value is value or left_value == getattr(value, "value", value)
         if op == sqla_operators.isnot:
-            return left_value is not value
+            return left_value is not value and left_value != getattr(value, "value", value)
         if op == sqla_operators.in_op:
             return left_value in (value or [])
     return True
@@ -663,9 +718,26 @@ class FakeSession:
             entry.setdefault("id", self._store.audit_seq)
             entry.setdefault("created_at", datetime.now(timezone.utc))
             self._store.audit_log.append(entry)
+        elif table == "policies":
+            entry = values.copy()
+            entry.setdefault("id", uuid.uuid4())
+            entry.setdefault("created_at", datetime.now(timezone.utc))
+            policy_id = entry["id"]
+            if isinstance(policy_id, str):
+                policy_id = uuid.UUID(policy_id)
+                entry["id"] = policy_id
+            self._store.policies[str(policy_id)] = entry
         elif table == "policy_versions":
             entry = values.copy()
+            entry.setdefault("id", uuid.uuid4())
             entry.setdefault("created_at", datetime.now(timezone.utc))
+            entry.setdefault("is_active", False)
+            policy_id = entry.get("policy_id")
+            if isinstance(policy_id, str):
+                entry["policy_id"] = uuid.UUID(policy_id)
+            version_id = entry["id"]
+            if isinstance(version_id, str):
+                entry["id"] = uuid.UUID(version_id)
             self._store.policy_versions.append(entry)
         elif table == "actors":
             entry = values.copy()
@@ -752,6 +824,10 @@ class FakeSession:
             records = list(self._store.chat_files.values())
         elif table == "job_tool_router":
             records = list(self._store.job_tool_router.values())
+        elif table == "policy_versions":
+            records = self._store.policy_versions
+        elif table == "policies":
+            records = list(self._store.policies.values())
         else:
             return FakeResult([])
         target = _where_value(statement.whereclause)
@@ -821,7 +897,25 @@ class FakeSession:
                 table = getattr(first_from.left, "name", None)
         columns = [col.key for col in statement.selected_columns]
         data: list[dict[str, Any]] = []
-        if table == "documents":
+        def _table_name(column: Any) -> str | None:
+            source = getattr(column, "table", None)
+            if source is None and hasattr(column, "element"):
+                source = getattr(column.element, "table", None)
+            return getattr(source, "name", None)
+
+        target_tables = {_table_name(column) for column in statement.selected_columns}
+        if "policies" in target_tables and "policy_versions" in target_tables:
+            rows = []
+            for policy in self._store.policies.values():
+                for version in self._store.policy_versions:
+                    if version.get("policy_id") == policy.get("id"):
+                        combined = dict(policy)
+                        combined.update(version)
+                        combined.setdefault("version_id", version.get("id"))
+                        combined.setdefault("policy_key", policy.get("key"))
+                        rows.append(combined)
+            table = "policies_policy_versions"
+        elif table == "documents":
             rows = list(self._store.documents.values())
         elif table == "document_blobs":
             rows = [
@@ -832,6 +926,46 @@ class FakeSession:
             rows = list(self._store.audit_log)
         elif table == "policy_versions":
             rows = list(self._store.policy_versions)
+        elif table == "policies":
+            request_version_details = any(
+                column in columns for column in ("version", "is_active", "version_id")
+            )
+            if request_version_details:
+                rows = []
+                for policy_row in self._store.policies.values():
+                    versions = [
+                        entry for entry in self._store.policy_versions if entry.get("policy_id") == policy_row.get("id")
+                    ]
+                    if not versions:
+                        combined = dict(policy_row)
+                        combined["policy_id"] = policy_row.get("id")
+                        rows.append(combined)
+                        continue
+                    for entry in versions:
+                        combined = dict(policy_row)
+                        combined["policy_id"] = policy_row.get("id")
+                        combined["version"] = entry.get("version")
+                        combined["is_active"] = entry.get("is_active")
+                        combined["version_id"] = entry.get("id")
+                        rows.append(combined)
+            else:
+                rows = list(self._store.policies.values())
+            if "active_version" in columns or "active_version_id" in columns:
+                enriched: list[dict[str, Any]] = []
+                for row in rows:
+                    enriched_row = dict(row)
+                    active_entry = next(
+                        (
+                            entry
+                            for entry in self._store.policy_versions
+                            if entry.get("policy_id") == row.get("id") and entry.get("is_active")
+                        ),
+                        None,
+                    )
+                    enriched_row["active_version"] = (active_entry or {}).get("version")
+                    enriched_row["active_version_id"] = (active_entry or {}).get("id")
+                    enriched.append(enriched_row)
+                rows = enriched
         elif table == "jobs":
             rows = list(self._store.jobs)
         elif table == "actors":
@@ -963,6 +1097,9 @@ def in_memory_db(monkeypatch: pytest.MonkeyPatch) -> InMemoryDB:
     }
     _seed_chat_file_pipelines(store)
     _seed_chat_guarded_pipeline(store)
+    _seed_policy_defaults(store)
+    assert store.policies, "policy store seeding failed"
+    ensure_docx_policy(store, reason="in_memory_db")
     return store
 
 
@@ -1218,3 +1355,14 @@ async def svarok_client(in_memory_db: InMemoryDB) -> AsyncIterator[AsyncClient]:
     transport = ASGITransport(app=svarok_api.app)
     async with AsyncClient(transport=transport, base_url="http://testserver") as client:
         yield client
+@pytest.fixture(autouse=True)
+def _reset_policy_cache() -> Iterator[None]:
+    from services.leshiy import policies as policy_loader
+
+    policy_loader.policy_store.clear()
+    policy_loader.invalidate_policy_cache()
+    try:
+        yield
+    finally:
+        policy_loader.policy_store.clear()
+        policy_loader.invalidate_policy_cache()

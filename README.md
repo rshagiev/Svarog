@@ -128,6 +128,8 @@ curl -X POST http://localhost:8000/auth/login \
 
 В `tools`, `tool_permissions` и `job_tool_router` можно переопределить эндпоинты/лимиты без изменения кода, а `/ops` → Job routes покажет актуальную конфигурацию. Реплей по `trace_id` фиксирует `pipeline_step_*` для всех трёх инструментов, поэтому ops/безопасники видят, где именно сработала политика.
 
+> **Policy Store.** Пресеты (`docx_default`, `chat_input_default`, `chat_output_default`, `file_vet_default`) лежат в таблицах `policies` + `policy_versions`. Активная версия берётся из БД и логируется (`policy_key`, `policy_version`, `policy_version_id`, `policy_source`) в audit/replay. Если записей нет (новое окружение), гарды читают `configs/policies/pol-preset-*.json` и можно быстро засеять/активировать версию через `/admin/policies`.
+
 Минимальный цикл:
 
 1. Создать пользователя.

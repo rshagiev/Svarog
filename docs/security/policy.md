@@ -15,8 +15,8 @@
 - CLI/ops-скрипты используют `curl -H "X-Admin-Token: $ADMIN_TOKEN" ...` или `make demo-jobs` запускает `demo` workflow, не хранящий дополнительного токена.
 
 ### Политики / подписки
-- Файлы `configs/policies/pol-preset-*.json` включают `docx_low_contrast`, `rules` (actions/risk_threshold) и список `danger_keywords`. При запуске `Leshiy` выбирает `DOCX_POLICY_PRESET` (`preset-balanced|preset-strict|preset-permissive`; короткие `balanced|strict|permissive` автоматически нормализуются).
-- В `Svarok` политики сохраняются в `policy_versions` (PK policy_id+version); новые версии должны подписываться (поля `signer`, `signature`). В данный момент подпись проверяется на уровне CI/ручной проверки.
+- Файлы `configs/policies/pol-preset-*.json` включают `docx_low_contrast`, `rules` (actions/risk_threshold) и список `danger_keywords`. При запуске `Leshiy`/guard-инструменты выбирают `DOCX_POLICY_PRESET`, `CHAT_INPUT_POLICY_PRESET`, `CHAT_OUTPUT_POLICY_PRESET`, `FILE_VET_POLICY_PRESET` (ключи вроде `docx_default`, `chat_input_default`). Значение берётся из БД; если записей нет, используется локальный JSON.
+- В `Svarok` политики сохраняются в `policies` + `policy_versions` (UUID PK, `is_active` флаг). Новые версии должны подписываться (поля `created_by` и CI-подпись в файле). Admin API `/admin/policies`/`/admin/policies/{id}/activate` логируют события `policy_version_activated` в `audit_log`.
 
 ### Ограничение доступа к контенту
 - `document_blobs` доступны только через `GET /ops/doc/{doc_id}/download` (требует `quarantine|failed`). Все другие сервисы читают результат из `documents` + `highlights`.

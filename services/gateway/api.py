@@ -35,6 +35,7 @@ from sqlalchemy.orm import Session, sessionmaker
 import httpx
 from passlib.context import CryptContext
 
+from services.leshiy import policies as policy_loader
 from services.lib import (
     ActorEnvelope,
     QueueHeaderMetrics,
@@ -72,14 +73,14 @@ CHAT_FILE_ANALYSIS_JOB_TYPE = os.getenv("CHAT_FILE_ANALYSIS_JOB_TYPE", "chat_fil
 CHAT_FILE_BLOCKED_MESSAGE = os.getenv("CHAT_FILE_BLOCKED_MESSAGE", "Файл заблокирован политиками")
 CHAT_FILE_PENDING_MESSAGE = os.getenv("CHAT_FILE_PENDING_MESSAGE", "Файл ещё проверяется, попробуйте позже")
 CHAT_PIPELINE_ACTOR_ID = os.getenv("CHAT_PIPELINE_ACTOR_ID", "64656d6f-2d61-646d-696e-000000000000")
-CHAT_TEXT_INPUT_BLOCKLIST = (
+CHAT_TEXT_INPUT_BLOCKLIST_DEFAULT = (
     "blocked",
     "forbidden",
     "malware",
     "запрещено",
     "секретно",
 )
-CHAT_TEXT_OUTPUT_BLOCKLIST = (
+CHAT_TEXT_OUTPUT_BLOCKLIST_DEFAULT = (
     "secret",
     "classified",
     "blocked",
@@ -87,6 +88,11 @@ CHAT_TEXT_OUTPUT_BLOCKLIST = (
     "утечка",
 )
 CHAT_RESPONSE_MAX_CHARS = 4000
+FILE_VET_BLOCKLIST_DEFAULT = ("malware", "blocked", "запрещено")
+DOCX_POLICY_PRESET = os.getenv("DOCX_POLICY_PRESET", "docx_default")
+CHAT_INPUT_POLICY_PRESET = os.getenv("CHAT_INPUT_POLICY_PRESET", "chat_input_default")
+CHAT_OUTPUT_POLICY_PRESET = os.getenv("CHAT_OUTPUT_POLICY_PRESET", "chat_output_default")
+FILE_VET_POLICY_PRESET = os.getenv("FILE_VET_POLICY_PRESET", "file_vet_default")
 ADMIN_TOKEN = os.getenv("ADMIN_TOKEN", "dev-admin")
 OPS_ACTOR_ID = os.getenv("OPS_ACTOR_ID", "ops-admin")
 SVAROK_ADMIN_TOKEN = os.getenv("SVAROK_ADMIN_TOKEN", "dev-admin-token")
@@ -120,6 +126,14 @@ class AdminAuthError(Exception):
 
 class AuthTokenError(Exception):
     """Raised when an auth token is invalid or expired."""
+
+
+class PolicyActivationError(Exception):
+    """Raised when a policy activation request cannot be fulfilled."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 @dataclass
@@ -418,7 +432,11 @@ class ChatFileRecordPayload(BaseModel):
     original_name: str | None = None
     mime_type: str | None = None
     size_bytes: int | None = None
-    content_b64: str
+    content_b64: str | None = None
+
+
+class PolicyActivateRequest(BaseModel):
+    version: int = Field(..., ge=1)
 
 
 class ChatFileAnalysisRequest(BaseModel):
@@ -610,6 +628,27 @@ def _serialize_pipeline_step(row: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _serialize_policy(row: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "id": str(row.get("id")),
+        "key": row.get("key"),
+        "description": row.get("description"),
+        "active_version": row.get("active_version"),
+        "active_version_id": str(row.get("active_version_id")) if row.get("active_version_id") else None,
+        "source": "db" if row.get("active_version_id") else "file",
+    }
+
+
+def _serialize_policy_version(row: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "id": str(row.get("id")),
+        "version": int(row.get("version") or 0),
+        "is_active": bool(row.get("is_active")),
+        "created_at": _serialize_timestamp(row.get("created_at")),
+        "created_by": row.get("created_by"),
+    }
+
+
 def _admin_error(status_code: int, reason: str, *, error: str) -> JSONResponse:
     return JSONResponse(status_code=status_code, content={"ok": False, "error": error, "reason": reason})
 
@@ -675,6 +714,76 @@ def _get_job_route_row(session: Session, job_type: str) -> Mapping[str, Any] | N
         models.job_tool_router.c.updated_at,
     ).where(models.job_tool_router.c.job_type == job_type)
     return session.execute(stmt).mappings().first()
+
+
+def _activate_policy_version_record(
+    session: Session,
+    *,
+    policy_uuid: uuid.UUID,
+    version: int,
+    admin_actor: str,
+) -> dict[str, Any]:
+    policy_row = (
+        session.execute(sa.select(models.policies.c.id, models.policies.c.key).where(models.policies.c.id == policy_uuid))
+        .mappings()
+        .first()
+    )
+    if not policy_row:
+        raise PolicyActivationError("policy_not_found")
+    target_row = (
+        session.execute(
+            sa.select(models.policy_versions.c.id, models.policy_versions.c.version)
+            .where(models.policy_versions.c.policy_id == policy_uuid)
+            .where(models.policy_versions.c.version == version)
+            .limit(1)
+        )
+        .mappings()
+        .first()
+    )
+    if not target_row:
+        raise PolicyActivationError("version_not_found")
+    current_row = (
+        session.execute(
+            sa.select(models.policy_versions.c.id, models.policy_versions.c.version)
+            .where(models.policy_versions.c.policy_id == policy_uuid)
+            .where(models.policy_versions.c.is_active.is_(True))
+            .limit(1)
+        )
+        .mappings()
+        .first()
+    )
+    session.execute(
+        sa.update(models.policy_versions)
+        .where(models.policy_versions.c.policy_id == policy_uuid)
+        .values(is_active=False)
+    )
+    session.execute(
+        sa.update(models.policy_versions)
+        .where(models.policy_versions.c.id == target_row["id"])
+        .values(is_active=True)
+    )
+    _record_admin_audit(
+        session,
+        admin_actor=admin_actor,
+        action="policy_version_activated",
+        obj_type="policy",
+        obj_id=str(policy_uuid),
+        data={
+            "policy_key": policy_row["key"],
+            "new_version": target_row["version"],
+            "new_version_id": str(target_row["id"]),
+            "old_version": current_row["version"] if current_row else None,
+            "old_version_id": str(current_row["id"]) if current_row else None,
+        },
+    )
+    return {
+        "policy_id": str(policy_uuid),
+        "policy_key": policy_row["key"],
+        "version": version,
+        "new_version_id": str(target_row["id"]),
+        "old_version": current_row["version"] if current_row else None,
+        "old_version_id": str(current_row["id"]) if current_row else None,
+    }
 
 
 def _pipeline_overview_query() -> sa.Select[tuple[Any, ...]]:
@@ -1234,6 +1343,7 @@ def _ops_page_context(
     error: str | None = None,
     pipelines: list[dict[str, Any]] | None = None,
     job_routes: list[dict[str, Any]] | None = None,
+    policies: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     return {
         "summary": summary,
@@ -1245,6 +1355,7 @@ def _ops_page_context(
         "ops_ready": bool((ADMIN_TOKEN or "").strip()),
         "pipelines": pipelines or [],
         "job_routes": job_routes or [],
+        "policies": policies or [],
     }
 
 
@@ -1259,6 +1370,35 @@ def _fetch_pipelines_overview() -> list[dict[str, Any]]:
     try:
         rows = _load_pipeline_overview(session)
         return [_serialize_pipeline(row) for row in rows]
+    finally:
+        session.close()
+
+
+def _fetch_policies_overview() -> list[dict[str, Any]]:
+    session: Session = SessionLocal()
+    try:
+        active_versions = (
+            sa.select(
+                models.policy_versions.c.policy_id,
+                models.policy_versions.c.id.label("active_version_id"),
+                models.policy_versions.c.version.label("active_version"),
+            )
+            .where(models.policy_versions.c.is_active.is_(True))
+            .subquery()
+        )
+        stmt = (
+            sa.select(
+                models.policies.c.id,
+                models.policies.c.key,
+                models.policies.c.description,
+                active_versions.c.active_version_id,
+                active_versions.c.active_version,
+            )
+            .select_from(models.policies.outerjoin(active_versions, active_versions.c.policy_id == models.policies.c.id))
+            .order_by(models.policies.c.key.asc())
+        )
+        rows = session.execute(stmt).mappings().all()
+        return [_serialize_policy(row) for row in rows]
     finally:
         session.close()
 
@@ -1974,6 +2114,110 @@ async def admin_list_pipeline_steps(request: Request, pipeline_id: uuid.UUID):
         session.close()
 
 
+@app.get("/admin/policies")
+async def admin_list_policies(request: Request):
+    ensure_admin(request)
+    session: Session = SessionLocal()
+    try:
+        active_versions = (
+            sa.select(
+                models.policy_versions.c.policy_id,
+                models.policy_versions.c.id.label("active_version_id"),
+                models.policy_versions.c.version.label("active_version"),
+            )
+            .where(models.policy_versions.c.is_active.is_(True))
+            .subquery()
+        )
+        stmt = (
+            sa.select(
+                models.policies.c.id,
+                models.policies.c.key,
+                models.policies.c.description,
+                active_versions.c.active_version_id,
+                active_versions.c.active_version,
+            )
+            .select_from(models.policies.outerjoin(active_versions, active_versions.c.policy_id == models.policies.c.id))
+            .order_by(models.policies.c.key.asc())
+        )
+        rows = session.execute(stmt).mappings().all()
+        return _admin_ok(items=[_serialize_policy(row) for row in rows])
+    finally:
+        session.close()
+
+
+@app.get("/admin/policies/{policy_id}/versions")
+async def admin_list_policy_versions(request: Request, policy_id: str):
+    ensure_admin(request)
+    try:
+        policy_uuid = uuid.UUID(policy_id)
+    except ValueError:
+        return _admin_error(400, "invalid_policy_id", error="bad_request")
+    session: Session = SessionLocal()
+    try:
+        policy_row = (
+            session.execute(sa.select(models.policies.c.key).where(models.policies.c.id == policy_uuid))
+            .mappings()
+            .first()
+        )
+        if not policy_row:
+            return _admin_error(404, "policy_not_found", error="not_found")
+        stmt = (
+            sa.select(
+                models.policy_versions.c.id,
+                models.policy_versions.c.version,
+                models.policy_versions.c.is_active,
+                models.policy_versions.c.created_at,
+                models.policy_versions.c.created_by,
+            )
+            .where(models.policy_versions.c.policy_id == policy_uuid)
+            .order_by(models.policy_versions.c.version.desc())
+        )
+        rows = session.execute(stmt).mappings().all()
+        return _admin_ok(
+            policy_id=str(policy_uuid),
+            policy_key=policy_row["key"],
+            items=[_serialize_policy_version(row) for row in rows],
+        )
+    finally:
+        session.close()
+
+
+@app.post("/admin/policies/{policy_id}/activate")
+async def admin_activate_policy_version(
+    request: Request,
+    policy_id: str,
+    payload: PolicyActivateRequest,
+):
+    ensure_admin(request)
+    try:
+        policy_uuid = uuid.UUID(policy_id)
+    except ValueError:
+        return _admin_error(400, "invalid_policy_id", error="bad_request")
+    admin_actor = _admin_actor(request)
+    session: Session = SessionLocal()
+    result: dict[str, Any] | None = None
+    try:
+        with session.begin():
+            try:
+                result = _activate_policy_version_record(
+                    session,
+                    policy_uuid=policy_uuid,
+                    version=payload.version,
+                    admin_actor=admin_actor,
+                )
+            except PolicyActivationError as exc:
+                if exc.reason == "policy_not_found":
+                    return _admin_error(404, "policy_not_found", error="not_found")
+                if exc.reason == "version_not_found":
+                    return _admin_error(404, "version_not_found", error="not_found")
+                raise
+    finally:
+        session.close()
+    if result:
+        policy_loader.invalidate_policy_cache(result.get("policy_key"))
+    return _admin_ok(status="activated", **(result or {}))
+
+
 @app.get("/admin/health")
 async def admin_health(request: Request):
     ensure_admin(request)
@@ -2125,7 +2369,8 @@ async def ops_page(request: Request) -> HTMLResponse:
         form["tenant"] = tenant
     pipelines = _fetch_pipelines_overview()
     job_routes = _fetch_job_routes_overview()
-    context = _ops_page_context(summary, form, pipelines=pipelines, job_routes=job_routes)
+    policies = _fetch_policies_overview()
+    context = _ops_page_context(summary, form, pipelines=pipelines, job_routes=job_routes, policies=policies)
     return templates.TemplateResponse(request, "ops.html", context)
 
 
@@ -2172,6 +2417,7 @@ async def ops_batch_requeue(
     }
     pipelines = _fetch_pipelines_overview()
     job_routes = _fetch_job_routes_overview()
+    policies = _fetch_policies_overview()
     context = _ops_page_context(
         summary,
         form,
@@ -2180,6 +2426,67 @@ async def ops_batch_requeue(
         error=error_message,
         pipelines=pipelines,
         job_routes=job_routes,
+        policies=policies,
+    )
+    return templates.TemplateResponse(request, "ops.html", context)
+
+
+@app.post("/ops/policies/activate", response_class=HTMLResponse)
+async def ops_activate_policy(
+    request: Request,
+    policy_id: str = Form(...),
+    version: int = Form(...),
+    admin_token: str = Form(""),
+) -> HTMLResponse:
+    token_expected = (SVAROK_ADMIN_TOKEN or "").strip()
+    error_message: str | None = None
+    activation_result: dict[str, Any] | None = None
+    if not token_expected or not admin_token or not hmac.compare_digest(admin_token.strip(), token_expected):
+        error_message = "Неверный X-Admin-Token"
+    else:
+        try:
+            policy_uuid = uuid.UUID(policy_id)
+        except ValueError:
+            error_message = "Некорректный policy_id"
+        else:
+            session: Session = SessionLocal()
+            try:
+                with session.begin():
+                    try:
+                        activation_result = _activate_policy_version_record(
+                            session,
+                            policy_uuid=policy_uuid,
+                            version=version,
+                            admin_actor=_admin_actor(request),
+                        )
+                    except PolicyActivationError as exc:
+                        if exc.reason == "policy_not_found":
+                            error_message = "Политика не найдена"
+                        elif exc.reason == "version_not_found":
+                            error_message = "Версия не найдена"
+                        else:
+                            error_message = "Не удалось переключить политику"
+                    except Exception as exc:  # pragma: no cover - defensive
+                        logger.exception("ops_policy_activate_failed", error=str(exc))
+                        error_message = "Не удалось переключить политику"
+            finally:
+                session.close()
+            if activation_result:
+                policy_loader.invalidate_policy_cache(activation_result.get("policy_key"))
+    form = _ops_form_defaults()
+    summary = await _fetch_ops_summary()
+    pipelines = _fetch_pipelines_overview()
+    job_routes = _fetch_job_routes_overview()
+    policies = _fetch_policies_overview()
+    context = _ops_page_context(
+        summary,
+        form,
+        result=activation_result,
+        result_action="policy_activation",
+        error=error_message,
+        pipelines=pipelines,
+        job_routes=job_routes,
+        policies=policies,
     )
     return templates.TemplateResponse(request, "ops.html", context)
 
@@ -2379,11 +2686,61 @@ def _detect_blocked_keyword(text: str, keywords: tuple[str, ...]) -> str | None:
     return None
 
 
-def _truncate_chat_text(value: str) -> str:
+def _truncate_chat_text(value: str, *, limit: int | None = None) -> str:
     value = value.strip()
-    if len(value) <= CHAT_RESPONSE_MAX_CHARS:
+    boundary = limit or CHAT_RESPONSE_MAX_CHARS
+    if len(value) <= boundary:
         return value
-    return value[:CHAT_RESPONSE_MAX_CHARS]
+    return value[:boundary]
+
+
+_POLICY_META_FIELDS = ("policy_key", "policy_version", "policy_version_id", "policy_source")
+
+
+def _policy_metadata(snapshot: policy_loader.LoadedPolicy) -> dict[str, Any]:
+    return {
+        "policy_key": snapshot.policy_key,
+        "policy_version": snapshot.version,
+        "policy_version_id": snapshot.version_id,
+        "policy_source": snapshot.source,
+    }
+
+
+def _policy_keywords(body: Mapping[str, Any], fallback: tuple[str, ...]) -> tuple[str, ...]:
+    keywords = body.get("blocked_keywords")
+    if isinstance(keywords, list):
+        normalized = tuple(str(keyword).lower() for keyword in keywords if keyword)
+        if normalized:
+            return normalized
+    return fallback
+
+
+def _policy_truncate_length(body: Mapping[str, Any], default: int) -> int:
+    value = body.get("max_length")
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return default
+    return parsed if parsed > 0 else default
+
+
+def _policy_max_file_size_bytes(body: Mapping[str, Any], fallback_mb: int) -> int:
+    value = body.get("max_size_mb")
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        parsed = fallback_mb
+    parsed = fallback_mb if parsed <= 0 else parsed
+    return int(parsed * 1024 * 1024)
+
+
+def _merge_policy_metadata(target: dict[str, Any], source: Mapping[str, Any] | None) -> None:
+    if not source:
+        return
+    for field in _POLICY_META_FIELDS:
+        value = source.get(field)
+        if value is not None:
+            target[field] = value
 
 
 def _extract_pipeline_data(payload_json: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -2717,6 +3074,7 @@ async def chat_send(
         "reason": reason,
         "message": reply_text,
     }
+    _merge_policy_metadata(final_payload, data)
     if trace_hint:
         final_payload["trace_id"] = trace_hint
     data_ok = data.get("ok")
@@ -2782,6 +3140,14 @@ async def tool_chat_file_load(payload: ChatFileLoadRequest) -> dict[str, Any]:
 
 @app.post("/internal/tools/chat-file/vet")
 async def tool_chat_file_vet(payload: ChatFileVetPayload) -> dict[str, Any]:
+    snapshot = policy_loader.load_policy(
+        FILE_VET_POLICY_PRESET,
+        session_factory=SessionLocal,
+    )
+    policy_meta = _policy_metadata(snapshot)
+    policy_body = snapshot.body or {}
+    max_size_bytes = _policy_max_file_size_bytes(policy_body, MAX_UPLOAD_MB)
+    keywords = _policy_keywords(policy_body, FILE_VET_BLOCKLIST_DEFAULT)
     try:
         decoded = base64.b64decode(payload.content_b64)
     except binascii.Error:
@@ -2790,11 +3156,11 @@ async def tool_chat_file_vet(payload: ChatFileVetPayload) -> dict[str, Any]:
         vet_reason = "decode_failed"
     else:
         text = decoded.decode("utf-8", errors="ignore").lower()
-        blocked_keyword = next((word for word in ("malware", "blocked", "запрещено") if word in text), None)
+        blocked_keyword = _detect_blocked_keyword(text, keywords)
         if blocked_keyword:
             vet_status = "blocked"
             vet_reason = f"keyword:{blocked_keyword}"
-        elif payload.size_bytes and payload.size_bytes > MAX_UPLOAD_MB * 1024 * 1024:
+        elif payload.size_bytes and payload.size_bytes > max_size_bytes:
             vet_status = "error"
             vet_reason = "file_too_large"
         else:
@@ -2821,14 +3187,17 @@ async def tool_chat_file_vet(payload: ChatFileVetPayload) -> dict[str, Any]:
         file_id=str(payload.file_id),
         vet_status=vet_status,
         vet_reason=vet_reason,
+        **policy_meta,
     )
-    return {
+    response = {
         "ok": True,
         "status_code": 200,
         "file_id": str(payload.file_id),
         "vet_status": vet_status,
         "vet_reason": vet_reason,
     }
+    response.update(policy_meta)
+    return response
 
 
 @app.post("/internal/tools/chat-files/guard")
@@ -2938,16 +3307,24 @@ async def tool_chat_files_analyze(payload: ChatFileAnalysisRequest) -> dict[str,
 
 @app.post("/internal/tools/chat-guard/input")
 async def tool_chat_input_guard(payload: ChatInputGuardRequest) -> dict[str, Any]:
-    normalized = _truncate_chat_text(payload.message_text)
-    keyword = _detect_blocked_keyword(normalized, CHAT_TEXT_INPUT_BLOCKLIST)
+    snapshot = policy_loader.load_policy(
+        CHAT_INPUT_POLICY_PRESET,
+        session_factory=SessionLocal,
+    )
+    policy_meta = _policy_metadata(snapshot)
+    policy_body = snapshot.body or {}
+    normalized = _truncate_chat_text(payload.message_text, limit=_policy_truncate_length(policy_body, CHAT_RESPONSE_MAX_CHARS))
+    keywords = _policy_keywords(policy_body, CHAT_TEXT_INPUT_BLOCKLIST_DEFAULT)
+    keyword = _detect_blocked_keyword(normalized, keywords)
     if keyword:
         logger.info(
             "chat_input_guard_blocked",
             actor_id=payload.actor_id,
             chat_session_id=payload.chat_session_id,
             keyword=keyword,
+            **policy_meta,
         )
-        return {
+        response = {
             "ok": False,
             "status_code": 200,
             "blocked": True,
@@ -2955,8 +3332,10 @@ async def tool_chat_input_guard(payload: ChatInputGuardRequest) -> dict[str, Any
             "error": "policy_blocked",
             "message": "Сообщение заблокировано политикой",
         }
+        response.update(policy_meta)
+        return response
     limited_context = [entry.strip() for entry in (payload.chat_context[-3:] if payload.chat_context else []) if entry]
-    result = {
+    result: dict[str, Any] = {
         "ok": True,
         "status_code": 200,
         "blocked": False,
@@ -2967,6 +3346,7 @@ async def tool_chat_input_guard(payload: ChatInputGuardRequest) -> dict[str, Any
         "chat_session_id": payload.chat_session_id,
         "user_metadata": payload.user_metadata or {},
     }
+    result.update(policy_meta)
     logger.debug(
         "chat_input_guard_passed",
         actor_id=payload.actor_id,
@@ -3006,8 +3386,15 @@ async def tool_chat_llm(payload: ChatLLMRequest) -> dict[str, Any]:
 
 @app.post("/internal/tools/chat-guard/output")
 async def tool_chat_output_guard(payload: ChatOutputGuardRequest) -> dict[str, Any]:
-    normalized = _truncate_chat_text(payload.response_text)
-    keyword = _detect_blocked_keyword(normalized, CHAT_TEXT_OUTPUT_BLOCKLIST)
+    snapshot = policy_loader.load_policy(
+        CHAT_OUTPUT_POLICY_PRESET,
+        session_factory=SessionLocal,
+    )
+    policy_meta = _policy_metadata(snapshot)
+    policy_body = snapshot.body or {}
+    normalized = _truncate_chat_text(payload.response_text, limit=_policy_truncate_length(policy_body, CHAT_RESPONSE_MAX_CHARS))
+    keywords = _policy_keywords(policy_body, CHAT_TEXT_OUTPUT_BLOCKLIST_DEFAULT)
+    keyword = _detect_blocked_keyword(normalized, keywords)
     if keyword:
         reason = f"keyword:{keyword}"
         logger.info(
@@ -3015,8 +3402,9 @@ async def tool_chat_output_guard(payload: ChatOutputGuardRequest) -> dict[str, A
             actor_id=payload.actor_id,
             chat_session_id=payload.chat_session_id,
             keyword=keyword,
+            **policy_meta,
         )
-        return {
+        response = {
             "ok": False,
             "status_code": 200,
             "blocked": True,
@@ -3024,13 +3412,15 @@ async def tool_chat_output_guard(payload: ChatOutputGuardRequest) -> dict[str, A
             "error": "output_policy_blocked",
             "message": "Ответ заблокирован политикой",
         }
+        response.update(policy_meta)
+        return response
     logger.debug(
         "chat_output_guard_passed",
         actor_id=payload.actor_id,
         chat_session_id=payload.chat_session_id,
         length=len(normalized),
     )
-    return {
+    response = {
         "ok": True,
         "status_code": 200,
         "blocked": False,
@@ -3041,6 +3431,8 @@ async def tool_chat_output_guard(payload: ChatOutputGuardRequest) -> dict[str, A
         "chat_session_id": payload.chat_session_id,
         "user_metadata": payload.user_metadata or {},
     }
+    response.update(policy_meta)
+    return response
 
 
 @app.get("/chat", response_class=HTMLResponse)

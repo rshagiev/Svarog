@@ -7,13 +7,14 @@ import uuid
 import pytest
 
 from services.leshiy import api as leshiy_api
-from tests.conftest import InMemoryDB
+from tests.conftest import InMemoryDB, ensure_docx_policy
 
 
 @pytest.fixture
 def leshiy_store(monkeypatch: pytest.MonkeyPatch) -> InMemoryDB:
     store = InMemoryDB()
     monkeypatch.setattr(leshiy_api, "SessionLocal", store.session_factory)
+    ensure_docx_policy(store, reason="zero_width_fixture")
     return store
 
 

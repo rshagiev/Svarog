@@ -40,7 +40,7 @@ WORD_NS = {"w": WORD_NAMESPACE}
 DOCX_DEFAULT_FG = (0, 0, 0)
 DOCX_DEFAULT_BG = (255, 255, 255)
 DOCX_SNIPPET_LIMIT = 120
-DOCX_POLICY_PRESET = os.getenv("DOCX_POLICY_PRESET", "preset-balanced")
+DOCX_POLICY_PRESET = os.getenv("DOCX_POLICY_PRESET", "docx_default")
 _ROOT_DIR = Path(__file__).resolve().parents[2]
 _POLICY_DIR = _ROOT_DIR / "configs" / "policies"
 DEFAULT_DOCX_LOW_CONTRAST_POLICY: dict[str, Any] = {
@@ -70,14 +70,30 @@ SessionLocal: sessionmaker[Session] = get_sessionmaker(os.getenv("DATABASE_URL")
 _POLICY_REASON_IMPORT = "module_load"
 
 
+def _build_docx_low_contrast_policy(policy: dict[str, Any] | None, *, policy_key: str) -> dict[str, Any]:
+    section = (policy or {}).get("docx_low_contrast")
+    if not isinstance(section, dict):
+        logger.warning("docx_policy_section_missing", policy_key=policy_key)
+        return DEFAULT_DOCX_LOW_CONTRAST_POLICY.copy()
+    merged = DEFAULT_DOCX_LOW_CONTRAST_POLICY.copy()
+    for field in ("enabled", "min_contrast", "max_highlights", "action"):
+        if field in section:
+            merged[field] = section[field]
+    keywords = section.get("danger_keywords")
+    if isinstance(keywords, list):
+        merged["danger_keywords"] = [str(keyword) for keyword in keywords if keyword]
+    return merged
+
+
 def _apply_policy_snapshot(snapshot: policies.LoadedPolicy, *, reason: str) -> None:
     global DOCX_LOW_CONTRAST_POLICY
     policies.set_active_policy(snapshot)
-    DOCX_LOW_CONTRAST_POLICY = _build_docx_low_contrast_policy(snapshot.body, policy_id=snapshot.policy_id)
+    DOCX_LOW_CONTRAST_POLICY = _build_docx_low_contrast_policy(snapshot.body, policy_key=snapshot.policy_key)
     logger.info(
         "docx_policy_loaded",
-        policy_id=snapshot.policy_id,
+        policy_key=snapshot.policy_key,
         policy_version=snapshot.version,
+        policy_version_id=snapshot.version_id,
         policy_source=snapshot.source,
         reason=reason,
     )
@@ -116,22 +132,8 @@ def _bootstrap_policy() -> None:
 _bootstrap_policy()
 
 
-def _build_docx_low_contrast_policy(policy: dict[str, Any] | None, *, policy_id: str) -> dict[str, Any]:
-    section = (policy or {}).get("docx_low_contrast")
-    if not isinstance(section, dict):
-        logger.warning("docx_policy_section_missing", policy_id=policy_id)
-        return DEFAULT_DOCX_LOW_CONTRAST_POLICY.copy()
-    merged = DEFAULT_DOCX_LOW_CONTRAST_POLICY.copy()
-    for field in ("enabled", "min_contrast", "max_highlights", "action"):
-        if field in section:
-            merged[field] = section[field]
-    keywords = section.get("danger_keywords")
-    if isinstance(keywords, list):
-        merged["danger_keywords"] = [str(keyword) for keyword in keywords if keyword]
-    return merged
-
-
 DOCX_LOW_CONTRAST_POLICY = DEFAULT_DOCX_LOW_CONTRAST_POLICY.copy()
+
 
 _vet_counter = Counter("leshiy_vet_requests_total", "Total vet requests", ["service"])
 _vet_labels = _vet_counter.labels(service="leshiy")
@@ -521,12 +523,18 @@ async def health() -> dict[str, Any]:  # pragma: no cover - trivial
     try:
         snapshot = policies.get_active_policy()
         policy_meta = {
-            "policy_id": snapshot.policy_id,
-            "version": snapshot.version,
-            "source": snapshot.source,
+            "policy_key": snapshot.policy_key,
+            "policy_version": snapshot.version,
+            "policy_version_id": snapshot.version_id,
+            "policy_source": snapshot.source,
         }
     except RuntimeError:
-        policy_meta = {"policy_id": None, "version": None, "source": "unloaded"}
+        policy_meta = {
+            "policy_key": None,
+            "policy_version": None,
+            "policy_version_id": None,
+            "policy_source": "unloaded",
+        }
     return {
         "status": "ok",
         "service": "leshiy",
@@ -559,7 +567,8 @@ async def vet_document(doc_id: str, payload: VetRequest) -> VetResponse:
     except RuntimeError as exc:  # pragma: no cover - policy bootstrap should set value
         logger.error("policy_unavailable", error=str(exc))
         raise HTTPException(status_code=503, detail="policy_unavailable") from exc
-    policy_marker = f"{policy_snapshot.policy_id}@{policy_snapshot.version}"
+    marker_version = policy_snapshot.version if policy_snapshot.version is not None else "unversioned"
+    policy_marker = f"{policy_snapshot.policy_key}@{marker_version}"
     try:
         doc_row = (
             session.execute(
@@ -678,8 +687,10 @@ async def vet_document(doc_id: str, payload: VetRequest) -> VetResponse:
                     "docx_low_contrast": len(docx_low_contrast_hits),
                 },
                 "examples": highlights[:3],
-                "policy_id": policy_snapshot.policy_id,
+                "policy_key": policy_snapshot.policy_key,
                 "policy_version": policy_snapshot.version,
+                "policy_version_id": policy_snapshot.version_id,
+                "policy_source": policy_snapshot.source,
             },
             actor_context=actor_context,
         )
@@ -700,7 +711,7 @@ async def vet_document(doc_id: str, payload: VetRequest) -> VetResponse:
         doc_id=doc_id,
         status=status,
         risk_score=risk_score,
-        policy_id=policy_snapshot.policy_id,
+        policy_key=policy_snapshot.policy_key,
         policy_version=policy_snapshot.version,
     )
     return VetResponse(

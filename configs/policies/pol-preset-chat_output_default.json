@@ -1,0 +1,18 @@
+{
+  "policy_key": "chat_output_default",
+  "version": 1,
+  "description": "Default chat output guard policy",
+  "max_length": 4000,
+  "blocked_keywords": [
+    "secret",
+    "classified",
+    "blocked",
+    "запрещено",
+    "утечка"
+  ],
+  "redact_patterns": [
+    "api_key",
+    "token",
+    "password"
+  ]
+}

@@ -42,6 +42,7 @@ async def test_file_vet_pipeline_marks_file_ok(
     body = response.json()
     assert body["ok"] is True
     assert body["final_output"]["vet_status"] == "vetted_ok"
+    assert body["final_output"]["policy_key"] == "file_vet_default"
 
     session = gateway_api.SessionLocal()
     try:
@@ -88,6 +89,7 @@ async def test_file_vet_pipeline_blocks_malicious(
     body = response.json()
     assert body["ok"] is True
     assert body["final_output"]["vet_status"] == "blocked"
+    assert body["final_output"]["policy_key"] == "file_vet_default"
 
     session = gateway_api.SessionLocal()
     try:

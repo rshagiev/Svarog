@@ -1,0 +1,13 @@
+{
+  "policy_key": "file_vet_default",
+  "version": 1,
+  "description": "Default chat file vet policy",
+  "max_size_mb": 25,
+  "blocked_keywords": [
+    "malware",
+    "blocked",
+    "запрещено"
+  ],
+  "forbidden_extensions": ["exe", "bat", "cmd"],
+  "quarantine_on_decode_error": true
+}

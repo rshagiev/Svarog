@@ -38,6 +38,7 @@ async def test_leshiy_vet_endpoint(leshiy_client: AsyncClient, in_memory_db) -> 
     assert len(data["highlights"]) <= 5
     snapshot = leshiy_policies.get_active_policy()
     audit_entry = in_memory_db.audit_log[-1]
-    assert audit_entry["data"]["policy_id"] == snapshot.policy_id
+    assert audit_entry["data"]["policy_key"] == snapshot.policy_key
     assert audit_entry["data"]["policy_version"] == snapshot.version
-    assert f"policy={snapshot.policy_id}@{snapshot.version}" in data["explanation"]
+    assert audit_entry["data"]["policy_version_id"] == snapshot.version_id
+    assert f"policy={snapshot.policy_key}@{snapshot.version}" in data["explanation"]

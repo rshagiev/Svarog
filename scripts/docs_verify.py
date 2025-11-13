@@ -372,7 +372,7 @@ def verify_policies() -> list[str]:
         errors.append(f"Reason codes missing in repo: {missing_reason_codes}")
     for policy_file in sorted(POLICY_DIR.glob("pol-preset-*.json")):
         data = json.loads(policy_file.read_text(encoding="utf-8"))
-        policy_id = data.get("policy_id")
+        policy_id = data.get("policy_key") or data.get("policy_id")
         if not policy_id:
             continue
         doc_rules = (doc_presets.get(policy_id) or {}).get("rules", [])
@@ -395,7 +395,7 @@ def verify_policies() -> list[str]:
             )
     db_url = DATABASE_URL
     if not db_url:
-        errors.append("DATABASE_URL env var is required for policy_versions validation")
+        errors.append("DATABASE_URL env var is required for policy store validation")
         return errors
     try:
         db_policies = load_db_policies(db_url)
@@ -403,7 +403,7 @@ def verify_policies() -> list[str]:
         errors.append(f"Failed to load policy_versions: {exc}")
         return errors
     if not db_policies:
-        errors.append("policy_versions table is empty; run scripts/seed_policies.py")
+        errors.append("Policy store is empty; run scripts/seed_policies.py")
         return errors
     errors.extend(compare_db_policies(policies_spec, db_policies))
     return errors
@@ -428,29 +428,29 @@ def _normalize_rules(rules: list[dict[str, Any]]) -> set[tuple[str, str, int]]:
 
 def load_db_policies(database_url: str) -> dict[str, dict[str, Any]]:
     engine = sa.create_engine(database_url)
-    table = svarok_models.policy_versions
     try:
         with engine.connect() as conn:
             rows = (
                 conn.execute(
                     sa.select(
-                        table.c.policy_id,
-                        table.c.body,
-                        table.c.created_at,
-                    ).order_by(table.c.policy_id.asc(), table.c.created_at.desc())
+                        svarok_models.policies.c.key.label("policy_key"),
+                        svarok_models.policy_versions.c.body,
+                    )
+                    .select_from(
+                        svarok_models.policies.join(
+                            svarok_models.policy_versions,
+                            svarok_models.policy_versions.c.policy_id == svarok_models.policies.c.id,
+                        )
+                    )
+                    .where(svarok_models.policy_versions.c.is_active.is_(True))
+                    .order_by(svarok_models.policies.c.key.asc())
                 )
                 .mappings()
                 .all()
             )
     finally:
         engine.dispose()
-    latest: dict[str, dict[str, Any]] = {}
-    for row in rows:
-        policy_id = row["policy_id"]
-        if policy_id in latest:
-            continue
-        latest[policy_id] = row["body"] or {}
-    return latest
+    return {row["policy_key"]: row["body"] or {} for row in rows}
 
 
 def compare_db_policies(policies_spec: dict[str, Any], db_policies: dict[str, dict[str, Any]]) -> list[str]:
@@ -465,7 +465,7 @@ def compare_db_policies(policies_spec: dict[str, Any], db_policies: dict[str, di
     for policy_id, preset in doc_presets.items():
         body = db_policies.get(policy_id)
         if not body:
-            errors.append(f"Policy {policy_id} missing in policy_versions")
+            errors.append(f"Policy {policy_id} missing in policy store")
             continue
         doc_rules = _normalize_rules(preset.get("rules", []))
         db_rules = _normalize_rules(body.get("rules", []))
@@ -477,7 +477,7 @@ def compare_db_policies(policies_spec: dict[str, Any], db_policies: dict[str, di
         errors.extend(_compare_docx_low_contrast(policy_id, docx_spec, body.get("docx_low_contrast")))
     extras = sorted(set(db_policies) - expected_ids)
     if extras:
-        errors.append(f"Unexpected policies present in policy_versions: {extras}")
+        errors.append(f"Unexpected policies present in policy store: {extras}")
     return errors
 
 
@@ -489,7 +489,7 @@ def _compare_docx_low_contrast(
     if not expected:
         return []
     if not isinstance(actual, dict):
-        return [f"Policy {policy_id} missing docx_low_contrast in policy_versions"]
+        return [f"Policy {policy_id} missing docx_low_contrast in policy store"]
     errors: list[str] = []
     for field in ("action", "min_contrast", "max_highlights"):
         if expected.get(field) != actual.get(field):

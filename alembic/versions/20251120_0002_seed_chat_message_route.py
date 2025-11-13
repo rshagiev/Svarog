@@ -28,8 +28,7 @@ def upgrade() -> None:
                 enabled = EXCLUDED.enabled,
                 updated_at = EXCLUDED.updated_at
             """
-        ),
-        {"job_type": "chat_message", "now": now},
+        ).bindparams(job_type="chat_message", now=now)
     )
 
 
@@ -37,6 +36,5 @@ def downgrade() -> None:
     op.execute(
         sa.text(
             "DELETE FROM job_tool_router WHERE job_type = :job_type AND pipeline_name = 'chat_guarded_v1'",
-        ),
-        {"job_type": "chat_message"},
+        ).bindparams(job_type="chat_message")
     )

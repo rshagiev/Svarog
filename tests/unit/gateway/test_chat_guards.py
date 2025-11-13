@@ -19,6 +19,8 @@ async def test_chat_input_guard_blocks_keyword(gateway_client, user_factory):
     assert body["ok"] is False
     assert body["error"] == "policy_blocked"
     assert body["reason"].startswith("keyword:")
+    assert body["policy_key"] == "chat_input_default"
+    assert body["policy_source"] in {"file", "db"}
 
 
 @pytest.mark.asyncio
@@ -37,6 +39,7 @@ async def test_chat_input_guard_passes_clean_prompt(gateway_client, user_factory
     assert body["ok"] is True
     assert body["message_text"].startswith("подведи итог")
     assert body["chat_context"] == ["контекст"]
+    assert body["policy_key"] == "chat_input_default"
 
 
 @pytest.mark.asyncio
@@ -52,3 +55,4 @@ async def test_chat_output_guard_blocks_secret(gateway_client):
     assert body["ok"] is False
     assert body["error"] == "output_policy_blocked"
     assert body["reason"].startswith("keyword:")
+    assert body["policy_key"] == "chat_output_default"

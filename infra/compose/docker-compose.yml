@@ -32,6 +32,10 @@ services:
       MAX_PENDING_GLOBAL: ${MAX_PENDING_GLOBAL:-10000}
       ADMIN_TOKEN: ${ADMIN_TOKEN:-dev-admin}
       SVAROK_ADMIN_TOKEN: ${SVAROK_ADMIN_TOKEN:-dev-admin-token}
+      DOCX_POLICY_PRESET: ${DOCX_POLICY_PRESET:-docx_default}
+      CHAT_INPUT_POLICY_PRESET: ${CHAT_INPUT_POLICY_PRESET:-chat_input_default}
+      CHAT_OUTPUT_POLICY_PRESET: ${CHAT_OUTPUT_POLICY_PRESET:-chat_output_default}
+      FILE_VET_POLICY_PRESET: ${FILE_VET_POLICY_PRESET:-file_vet_default}
     ports:
       - "${GATEWAY_PORT:-8000}:80"
     depends_on:
@@ -54,6 +58,7 @@ services:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       SERVICE_NAME: leshiy
       STAGE: local
+      DOCX_POLICY_PRESET: ${DOCX_POLICY_PRESET:-docx_default}
     depends_on:
       - postgres
 

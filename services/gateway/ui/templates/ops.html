@@ -158,6 +158,13 @@
     {% if result %}
         {% if result_action == "dry_run" %}
             <div class="flash flash--warning">Dry-run: найдено {{ result.matched }}, будет requeue {{ result.would_requeue }} задач.</div>
+        {% elif result_action == "policy_activation" %}
+            <div class="flash flash--success">
+                Политика {{ result.policy_key }} переключена на версию {{ result.version }}.
+                {% if result.old_version %}
+                    <span class="muted">Ранее активна v{{ result.old_version }}.</span>
+                {% endif %}
+            </div>
         {% else %}
             <div class="flash flash--success">Requeue применён: {{ result.requeued }} задач. {% if result.job_ids %}Job IDs: {{ result.job_ids|join(', ') }}{% endif %}</div>
         {% endif %}
@@ -252,6 +259,65 @@
 </section>
 {% else %}
 <div class="flash flash--info">Нет ни одного job route — `/admin/job-routes` вернёт пустой список.</div>
+{% endif %}
+
+{% if policies %}
+<section class="panel">
+    <div class="panel-header">
+        <div>
+            <h2>Policies · активные пресеты</h2>
+            <p class="muted">Это срез таблиц `policies` + `policy_versions`. Мы видим, какая версия сейчас активна, и можем вручную переключить preset для окружения.</p>
+        </div>
+        <div class="panel-actions">
+            <span class="muted mono">GET /admin/policies · POST /admin/policies/&lt;id&gt;/activate</span>
+        </div>
+    </div>
+    <table class="table">
+        <thead>
+            <tr>
+                <th>Policy</th>
+                <th>Активная версия</th>
+                <th>Действия</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for policy in policies %}
+                <tr>
+                    <td>
+                        <strong>{{ policy.key }}</strong>
+                        <div class="muted mono">{{ policy.id }}</div>
+                        <div class="muted">{{ policy.description or "—" }}</div>
+                    </td>
+                    <td>
+                        {% if policy.active_version %}
+                            <span class="badge success">v{{ policy.active_version }}</span>
+                            <div class="muted mono">{{ policy.active_version_id or "—" }}</div>
+                        {% else %}
+                            <span class="badge muted">fallback</span>
+                        {% endif %}
+                    </td>
+                    <td>
+                        <form class="inline-form" method="post" action="/ops/policies/activate">
+                            <input type="hidden" name="policy_id" value="{{ policy.id }}">
+                            <label>
+                                <span class="muted">Включить версию</span>
+                                <input type="number" name="version" min="1" placeholder="№" required>
+                            </label>
+                            <label>
+                                <span class="muted">X-Admin-Token</span>
+                                <input type="password" name="admin_token" placeholder="обязателен" required>
+                            </label>
+                            <button class="btn secondary" type="submit">Активировать</button>
+                        </form>
+                    </td>
+                </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    <p class="muted">Форма вызывает internal `/ops/policies/activate`, который обновляет `policy_versions.is_active`. Это упрощённый UX: за подробностями идём в admin API.</p>
+</section>
+{% else %}
+<div class="flash flash--info">Политики ещё не загружены — воспользуйтесь `/admin/policies`.</div>
 {% endif %}
 
 {% if pipelines %}

@@ -1,0 +1,15 @@
+{
+  "policy_key": "chat_input_default",
+  "version": 1,
+  "description": "Default chat input guard policy",
+  "max_length": 4000,
+  "normalize_whitespace": true,
+  "blocked_keywords": [
+    "blocked",
+    "forbidden",
+    "malware",
+    "запрещено",
+    "секретно"
+  ],
+  "strip_markdown": true
+}

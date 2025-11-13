@@ -2,7 +2,14 @@ from __future__ import annotations
 
 import pytest
 
+from datetime import datetime, timezone
+import uuid
+
+import sqlalchemy as sa
+
 from services.gateway import api as gateway_api
+from services.gateway import models as gateway_models
+from services.leshiy import policies as policy_loader
 
 
 class _ToolgateProxyResponse:
@@ -50,6 +57,8 @@ async def test_chat_text_guarded_flow(
     assert chat_response.status_code == 200
     chat_body = chat_response.json()
     assert chat_body["ok"] is True
+    assert chat_body["policy_key"] == "chat_output_default"
+    assert chat_body["policy_source"] in {"db", "file"}
     trace_id = chat_body["trace_id"]
 
     replay = await svarok_client.get(f"/replay/{trace_id}")
@@ -72,8 +81,55 @@ async def test_chat_text_guarded_flow(
     blocked_body = blocked_response.json()
     assert blocked_body["ok"] is False
     assert blocked_body["reason"] in {"policy_blocked", "output_policy_blocked"}
+    assert blocked_body["policy_key"] in {"chat_input_default", "chat_output_default"}
     blocked_trace = blocked_body["trace_id"]
     blocked_replay = await svarok_client.get(f"/replay/{blocked_trace}")
     assert blocked_replay.status_code == 200
     blocked_actions = [entry["action"] for entry in blocked_replay.json()["events"]]
     assert "pipeline_failed" in blocked_actions
+
+    # добавляем новую версию output политики и активируем через admin API
+    admin_response = await gateway_client.get(
+        "/admin/policies",
+        headers={"X-Admin-Token": gateway_api.SVAROK_ADMIN_TOKEN},
+    )
+    assert admin_response.status_code == 200
+    policies = admin_response.json()["items"]
+    policy_entry = next(policy for policy in policies if policy["key"] == "chat_output_default")
+    policy_uuid = uuid.UUID(policy_entry["id"])
+
+    session = gateway_api.SessionLocal()
+    try:
+        with session.begin():
+            session.execute(
+                sa.insert(gateway_models.policy_versions).values(
+                    id=uuid.uuid4(),
+                    policy_id=policy_uuid,
+                    version=2,
+                    is_active=False,
+                    body={"blocked_keywords": ["secret", "classified", "blocked"]},
+                    created_at=datetime.now(timezone.utc),
+                    created_by="test",
+                )
+            )
+    finally:
+        session.close()
+    policy_loader.invalidate_policy_cache("chat_output_default")
+    activate_response = await gateway_client.post(
+        f"/admin/policies/{policy_uuid}/activate",
+        headers={"X-Admin-Token": gateway_api.SVAROK_ADMIN_TOKEN},
+        json={"version": 2},
+    )
+    assert activate_response.status_code == 200
+    policy_loader.invalidate_policy_cache("chat_output_default")
+
+    switched_chat = await gateway_client.post(
+        "/chat/send",
+        json={"message": "поддержи диалог после апдейта"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert switched_chat.status_code == 200
+    switched_body = switched_chat.json()
+    assert switched_body["ok"] is True
+    assert switched_body["policy_version"] == 2
+    assert switched_body["policy_source"] == "db"
