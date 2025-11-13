@@ -214,6 +214,50 @@ async def test_lease_timeout_reacquire() -> None:
 
 
 @pytest.mark.asyncio
+async def test_worker_unsupported_job_type_fails_fast() -> None:
+    clock = FakeClock()
+    repo = InMemoryJobRepository(clock.now)
+    job_id = repo.add_job(payload={"doc_id": str(uuid.uuid4()), "tenant_id": "demo"})
+    repo.jobs[job_id].job_type = "unknown_type"
+
+    worker = worker_main.JobWorker(
+        session_factory=None,
+        repository=repo,
+        max_attempts=1,
+        heartbeat_seconds=0,
+        clock=clock.now,
+    )
+
+    assert await worker.process_once()
+    job_state = repo.jobs[job_id]
+    assert job_state.status == "failed"
+    assert job_state.fail_reason and "unsupported_job_type" in job_state.fail_reason
+
+
+@pytest.mark.asyncio
+async def test_worker_missing_payload_fields_marks_failed() -> None:
+    clock = FakeClock()
+    repo = InMemoryJobRepository(clock.now)
+    job_id = repo.add_job(payload={"doc_id": str(uuid.uuid4())})
+    repo.jobs[job_id].tenant_id = ""
+    repo.jobs[job_id].payload.pop("tenant_id", None)
+
+    worker = worker_main.JobWorker(
+        session_factory=None,
+        repository=repo,
+        max_attempts=1,
+        heartbeat_seconds=0,
+        clock=clock.now,
+    )
+
+    assert await worker.process_once()
+    job_state = repo.jobs[job_id]
+    assert job_state.status == "failed"
+    assert job_state.fail_reason
+    assert "missing" in job_state.fail_reason.lower()
+
+
+@pytest.mark.asyncio
 async def test_lease_extend_guard_missing_row(caplog: pytest.LogCaptureFixture) -> None:
     clock = FakeClock()
     repo = InMemoryJobRepository(clock.now)

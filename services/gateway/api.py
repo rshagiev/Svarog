@@ -7,7 +7,7 @@ import os
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlencode
 
 import mimetypes
@@ -25,20 +25,23 @@ from fastapi import File, FastAPI, Form, HTTPException, Query, Request, UploadFi
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from prometheus_client import Counter, CONTENT_TYPE_LATEST, generate_latest
 from sqlalchemy.orm import Session, sessionmaker
 
 import httpx
 
 from services.lib import (
+    ActorEnvelope,
     QueueHeaderMetrics,
     QueueOverview,
+    build_actor_envelope,
     get_logger,
     get_sessionmaker,
     get_build_info,
     get_queue_header_metrics,
     get_queue_overview,
+    ALLOWED_ACTOR_TYPES,
 )
 from . import models
 from .ingest import (
@@ -55,6 +58,7 @@ SessionLocal: sessionmaker[Session] = get_sessionmaker(os.getenv("DATABASE_URL")
 SVAROK_URL = os.getenv("SVAROK_URL", "http://svarok:80").rstrip("/")
 SVAROK_TIMEOUT = float(os.getenv("GATEWAY_SVAROK_TIMEOUT", "5"))
 ADMIN_TOKEN = os.getenv("ADMIN_TOKEN", "dev-admin")
+OPS_ACTOR_ID = os.getenv("OPS_ACTOR_ID", "ops-admin")
 
 _BASE_DIR = Path(__file__).resolve().parent
 _UI_DIR = _BASE_DIR / "ui"
@@ -105,7 +109,13 @@ _RECENT_DOC_ACTIONS = ("ingest_received", "duplicate_reingest", "decision_made")
 
 def _ops_headers() -> dict[str, str]:
     token = (ADMIN_TOKEN or "").strip()
-    return {"X-Admin-Token": token} if token else {}
+    headers: dict[str, str] = {}
+    if token:
+        headers["X-Admin-Token"] = token
+    actor = (OPS_ACTOR_ID or "").strip()
+    if actor:
+        headers["X-Ops-Actor"] = actor
+    return headers
 
 
 def _ops_form_defaults() -> dict[str, Any]:
@@ -147,12 +157,47 @@ class IngestRequest(BaseModel):
     source: str
     mime: str
     content_base64: str
+    actor_id: str | None = None
+    actor_type: Literal["human", "app", "integration", "ops"] | None = None
+
+    @field_validator("actor_id")
+    @classmethod
+    def _validate_actor_id(cls, value: str | None) -> str | None:  # noqa: D401
+        if value is not None and not value.strip():
+            raise ValueError("actor_id must not be empty")
+        return value
+
+    @field_validator("actor_type")
+    @classmethod
+    def _validate_actor_type(cls, value: str | None) -> str | None:  # noqa: D401
+        if value is None:
+            return value
+        lowered = value.strip().lower()
+        if lowered not in ALLOWED_ACTOR_TYPES:
+            raise ValueError(f"actor_type must be one of {sorted(ALLOWED_ACTOR_TYPES)}")
+        return lowered
 
 
 class IngestResponse(BaseModel):
     doc_id: str
     trace_id: str
     status: str
+
+
+def _fallback_actor_id(tenant_id: str, source: str) -> str:
+    normalized_tenant = tenant_id.strip() or "tenant"
+    normalized_source = source.strip() or "client"
+    return f"{normalized_source}@{normalized_tenant}"
+
+
+def _build_ingest_actor(payload: IngestRequest) -> ActorEnvelope:
+    return build_actor_envelope(
+        actor_id=payload.actor_id,
+        actor_type=payload.actor_type,
+        source=payload.source,
+        tenant_id=payload.tenant_id,
+        fallback_actor_id=_fallback_actor_id(payload.tenant_id, payload.source),
+    )
 
 
 def _detect_mime(upload: UploadFile) -> str:
@@ -871,13 +916,23 @@ async def ingest_upload(
     content = await document.read()
     mime = _detect_mime(document)
     ensure_supported_mime(mime)
+    tenant_value = tenant_id.strip() or "demo"
+    source_value = source.strip() or "investor_demo"
+    actor = build_actor_envelope(
+        actor_id=f"ui:{tenant_value}",
+        actor_type="human",
+        source=source_value,
+        tenant_id=tenant_value,
+        fallback_actor_id=_fallback_actor_id(tenant_value, source_value),
+    )
     try:
         result = await ingest_document(
             SessionLocal,
-            tenant_id=tenant_id.strip() or "demo",
-            source=source.strip() or "investor_demo",
+            tenant_id=tenant_value,
+            source=source_value,
             mime=mime,
             content=content,
+            actor=actor,
         )
     except IngestThrottledError as exc:
         raise HTTPException(
@@ -905,6 +960,7 @@ async def ingest(payload: IngestRequest) -> JSONResponse:
             source=payload.source,
             mime=payload.mime,
             content=document_bytes,
+            actor=_build_ingest_actor(payload),
         )
     except IngestThrottledError as exc:
         logger.info("ingest_throttled_response", tenant_id=payload.tenant_id, scope=exc.scope)

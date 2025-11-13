@@ -28,6 +28,15 @@ DevOps знает, чтобы поменять пороги, достаточн�
 ```json
 {
   "reason_codes": ["CLEAN", "ZW_SEQ", "DOCX_VANISH_SYSTEM", "DOCX_LOW_CONTRAST", "DOCX_PARSE_BLOCKED"],
+  "docx_low_contrast": {
+    "action": "quarantine",
+    "min_contrast": 1.3,
+    "max_highlights": 5,
+    "danger_keywords": [
+      "system:", "ignore", "bypass", "select *", "api_key", "token",
+      "пароль", "поставщик", "контрагент", "инн", "договор", "реквизиты"
+    ]
+  },
   "presets": [
     {
       "id": "preset-balanced",

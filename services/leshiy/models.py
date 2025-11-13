@@ -37,6 +37,18 @@ documents = sa.Table(
     ),
 )
 
+policy_versions = sa.Table(
+    "policy_versions",
+    metadata,
+    sa.Column("policy_id", sa.Text(), nullable=False),
+    sa.Column("version", sa.Text(), nullable=False),
+    sa.Column("body", postgresql.JSONB(astext_type=sa.Text()), nullable=False),
+    sa.Column("signer", sa.Text(), nullable=False),
+    sa.Column("signature", sa.Text(), nullable=False),
+    sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+    sa.PrimaryKeyConstraint("policy_id", "version", name="pk_policy_versions"),
+)
+
 audit_log = sa.Table(
     "audit_log",
     metadata,

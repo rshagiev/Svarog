@@ -5,7 +5,7 @@ import base64
 import pytest
 from httpx import AsyncClient
 
-ADMIN_HEADERS = {"X-Admin-Token": "dev-admin"}
+ADMIN_HEADERS = {"X-Admin-Token": "dev-admin", "X-Ops-Actor": "ops-e2e"}
 
 
 @pytest.mark.asyncio
@@ -162,6 +162,8 @@ async def test_ops_batch_requeue_audits(
     dry_entry = next(entry for entry in in_memory_db.audit_log if entry["action"] == "jobs_requeue_dry_run")
     assert dry_entry["data"]["matched"] >= 1
     assert "trace_ids" not in dry_entry["data"]
+    assert dry_entry["data"]["actor_id"] == "ops-e2e"
+    assert dry_entry["data"]["actor_type"] == "ops"
 
     apply_resp = await svarok_client.post("/ops/jobs/requeue-failed?limit=1", headers=ADMIN_HEADERS)
     assert apply_resp.status_code == 200
@@ -171,3 +173,5 @@ async def test_ops_batch_requeue_audits(
 
     apply_entry = next(entry for entry in reversed(in_memory_db.audit_log) if entry["action"] == "jobs_requeue")
     assert trace_id in apply_entry["data"]["trace_ids"]
+    assert apply_entry["data"]["actor_id"] == "ops-e2e"
+    assert apply_entry["data"]["actor_type"] == "ops"

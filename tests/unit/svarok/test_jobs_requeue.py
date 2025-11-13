@@ -5,7 +5,7 @@ import uuid
 
 import pytest
 
-ADMIN_HEADERS = {"X-Admin-Token": "dev-admin"}
+ADMIN_HEADERS = {"X-Admin-Token": "dev-admin", "X-Ops-Actor": "ops-tester"}
 
 
 def _find_job(store, job_id: int) -> dict:
@@ -59,7 +59,12 @@ async def test_jobs_requeue_happy_path(svarok_client, in_memory_db):
     assert audit_entry["action"] == "job_requeued"
     assert audit_entry["actor"] == "ui"
     assert audit_entry["obj_id"] == trace_id
-    assert audit_entry["data"] == {"doc_id": str(doc_id), "job_id": 41, "job_type": "leshiy_vet"}
+    data = audit_entry["data"]
+    assert data["doc_id"] == str(doc_id)
+    assert data["job_id"] == 41
+    assert data["job_type"] == "leshiy_vet"
+    assert data["actor_id"] == "ui-admin"
+    assert data["actor_type"] == "human"
 
 
 @pytest.mark.asyncio
@@ -174,7 +179,12 @@ async def test_ops_single_requeue_allows_leased(svarok_client, in_memory_db):
     assert job["status"] == "pending"
     assert job["leased_until"] is None
     assert job["worker_id"] is None
-    assert any(entry["action"] == "job_requeued" and entry["actor"] == "ops" for entry in in_memory_db.audit_log)
+    assert any(
+        entry["action"] == "job_requeued"
+        and entry["actor"] == "ops"
+        and entry["data"].get("actor_id") == "ops-tester"
+        for entry in in_memory_db.audit_log
+    )
 
 
 @pytest.mark.asyncio
@@ -247,7 +257,12 @@ async def test_requeue_dry_run_only_counts(svarok_client, in_memory_db):
     assert payload == {"status": "dry_run", "matched": 2, "would_requeue": 1}
     assert _find_job(in_memory_db, 301)["status"] == "failed"
     assert _find_job(in_memory_db, 302)["status"] == "failed"
-    assert any(entry["action"] == "jobs_requeue_dry_run" and entry["actor"] == "admin" for entry in in_memory_db.audit_log)
+    assert any(
+        entry["action"] == "jobs_requeue_dry_run"
+        and entry["actor"] == "admin"
+        and entry["data"].get("actor_id") == "ops-tester"
+        for entry in in_memory_db.audit_log
+    )
 
 
 @pytest.mark.asyncio
@@ -268,6 +283,8 @@ async def test_requeue_limit_cap(svarok_client, in_memory_db):
     assert resp.status_code == 200
     entry = next(item for item in in_memory_db.audit_log if item["action"] == "jobs_requeue_dry_run")
     assert entry["data"]["limit"] == 5000
+    assert entry["data"]["actor_id"] == "ops-tester"
+    assert entry["data"]["actor_type"] == "ops"
 
 
 @pytest.mark.asyncio
@@ -288,7 +305,12 @@ async def test_requeue_audit_actions(svarok_client, in_memory_db):
     resp = await svarok_client.post("/ops/jobs/requeue-failed", headers=ADMIN_HEADERS)
     assert resp.status_code == 200
     assert resp.json()["requeued"] == 1
-    assert any(entry["action"] == "jobs_requeue" and entry["actor"] == "admin" for entry in in_memory_db.audit_log)
+    assert any(
+        entry["action"] == "jobs_requeue"
+        and entry["actor"] == "admin"
+        and entry["data"].get("actor_id") == "ops-tester"
+        for entry in in_memory_db.audit_log
+    )
 
 
 @pytest.mark.asyncio
@@ -319,4 +341,9 @@ async def test_ops_doc_download_enforces_status(svarok_client, in_memory_db):
     assert allowed.status_code == 200
     assert allowed.content == b"secret"
     assert "attachment" in allowed.headers.get("content-disposition", "")
-    assert any(entry["action"] == "doc_downloaded" for entry in in_memory_db.audit_log)
+    assert any(
+        entry["action"] == "doc_downloaded"
+        and entry["data"].get("actor_id") == "ops-tester"
+        and entry["data"].get("actor_type") == "ops"
+        for entry in in_memory_db.audit_log
+    )

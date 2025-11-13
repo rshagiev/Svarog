@@ -221,6 +221,10 @@ class FakeSession:
             entry.setdefault("id", self._store.audit_seq)
             entry.setdefault("created_at", datetime.now(timezone.utc))
             self._store.audit_log.append(entry)
+        elif table == "policy_versions":
+            entry = values.copy()
+            entry.setdefault("created_at", datetime.now(timezone.utc))
+            self._store.policy_versions.append(entry)
         return FakeResult([])
 
     def _handle_update(self, statement: dml.Update) -> FakeResult:

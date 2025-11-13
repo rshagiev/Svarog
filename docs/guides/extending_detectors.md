@@ -15,7 +15,7 @@
    - `_detect_docx_hidden` (DOCX_VANISH_SYSTEM)
    - `_detect_docx_low_contrast` (DOCX_LOW_CONTRAST)
 2. Каждая функция возвращает `highlights`/`matched_keywords` и выставляет `reason_code`, `status`, `risk_score`, `explanation`.
-3. `configs/policies/pol-preset-*.json` хранят `docx_low_contrast` thresholds и `rules`; Leshiy выбирает preset через `DOCX_POLICY_PRESET` и загружает `docx_low_contrast` секцию.
+3. `configs/policies/pol-preset-*.json` хранят `docx_low_contrast` thresholds и `rules`; Leshiy выбирает preset через `DOCX_POLICY_PRESET` (`preset-balanced|preset-permissive|preset-strict`, допускаются короткие алиасы) и загружает `docx_low_contrast` секцию.
 
 ### Добавление нового детектора
 1. В `services/leshiy/api.py` добавьте функцию (например, `_detect_policy_trigger`) и вызывайте её до `_record_audit`. Вставляйте `highlight`/`reason_code`/`explanation` в порядке приоритета.

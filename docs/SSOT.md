@@ -18,7 +18,7 @@
 
 ## Архитектурный контур
 - **Грязная зона (Gateway).** Внешний шлюз принимает `POST /ingest`, проверяет MIME, считанные `MAX_UPLOAD_MB`, вычисляет SHA256 и сохраняет `documents`/`document_blobs`. При переполнении логирует `audit_log.ingest_throttled` и возвращает `429 Retry-After` с `status: throttled`. Подробности — `docs/architecture/overview.md`, `docs/architecture/flows.md`, `docs/contracts/openapi.md`.
-- **Чистая зона (Worker + Leshiy).** `Worker` арендует job (`pending → leased`), запускает `POST /vet/{doc_id}` в `Leshiy`, обрабатывает heartbeat/retry/poison и пишет `audit_log.job_leased`/`job_failed_poison`. `Leshiy` вычисляет `reason_code` (`ZW_SEQ`, `DOCX_VANISH_SYSTEM`, `DOCX_LOW_CONTRAST`, `DOCX_PARSE_BLOCKED`), обновляет `documents` (status, risk_score, highlights) и формирует `audit_log.decision_made`. См. `docs/contracts/policies.md`, `docs/guides/extending_detectors.md`, `docs/architecture/flows.md`.
+- **Чистая зона (Worker + Leshiy).** `Worker` арендует job (`pending → leased`), запускает `POST /vet/{doc_id}` в `Leshiy`, обрабатывает heartbeat/retry/poison и пишет `audit_log.job_leased`/`job_failed_poison`. `Leshiy` вычисляет `reason_code` (`ZW_SEQ`, `DOCX_VANISH_SYSTEM`, `DOCX_LOW_CONTRAST`, `DOCX_PARSE_BLOCKED`), обновляет `documents` (status, risk_score, highlights, policy marker) и формирует `audit_log.decision_made` c `policy_id/policy_version`. См. `docs/contracts/policies.md`, `docs/guides/extending_detectors.md`, `docs/architecture/flows.md`.
 - **Оркестратор (Svarok Core).** Агрегирует `jobs` (`kpi_jobs_realtime`, `kpi_realtime`), предоставляет Ops UI/API (`/ops`, `/ops/queue`, `/ops/job/{id}/requeue`, `/ops/jobs/requeue-failed`, `/ops/doc/{doc_id}/download`), вывозит `/replay/{trace_id}`. Связанные документы — `docs/ops/console.md`, `docs/ops/metrics.md`, `docs/ops/slo.md`, `docs/contracts/events.md`.
 
 ## Контракты и сущности
@@ -39,3 +39,39 @@
 ## Known gaps
 - Roadmap оставляет egress-политики, OAuth/RBAC и сложный tool-bus/мультимодельный роутинг на следующее поколение (см. `docs/security/policy.md`).
 - Диаграммы живут в `docs/architecture/diagrams/*.md` и поддерживаются вручную.
+
+## Acceptance чек-лист
+1. **Сходимость SSoT**
+   - `make docs-verify` → все проверки `OK`.
+   - `docs/contracts/db.md` синхронизирован с актуальной схемой и миграциями.
+   - `docs/contracts/openapi.md` совпадает с OpenAPI-спецификацией.
+   - `docs/contracts/policies.md` совпадает с пресетами (`reason_code`/`thresholds`).
+   - `docs/_ssot.json` обновлён (`git_sha`, Alembic revision, checksums).
+2. **Док-сайт**
+   - `make docs-build` и `make docs-serve` проходят без ошибок.
+   - Главная страница — `SSOT.md`, диаграммы рендерятся.
+3. **Тесты и покрытие**
+   - `pytest -q` зелёный, гейты покрытия выполняются.
+4. **Ингест и очередь**
+   - `POST /ingest` (любой файл из `demo/`) → `202 Accepted` + заголовки `X-Queue-Depth`, `X-Queue-ETA`, `X-Trace-Id`.
+   - При нагрузке/квотах получаем `429` и те же `X-Queue-*` заголовки.
+5. **Воркер и реплей**
+   - После прогона воркера документ доходит до вердикта.
+   - `/replay/{trace_id}` показывает события в порядке: `ingest_received → job_enqueued → job_leased → decision_made`.
+6. **Ops-поверхность**
+   - `/ops` доступен с админ-токеном; dry-run requeue работает, лимиты и батчи соблюдены.
+   - `quarantine-download` защищён.
+
+## Мини-демо (20–30 минут)
+1. **Frontdoor.** Загрузите `demo/q4_white_on_white.docx` → `202` + `X-Queue-*`; откройте `/replay/{trace_id}` и покажите объяснение `DOCX_LOW_CONTRAST` и хайлайты.
+2. **Backpressure.** Поднимите порог/создайте N запросов → `429 throttled` и `X-Queue-ETA`.
+3. **Worker lease.** Покажите логи heartbeat-продлений и защиту от просрочки лиза.
+4. **Ops.** Выполните dry-run requeue (с отчётом), затем apply; покажите DLQ/poison-поток и безопасную выгрузку.
+5. **SSOT.** Откройте сайт документации (`SSOT.md`), диаграмму async-ingest, разделы `policies/DB/contracts`; покажите `docs_verify` как единственный источник правды.
+
+## Что фиксируем в PR-описании
+- «Единая точка истины» = `docs/SSOT.md` + `_ssot.json` + `docs_verify.py`.
+- Асинхронный ingest с метриками и заголовками `X-Queue-*`.
+- Ops-панель: dry-run/apply requeue, quarantine download.
+- Low-contrast DOCX детектор в продовом флоу.
+- Миграции: материализация `tenant/trace` + индексы.

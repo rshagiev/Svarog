@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import types
 import uuid
+from datetime import datetime, timezone
 
 import pytest
 
@@ -10,6 +11,7 @@ from fastapi import HTTPException
 
 from services.gateway import api as gateway_api
 from services.gateway import ingest as ingest_module
+from services.lib.queue_metrics import BackpressureSnapshot
 from tests.conftest import InMemoryDB
 
 
@@ -20,14 +22,25 @@ def gateway_store(monkeypatch: pytest.MonkeyPatch) -> InMemoryDB:
     return store
 
 
+@pytest.fixture
+def actor_payload() -> dict[str, str]:
+    return {
+        "actor_id": "unit-user",
+        "actor_type": "human",
+        "tenant_id": "demo",
+        "source": "unit",
+    }
+
+
 @pytest.mark.asyncio
-async def test_ingest_document_persists_state(gateway_store: InMemoryDB) -> None:  # noqa: ANN001
+async def test_ingest_document_persists_state(gateway_store: InMemoryDB, actor_payload: dict[str, str]) -> None:  # noqa: ANN001
     result = await ingest_module.ingest_document(
         gateway_store.session_factory,
         tenant_id="demo",
         source="unit",
         mime="text/plain",
         content=b"alert",
+        actor=actor_payload,
     )
 
     doc_id = uuid.UUID(result["doc_id"])
@@ -41,7 +54,11 @@ async def test_ingest_document_persists_state(gateway_store: InMemoryDB) -> None
 
 
 @pytest.mark.asyncio
-async def test_ingest_document_enforces_max_upload(monkeypatch: pytest.MonkeyPatch, gateway_store: InMemoryDB) -> None:
+async def test_ingest_document_enforces_max_upload(
+    monkeypatch: pytest.MonkeyPatch,
+    gateway_store: InMemoryDB,
+    actor_payload: dict[str, str],
+) -> None:
     monkeypatch.setattr(ingest_module, "MAX_UPLOAD_BYTES", 4)
     monkeypatch.setattr(ingest_module, "MAX_UPLOAD_MB", 0)
     with pytest.raises(HTTPException) as excinfo:
@@ -51,6 +68,7 @@ async def test_ingest_document_enforces_max_upload(monkeypatch: pytest.MonkeyPat
             source="unit",
             mime="text/plain",
             content=b"12345",
+            actor=actor_payload,
         )
     assert excinfo.value.status_code == 413
 
@@ -73,7 +91,7 @@ def test_limit_highlights_caps_entries() -> None:
 
 
 @pytest.mark.asyncio
-async def test_ingest_document_rejects_unknown_mime(gateway_store: InMemoryDB) -> None:
+async def test_ingest_document_rejects_unknown_mime(gateway_store: InMemoryDB, actor_payload: dict[str, str]) -> None:
     with pytest.raises(HTTPException) as excinfo:
         await ingest_module.ingest_document(
             gateway_store.session_factory,
@@ -81,12 +99,27 @@ async def test_ingest_document_rejects_unknown_mime(gateway_store: InMemoryDB) -
             source="unit",
             mime="application/octet-stream",
             content=b"hello",
+            actor=actor_payload,
         )
     assert excinfo.value.status_code == 415
 
 
 @pytest.mark.asyncio
-async def test_ingest_document_is_idempotent(gateway_store: InMemoryDB) -> None:  # noqa: ANN001
+async def test_ingest_document_rejects_empty_content(gateway_store: InMemoryDB, actor_payload: dict[str, str]) -> None:
+    with pytest.raises(HTTPException) as excinfo:
+        await ingest_module.ingest_document(
+            gateway_store.session_factory,
+            tenant_id="demo",
+            source="unit",
+            mime="text/plain",
+            content=b"",
+            actor=actor_payload,
+        )
+    assert excinfo.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_ingest_document_is_idempotent(gateway_store: InMemoryDB, actor_payload: dict[str, str]) -> None:  # noqa: ANN001
     payload = b"duplicate"
     first = await ingest_module.ingest_document(
         gateway_store.session_factory,
@@ -94,6 +127,7 @@ async def test_ingest_document_is_idempotent(gateway_store: InMemoryDB) -> None:
         source="unit",
         mime="text/plain",
         content=payload,
+        actor=actor_payload,
     )
     second = await ingest_module.ingest_document(
         gateway_store.session_factory,
@@ -101,6 +135,7 @@ async def test_ingest_document_is_idempotent(gateway_store: InMemoryDB) -> None:
         source="unit",
         mime="text/plain",
         content=payload,
+        actor=actor_payload,
     )
 
     assert first["doc_id"] == second["doc_id"]
@@ -113,7 +148,7 @@ async def test_ingest_document_is_idempotent(gateway_store: InMemoryDB) -> None:
 
 
 @pytest.mark.asyncio
-async def test_duplicate_ingest_records_audit_recheck(gateway_store: InMemoryDB) -> None:
+async def test_duplicate_ingest_records_audit_recheck(gateway_store: InMemoryDB, actor_payload: dict[str, str]) -> None:
     payload = b"dupe"
     result = await ingest_module.ingest_document(
         gateway_store.session_factory,
@@ -121,6 +156,7 @@ async def test_duplicate_ingest_records_audit_recheck(gateway_store: InMemoryDB)
         source="unit",
         mime="text/plain",
         content=payload,
+        actor=actor_payload,
     )
     await ingest_module.ingest_document(
         gateway_store.session_factory,
@@ -128,6 +164,7 @@ async def test_duplicate_ingest_records_audit_recheck(gateway_store: InMemoryDB)
         source="unit",
         mime="text/plain",
         content=payload,
+        actor=actor_payload,
     )
 
     actions = [entry["action"] for entry in gateway_store.audit_log]
@@ -179,3 +216,49 @@ async def test_ingest_document_throttled(monkeypatch: pytest.MonkeyPatch, gatewa
     assert "X-Queue-Depth" in headers
     assert "X-Queue-ETA" in headers
     assert any(entry["action"] == "ingest_throttled" for entry in in_memory_db.audit_log)
+
+
+def test_compute_retry_after_handles_zero_limit() -> None:
+    result = ingest_module._compute_retry_after(backlog=50, limit=0)
+    assert result == ingest_module.THROTTLE_RETRY_AFTER_SECONDS
+
+
+def test_compute_retry_after_handles_no_overflow() -> None:
+    result = ingest_module._compute_retry_after(backlog=5, limit=50)
+    assert result == ingest_module.THROTTLE_RETRY_AFTER_SECONDS
+
+
+def test_lookup_document_by_checksum_skips_invalid_uuid(gateway_store: InMemoryDB) -> None:
+    checksum = "abc123"
+    gateway_store.audit_log.append(
+        {
+            "id": 1,
+            "action": "ingest_received",
+            "actor": "gateway",
+            "obj_type": "document",
+            "obj_id": "trace-demo",
+            "created_at": datetime.now(timezone.utc),
+            "data": {"sha256": checksum, "doc_id": "not-a-uuid"},
+        }
+    )
+    doc_id, trace_id = ingest_module._lookup_document_by_checksum(gateway_store.session_factory, checksum)
+    assert doc_id is None
+    assert trace_id is None
+
+
+def test_enforce_backpressure_global_limit(monkeypatch: pytest.MonkeyPatch, gateway_store: InMemoryDB, actor_payload: dict[str, str]) -> None:
+    snapshot = BackpressureSnapshot(tenant_pending=0, tenant_leased=0, pending_global=200, leased_global=0)
+    monkeypatch.setattr(ingest_module, "get_backpressure_snapshot", lambda *args, **kwargs: snapshot)
+    monkeypatch.setattr(ingest_module, "MAX_PENDING_PER_TENANT", 9999)
+    monkeypatch.setattr(ingest_module, "MAX_PENDING_GLOBAL", 10)
+    recorded = {"called": False}
+
+    def _capture_audit(*args, **kwargs):
+        recorded["called"] = True
+
+    monkeypatch.setattr(ingest_module, "_record_throttle_audit", _capture_audit)
+    with pytest.raises(ingest_module.IngestThrottledError) as excinfo:
+        ingest_module._enforce_backpressure(gateway_store.session_factory, "demo", actor_payload)
+
+    assert excinfo.value.scope == "global"
+    assert recorded["called"]

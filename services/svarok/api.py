@@ -16,6 +16,7 @@ from prometheus_client import Gauge, CONTENT_TYPE_LATEST, generate_latest
 from sqlalchemy.orm import Session, sessionmaker
 
 from services.lib import (
+    audit_data_with_actor,
     BackpressureSnapshot,
     QueueOverview,
     get_backpressure_snapshot,
@@ -37,6 +38,10 @@ _policy_gauge = Gauge("svarok_policies_loaded", "Loaded policy count")
 BATCH_REQUEUE_DEFAULT_LIMIT = 1000
 BATCH_REQUEUE_MAX_LIMIT = 5000
 BATCH_REQUEUE_CHUNK_SIZE = 1000
+OPS_ACTOR_HEADER = "X-Ops-Actor"
+UI_ACTOR_HEADER = "X-Actor-Id"
+DEFAULT_OPS_ACTOR_ID = os.getenv("OPS_ACTOR_ID", "ops-admin")
+DEFAULT_UI_ACTOR_ID = os.getenv("UI_ACTOR_ID", "ui-admin")
 
 
 class ReplayEvent(BaseModel):
@@ -116,6 +121,23 @@ class BatchRequeueDryRunResponse(BaseModel):
     status: str
     matched: int
     would_requeue: int
+
+
+def _actor_payload(actor_id: str, actor_type: str) -> dict[str, str]:
+    normalized = actor_id.strip() if actor_id else ""
+    if not normalized:
+        normalized = DEFAULT_OPS_ACTOR_ID if actor_type == "ops" else DEFAULT_UI_ACTOR_ID
+    return {"actor_id": normalized, "actor_type": actor_type}
+
+
+def _ops_actor(request: Request | None = None) -> dict[str, str]:
+    header_value = (request.headers.get(OPS_ACTOR_HEADER) if request else None) or ""
+    return _actor_payload(header_value, "ops")
+
+
+def _ui_actor(request: Request | None = None) -> dict[str, str]:
+    header_value = (request.headers.get(UI_ACTOR_HEADER) if request else None) or ""
+    return _actor_payload(header_value, "human")
 
 
 def _require_admin(x_admin_token: str | None = Header(default=None, alias="X-Admin-Token")) -> None:
@@ -230,6 +252,7 @@ def _insert_requeue_audit(
     doc_id: str,
     job_type: str,
     trace_id: str,
+    actor_context: dict[str, str],
 ) -> None:
     session.execute(
         sa.insert(models.audit_log).values(
@@ -238,7 +261,10 @@ def _insert_requeue_audit(
             action="job_requeued",
             obj_type="document",
             obj_id=trace_id,
-            data={"doc_id": doc_id, "job_id": job_id, "job_type": job_type},
+            data=audit_data_with_actor(
+                {"doc_id": doc_id, "job_id": job_id, "job_type": job_type},
+                actor_context,
+            ),
         )
     )
 
@@ -327,6 +353,7 @@ def _record_requeue_attempt(
     limit: int,
     extra: dict[str, Any],
     trace_ids: list[str] | None = None,
+    actor_context: dict[str, str],
 ) -> None:
     payload = {"tenant": tenant, "include_poison": include_poison, "limit": limit}
     payload.update(extra)
@@ -339,7 +366,7 @@ def _record_requeue_attempt(
             action=action,
             obj_type="job",
             obj_id="batch",
-            data=payload,
+            data=audit_data_with_actor(payload, actor_context),
         )
     )
 
@@ -617,12 +644,14 @@ async def ops_dashboard_action(
     dry_run = action != "apply"
     since_dt = _parse_since_value(since.strip())
     safe_limit = max(1, min(limit, BATCH_REQUEUE_MAX_LIMIT))
-    result = await ops_jobs_requeue_failed(
+    actor_context = _ops_actor(request)
+    result = await _ops_jobs_requeue_failed_impl(
         tenant=tenant_value or None,
         limit=safe_limit,
         since=since_dt,
         include_poison=include_poison,
         dry_run=dry_run,
+        actor_context=actor_context,
     )
     summary = await ops_queue_summary(tenant=tenant_value or None)
     context = {
@@ -642,11 +671,12 @@ async def ops_dashboard_action(
 
 
 @app.post("/jobs/{job_id}/requeue", response_model=JobRequeueResponse)
-async def jobs_requeue(job_id: int) -> JobRequeueResponse:
+async def jobs_requeue(job_id: int, request: Request) -> JobRequeueResponse:
     session: Session = SessionLocal()
     job_type = None
     doc_id = None
     trace_id = None
+    actor_context = _ui_actor(request)
     try:
         with session.begin():
             row = _load_job_for_requeue(session, job_id, ("failed",), "not_failed")
@@ -662,6 +692,7 @@ async def jobs_requeue(job_id: int) -> JobRequeueResponse:
                 doc_id=doc_id,
                 job_type=job_type,
                 trace_id=trace_id,
+                actor_context=actor_context,
             )
     finally:
         session.close()
@@ -675,11 +706,12 @@ async def jobs_requeue(job_id: int) -> JobRequeueResponse:
     response_model=JobRequeueResponse,
     dependencies=[Depends(_require_admin)],
 )
-async def ops_job_requeue(job_id: int) -> JobRequeueResponse:
+async def ops_job_requeue(job_id: int, request: Request) -> JobRequeueResponse:
     session: Session = SessionLocal()
     job_type = None
     doc_id = None
     trace_id = None
+    actor_context = _ops_actor(request)
     try:
         with session.begin():
             row = _load_job_for_requeue(session, job_id, ("failed", "leased", "pending"), "not_requeueable")
@@ -695,6 +727,7 @@ async def ops_job_requeue(job_id: int) -> JobRequeueResponse:
                 doc_id=doc_id,
                 job_type=job_type,
                 trace_id=trace_id,
+                actor_context=actor_context,
             )
     finally:
         session.close()
@@ -709,11 +742,31 @@ async def ops_job_requeue(job_id: int) -> JobRequeueResponse:
     dependencies=[Depends(_require_admin)],
 )
 async def ops_jobs_requeue_failed(
+    request: Request,
     tenant: str | None = Query(default=None),
     limit: int = Query(default=BATCH_REQUEUE_DEFAULT_LIMIT, ge=1),
     since: datetime | None = Query(default=None),
     include_poison: bool = Query(default=False),
     dry_run: bool = Query(default=False),
+) -> BatchRequeueResponse | BatchRequeueDryRunResponse:
+    return await _ops_jobs_requeue_failed_impl(
+        tenant=tenant,
+        limit=limit,
+        since=since,
+        include_poison=include_poison,
+        dry_run=dry_run,
+        actor_context=_ops_actor(request),
+    )
+
+
+async def _ops_jobs_requeue_failed_impl(
+    *,
+    tenant: str | None,
+    limit: int,
+    since: datetime | None,
+    include_poison: bool,
+    dry_run: bool,
+    actor_context: dict[str, str],
 ) -> BatchRequeueResponse | BatchRequeueDryRunResponse:
     session: Session = SessionLocal()
     job_ids: list[int] = []
@@ -741,6 +794,7 @@ async def ops_jobs_requeue_failed(
                         "would_requeue": would_requeue,
                         "since": since.isoformat() if since else None,
                     },
+                    actor_context=actor_context,
                 )
             logger.info(
                 "ops_jobs_batch_dry_run",
@@ -787,6 +841,7 @@ async def ops_jobs_requeue_failed(
                         doc_id=str(row["doc_id"]),
                         job_type=row["job_type"],
                         trace_id=trace_id,
+                        actor_context=actor_context,
                     )
                     batch_ids.append(job_id)
                     batch_traces.append(trace_id)
@@ -809,6 +864,7 @@ async def ops_jobs_requeue_failed(
                     "since": since.isoformat() if since else None,
                 },
                 trace_ids=trace_ids,
+                actor_context=actor_context,
             )
     finally:
         session.close()
@@ -826,10 +882,11 @@ async def ops_jobs_requeue_failed(
     "/ops/doc/{doc_id}/download",
     dependencies=[Depends(_require_admin)],
 )
-async def ops_doc_download(doc_id: uuid.UUID) -> Response:
+async def ops_doc_download(doc_id: uuid.UUID, request: Request) -> Response:
     session: Session = SessionLocal()
     content: bytes | None = None
     mime_type = "application/octet-stream"
+    actor_context = _ops_actor(request)
     try:
         row = (
             session.execute(
@@ -863,7 +920,7 @@ async def ops_doc_download(doc_id: uuid.UUID) -> Response:
                 action="doc_downloaded",
                 obj_type="document",
                 obj_id=str(doc_id),
-                data={"status": row["status"]},
+                data=audit_data_with_actor({"status": row["status"]}, actor_context),
             )
         )
         session.commit()

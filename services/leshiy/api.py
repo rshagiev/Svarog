@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import io
-import json
 import os
 import re
 import unicodedata
@@ -18,8 +17,8 @@ from pydantic import BaseModel
 from prometheus_client import Counter, CONTENT_TYPE_LATEST, generate_latest
 from sqlalchemy.orm import Session, sessionmaker
 
-from services.lib import get_logger, get_sessionmaker, get_build_info
-from . import models
+from services.lib import audit_data_with_actor, coerce_actor_envelope, get_logger, get_sessionmaker, get_build_info
+from . import models, policies
 
 ZERO_WIDTH_RANGES = (
     (0x200B, 0x200F),
@@ -41,7 +40,7 @@ WORD_NS = {"w": WORD_NAMESPACE}
 DOCX_DEFAULT_FG = (0, 0, 0)
 DOCX_DEFAULT_BG = (255, 255, 255)
 DOCX_SNIPPET_LIMIT = 120
-DOCX_POLICY_PRESET = os.getenv("DOCX_POLICY_PRESET", "balanced")
+DOCX_POLICY_PRESET = os.getenv("DOCX_POLICY_PRESET", "preset-balanced")
 _ROOT_DIR = Path(__file__).resolve().parents[2]
 _POLICY_DIR = _ROOT_DIR / "configs" / "policies"
 DEFAULT_DOCX_LOW_CONTRAST_POLICY: dict[str, Any] = {
@@ -68,26 +67,60 @@ DEFAULT_DOCX_LOW_CONTRAST_POLICY: dict[str, Any] = {
 app = FastAPI(title="Svarok Leshiy", version="0.1.0")
 logger = get_logger("leshiy")
 SessionLocal: sessionmaker[Session] = get_sessionmaker(os.getenv("DATABASE_URL"))
+_POLICY_REASON_IMPORT = "module_load"
 
 
-def _load_docx_low_contrast_policy() -> dict[str, Any]:
-    preset = DOCX_POLICY_PRESET
-    policy_path = _POLICY_DIR / f"pol-preset-{preset}.json"
+def _apply_policy_snapshot(snapshot: policies.LoadedPolicy, *, reason: str) -> None:
+    global DOCX_LOW_CONTRAST_POLICY
+    policies.set_active_policy(snapshot)
+    DOCX_LOW_CONTRAST_POLICY = _build_docx_low_contrast_policy(snapshot.body, policy_id=snapshot.policy_id)
+    logger.info(
+        "docx_policy_loaded",
+        policy_id=snapshot.policy_id,
+        policy_version=snapshot.version,
+        policy_source=snapshot.source,
+        reason=reason,
+    )
+
+
+def _refresh_policy(reason: str, *, use_db: bool) -> None:
+    session: Session | None = None
+    if use_db:
+        try:
+            session = SessionLocal()
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.warning("policy_session_failed", error=str(exc))
+            session = None
     try:
-        with policy_path.open("r", encoding="utf-8") as handle:
-            payload = json.load(handle)
-    except FileNotFoundError:
-        logger.warning("docx_policy_missing", preset=preset, path=str(policy_path))
-        return DEFAULT_DOCX_LOW_CONTRAST_POLICY.copy()
-    except json.JSONDecodeError as exc:
-        logger.warning("docx_policy_invalid", preset=preset, path=str(policy_path), error=str(exc))
-        return DEFAULT_DOCX_LOW_CONTRAST_POLICY.copy()
+        snapshot = policies.load_policy(
+            DOCX_POLICY_PRESET,
+            session,
+            policy_dir=_POLICY_DIR,
+        )
+    except Exception:  # pragma: no cover - propagate after logging
+        logger.exception("policy_load_failed", reason=reason)
+        raise
+    finally:
+        if session is not None:
+            session.close()
+    _apply_policy_snapshot(snapshot, reason=reason)
 
-    section = payload.get("docx_low_contrast")
+
+def _bootstrap_policy() -> None:
+    try:
+        _refresh_policy(_POLICY_REASON_IMPORT, use_db=False)
+    except Exception:  # pragma: no cover - keeps startup resilient
+        logger.exception("policy_bootstrap_failed")
+
+
+_bootstrap_policy()
+
+
+def _build_docx_low_contrast_policy(policy: dict[str, Any] | None, *, policy_id: str) -> dict[str, Any]:
+    section = (policy or {}).get("docx_low_contrast")
     if not isinstance(section, dict):
-        logger.warning("docx_policy_section_missing", preset=preset, path=str(policy_path))
+        logger.warning("docx_policy_section_missing", policy_id=policy_id)
         return DEFAULT_DOCX_LOW_CONTRAST_POLICY.copy()
-
     merged = DEFAULT_DOCX_LOW_CONTRAST_POLICY.copy()
     for field in ("enabled", "min_contrast", "max_highlights", "action"):
         if field in section:
@@ -98,14 +131,22 @@ def _load_docx_low_contrast_policy() -> dict[str, Any]:
     return merged
 
 
-DOCX_LOW_CONTRAST_POLICY = _load_docx_low_contrast_policy()
+DOCX_LOW_CONTRAST_POLICY = DEFAULT_DOCX_LOW_CONTRAST_POLICY.copy()
 
 _vet_counter = Counter("leshiy_vet_requests_total", "Total vet requests", ["service"])
 _vet_labels = _vet_counter.labels(service="leshiy")
 
 
+class ActorPayload(BaseModel):
+    actor_id: str
+    actor_type: str
+    source: str | None = None
+    tenant_id: str | None = None
+
+
 class VetRequest(BaseModel):
     tenant_id: str
+    actor: ActorPayload | None = None
 
 
 class VetResponse(BaseModel):
@@ -455,6 +496,7 @@ def _record_audit(
     action: str,
     obj_id: str,
     data: dict[str, Any],
+    actor_context: dict[str, Any] | None = None,
 ) -> None:
     session.execute(
         sa.insert(models.audit_log).values(
@@ -463,13 +505,28 @@ def _record_audit(
             action=action,
             obj_type="document",
             obj_id=obj_id,
-            data=data,
-        )
+            data=audit_data_with_actor(data, actor_context),
     )
+)
+
+
+@app.on_event("startup")
+async def _load_policy_on_startup() -> None:
+    _refresh_policy("startup", use_db=True)
 
 
 @app.get("/health")
 async def health() -> dict[str, Any]:  # pragma: no cover - trivial
+    policy_meta: dict[str, Any] = {}
+    try:
+        snapshot = policies.get_active_policy()
+        policy_meta = {
+            "policy_id": snapshot.policy_id,
+            "version": snapshot.version,
+            "source": snapshot.source,
+        }
+    except RuntimeError:
+        policy_meta = {"policy_id": None, "version": None, "source": "unloaded"}
     return {
         "status": "ok",
         "service": "leshiy",
@@ -479,6 +536,7 @@ async def health() -> dict[str, Any]:  # pragma: no cover - trivial
             "min_contrast": _policy_min_contrast(DOCX_LOW_CONTRAST_POLICY),
             "max_highlights": _policy_max_highlights(DOCX_LOW_CONTRAST_POLICY),
         },
+        "policy": policy_meta,
     }
 
 
@@ -495,6 +553,13 @@ async def vet_document(doc_id: str, payload: VetRequest) -> VetResponse:
         raise HTTPException(status_code=400, detail="invalid_doc_id") from exc
 
     session: Session = SessionLocal()
+    actor_context = coerce_actor_envelope(payload.actor.model_dump() if payload.actor else None)
+    try:
+        policy_snapshot = policies.get_active_policy()
+    except RuntimeError as exc:  # pragma: no cover - policy bootstrap should set value
+        logger.error("policy_unavailable", error=str(exc))
+        raise HTTPException(status_code=503, detail="policy_unavailable") from exc
+    policy_marker = f"{policy_snapshot.policy_id}@{policy_snapshot.version}"
     try:
         doc_row = (
             session.execute(
@@ -586,6 +651,7 @@ async def vet_document(doc_id: str, payload: VetRequest) -> VetResponse:
         else:
             combined = docx_low_contrast_hits + docx_hits + zero_width_hits
         highlights = combined[:MAX_HIGHLIGHTS]
+        explanation = f"{explanation} (policy={policy_marker})"
 
         session.execute(
             sa.update(models.documents)
@@ -612,7 +678,10 @@ async def vet_document(doc_id: str, payload: VetRequest) -> VetResponse:
                     "docx_low_contrast": len(docx_low_contrast_hits),
                 },
                 "examples": highlights[:3],
+                "policy_id": policy_snapshot.policy_id,
+                "policy_version": policy_snapshot.version,
             },
+            actor_context=actor_context,
         )
         session.commit()
     except HTTPException:
@@ -626,7 +695,14 @@ async def vet_document(doc_id: str, payload: VetRequest) -> VetResponse:
         session.close()
 
     _vet_labels.inc()
-    logger.info("vet_completed", doc_id=doc_id, status=status, risk_score=risk_score)
+    logger.info(
+        "vet_completed",
+        doc_id=doc_id,
+        status=status,
+        risk_score=risk_score,
+        policy_id=policy_snapshot.policy_id,
+        policy_version=policy_snapshot.version,
+    )
     return VetResponse(
         doc_id=doc_id,
         status=status,

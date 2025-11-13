@@ -17,7 +17,13 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session, sessionmaker
 
 from services.gateway import models
-from services.lib import get_logger, get_sessionmaker
+from services.lib import (
+    ActorEnvelope,
+    audit_data_with_actor,
+    coerce_actor_envelope,
+    get_logger,
+    get_sessionmaker,
+)
 
 logger = get_logger("worker")
 
@@ -42,6 +48,7 @@ class JobRecord:
     attempts: int
     tenant_id: str
     trace_id: str
+    actor: ActorEnvelope | None = None
 
 
 class LeaseLostError(Exception):
@@ -127,6 +134,7 @@ class PostgresJobRepository(BaseJobRepository):
                 tenant_id = row.get("tenant_id") or payload.get("tenant_id") or "unknown"
                 trace_val = row.get("trace_id")
                 trace_id = str(trace_val or payload.get("trace_id") or row["doc_id"])
+                actor_context = coerce_actor_envelope(payload.get("actor"))
                 self._insert_audit(
                     session=session,
                     tenant_id=tenant_id,
@@ -136,6 +144,7 @@ class PostgresJobRepository(BaseJobRepository):
                     doc_id=str(row["doc_id"]),
                     job_id=int(row["id"]),
                     job_type=row["job_type"],
+                    actor_context=actor_context,
                 )
 
                 job_row = JobRecord(
@@ -146,6 +155,7 @@ class PostgresJobRepository(BaseJobRepository):
                     attempts=int(row["attempts"] or 0),
                     tenant_id=tenant_id,
                     trace_id=trace_id,
+                    actor=actor_context,
                 )
         finally:
             session.close()
@@ -175,6 +185,7 @@ class PostgresJobRepository(BaseJobRepository):
         payload = dict(job.get("payload") or {})
         tenant_id = job.get("tenant_id") or payload.get("tenant_id") or "unknown"
         trace_id = str(job.get("trace_id") or payload.get("trace_id") or job["doc_id"])
+        actor_context = coerce_actor_envelope(payload.get("actor"))
         job["status"] = "leased"
         job["leased_until"] = now + timedelta(seconds=lease_seconds)
         job["worker_id"] = worker_id
@@ -188,6 +199,7 @@ class PostgresJobRepository(BaseJobRepository):
             doc_id=str(job["doc_id"]),
             job_id=job["id"],
             job_type=job["job_type"],
+            actor_context=actor_context,
         )
         return JobRecord(
             id=job["id"],
@@ -197,6 +209,7 @@ class PostgresJobRepository(BaseJobRepository):
             attempts=int(job.get("attempts") or 0),
             tenant_id=tenant_id,
             trace_id=trace_id,
+            actor=actor_context,
         )
 
     def mark_completed(self, job_id: int) -> None:
@@ -286,6 +299,7 @@ class PostgresJobRepository(BaseJobRepository):
                         fail_reason=fail_reason,
                     )
                 )
+                actor_context = job.actor or coerce_actor_envelope(job.payload.get("actor"))
                 self._insert_audit(
                     session=session,
                     tenant_id=job.tenant_id,
@@ -295,6 +309,7 @@ class PostgresJobRepository(BaseJobRepository):
                     doc_id=str(job.doc_id),
                     job_id=job.id,
                     job_type=job.job_type,
+                    actor_context=actor_context,
                 )
         finally:
             session.close()
@@ -310,6 +325,7 @@ class PostgresJobRepository(BaseJobRepository):
         doc_id: str,
         job_id: int,
         job_type: str,
+        actor_context: ActorEnvelope | None,
     ) -> None:
         session.execute(
             sa.insert(models.audit_log).values(
@@ -318,7 +334,10 @@ class PostgresJobRepository(BaseJobRepository):
                 action=action,
                 obj_type="document",
                 obj_id=trace_id,
-                data={"doc_id": doc_id, "job_id": job_id, "job_type": job_type},
+                data=audit_data_with_actor(
+                    {"doc_id": doc_id, "job_id": job_id, "job_type": job_type},
+                    actor_context,
+                ),
             )
         )
 
@@ -467,11 +486,15 @@ class JobWorker:
         tenant_id = job.tenant_id or job.payload.get("tenant_id")
         if not tenant_id:
             raise ValueError("leshiy_vet payload missing doc_id or tenant_id")
+        actor_payload = job.actor or coerce_actor_envelope(job.payload.get("actor"))
 
         logger.info("leshiy_call_started", job_id=job.id, doc_id=doc_id)
         async with httpx.AsyncClient(timeout=self._http_timeout) as client:
             try:
-                response = await client.post(f"{self._leshiy_url}/vet/{doc_id}", json={"tenant_id": tenant_id})
+                request_payload: dict[str, Any] = {"tenant_id": tenant_id}
+                if actor_payload:
+                    request_payload["actor"] = actor_payload
+                response = await client.post(f"{self._leshiy_url}/vet/{doc_id}", json=request_payload)
                 response.raise_for_status()
             except httpx.HTTPStatusError as exc:
                 reason = self._poison_reason_from_http_error(exc)

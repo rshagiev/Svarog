@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -12,8 +13,10 @@ import sys
 import textwrap
 from collections import defaultdict
 from pathlib import Path
+from typing import Any
 
 import yaml
+import sqlalchemy as sa
 from sqlalchemy import UniqueConstraint
 from sqlalchemy.dialects import postgresql
 
@@ -22,11 +25,19 @@ DOCS_DIR = ROOT / "docs"
 CONTRACT_DB = DOCS_DIR / "contracts" / "db.md"
 CONTRACT_OPENAPI = DOCS_DIR / "contracts" / "openapi.md"
 CONTRACT_POLICIES = DOCS_DIR / "contracts" / "policies.md"
+CONTRACT_EVENTS = DOCS_DIR / "contracts" / "events.md"
 OPENAPI_SPEC = DOCS_DIR / "API" / "openapi-v1.yaml"
 SSOT_FILE = DOCS_DIR / "_ssot.json"
 ALEMBIC_DIR = ROOT / "alembic" / "versions"
 POLICY_DIR = ROOT / "configs" / "policies"
 SERVICES_DIR = ROOT / "services"
+DATABASE_URL = os.getenv("DATABASE_URL")
+
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from services.lib.audit_events import get_audit_actions  # noqa: E402
+from services.svarok import models as svarok_models  # noqa: E402
 
 INDEX_PATTERN = re.compile(
     r'op\.create_index\("(?P<name>[^"]+)",\s*"(?P<table>[^"]+)",\s*\[(?P<cols>[^]]+)\]',
@@ -37,8 +48,16 @@ SQL_INDEX_PATTERN = re.compile(
     r"\s+ON\s+\"?(?P<table>[\w_]+)\"?",
     re.IGNORECASE | re.MULTILINE,
 )
+EVENTS_JSON_RE = re.compile(r"```json\s*(?P<body>{[\s\S]+?})\s*```", re.MULTILINE)
 
 TABLE_DEFINE_CACHE: dict[str, bool] = {}
+
+EVENT_FIELD_VALIDATION_TARGETS: dict[str, Path] = {
+    "ingest_received": ROOT / "services" / "gateway" / "ingest.py",
+    "decision_made": ROOT / "services" / "leshiy" / "api.py",
+    "job_requeued": ROOT / "services" / "svarok" / "api.py",
+}
+STATIC_ANALYSIS_IGNORED_FIELDS = {"actor_id", "actor_type"}
 
 
 def load_yaml(path: Path) -> dict:
@@ -78,13 +97,89 @@ def parse_docs_openapi() -> set[tuple[str, str]]:
     return entries
 
 
-def parse_docs_policies() -> tuple[list[str], dict[str, list[dict[str, object]]]]:
+def parse_docs_policies() -> dict[str, Any]:
     text = CONTRACT_POLICIES.read_text(encoding="utf-8")
     json_block = re.search(r"```json\n(?P<body>[^`]+)```", text, re.MULTILINE)
     if not json_block:
         raise SystemExit("docs/contracts/policies.md is missing json block")
     data = json.loads(json_block["body"].strip())
-    return data.get("reason_codes", []), {preset["id"]: preset["rules"] for preset in data.get("presets", [])}
+    return data
+
+
+def parse_docs_events(path: Path = CONTRACT_EVENTS) -> list[dict[str, Any]]:
+    text = path.read_text(encoding="utf-8")
+    marker = "### Machine reference"
+    idx = text.lower().find(marker.lower())
+    scoped = text[idx:] if idx != -1 else text
+    match = EVENTS_JSON_RE.search(scoped)
+    if not match:
+        raise ValueError("docs/contracts/events.md is missing machine reference block")
+    body = match["body"].strip()
+    try:
+        payload = json.loads(body)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid JSON block in events contract: {exc}") from exc
+    events = payload.get("events")
+    if not isinstance(events, list):
+        raise ValueError("events machine block must contain list under 'events'")
+    return events
+
+
+def load_code_actions() -> set[str]:
+    return set(get_audit_actions())
+
+
+def verify_event_actions(events_spec: list[dict[str, Any]]) -> list[str]:
+    doc_actions = {entry.get("action") for entry in events_spec if entry.get("action")}
+    code_actions = load_code_actions()
+    missing_in_code = sorted(doc_actions - code_actions)
+    missing_in_docs = sorted(code_actions - doc_actions)
+    errors: list[str] = []
+    if missing_in_code or missing_in_docs:
+        errors.append(
+            "Audit events mismatch:\n"
+            f"  missing_in_code: {missing_in_code}\n"
+            f"  missing_in_docs: {missing_in_docs}"
+        )
+    return errors
+
+
+def verify_event_required_fields(events_spec: list[dict[str, Any]]) -> list[str]:
+    spec_map = {entry.get("action"): entry for entry in events_spec if entry.get("action")}
+    errors: list[str] = []
+    for action, file_path in EVENT_FIELD_VALIDATION_TARGETS.items():
+        spec = spec_map.get(action)
+        if not spec:
+            errors.append(f"Event {action} missing from spec; cannot validate required fields")
+            continue
+        required_fields = [
+            field
+            for field in spec.get("required_fields", [])
+            if field not in STATIC_ANALYSIS_IGNORED_FIELDS
+        ]
+        if not required_fields:
+            continue
+        try:
+            content = file_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            errors.append(f"Failed to read {file_path}: {exc}")
+            continue
+        missing = [field for field in required_fields if field not in content]
+        if missing:
+            rel = file_path.relative_to(ROOT)
+            errors.append(f"Event {action} missing fields in {rel}: {missing}")
+    return errors
+
+
+def verify_events() -> list[str]:
+    try:
+        events_spec = parse_docs_events()
+    except Exception as exc:
+        return [f"Failed to load events spec: {exc}"]
+    errors = []
+    errors.extend(verify_event_actions(events_spec))
+    errors.extend(verify_event_required_fields(events_spec))
+    return errors
 
 
 def compute_policy_hash() -> str:
@@ -265,11 +360,14 @@ def verify_openapi() -> list[str]:
 
 def verify_policies() -> list[str]:
     errors: list[str] = []
-    reason_codes, doc_presets = parse_docs_policies()
-    missing_reason_codes = []
-    for code in reason_codes:
-        if not find_in_repo(code):
-            missing_reason_codes.append(code)
+    policies_spec = parse_docs_policies()
+    reason_codes = policies_spec.get("reason_codes", [])
+    doc_presets = {
+        preset["id"]: preset
+        for preset in policies_spec.get("presets", [])
+        if isinstance(preset, dict) and preset.get("id")
+    }
+    missing_reason_codes = [code for code in reason_codes if not find_in_repo(code)]
     if missing_reason_codes:
         errors.append(f"Reason codes missing in repo: {missing_reason_codes}")
     for policy_file in sorted(POLICY_DIR.glob("pol-preset-*.json")):
@@ -277,13 +375,10 @@ def verify_policies() -> list[str]:
         policy_id = data.get("policy_id")
         if not policy_id:
             continue
-        doc_rules = doc_presets.get(policy_id) or []
+        doc_rules = (doc_presets.get(policy_id) or {}).get("rules", [])
         actual_rules = data.get("rules", [])
-        normalized_doc = {(rule["id"], rule["action"], int(rule["risk_threshold"])) for rule in doc_rules}
-        normalized_actual = {
-            (rule["id"], rule["action"], int(rule.get("risk_threshold", 0)))
-            for rule in actual_rules
-        }
+        normalized_doc = _normalize_rules(doc_rules)
+        normalized_actual = _normalize_rules(actual_rules)
         if normalized_doc != normalized_actual:
             errors.append(
                 f"Policy {policy_id} rules mismatch:\n"
@@ -298,6 +393,117 @@ def verify_policies() -> list[str]:
                 f"Policy hash mismatch:\n"
                 + fmt_diff(expected_hash, doc_hash)
             )
+    db_url = DATABASE_URL
+    if not db_url:
+        errors.append("DATABASE_URL env var is required for policy_versions validation")
+        return errors
+    try:
+        db_policies = load_db_policies(db_url)
+    except Exception as exc:  # pragma: no cover - actual DB failures logged to user
+        errors.append(f"Failed to load policy_versions: {exc}")
+        return errors
+    if not db_policies:
+        errors.append("policy_versions table is empty; run scripts/seed_policies.py")
+        return errors
+    errors.extend(compare_db_policies(policies_spec, db_policies))
+    return errors
+
+
+def _normalize_rules(rules: list[dict[str, Any]]) -> set[tuple[str, str, int]]:
+    normalized: set[tuple[str, str, int]] = set()
+    for rule in rules:
+        if not isinstance(rule, dict):
+            continue
+        rule_id = rule.get("id")
+        action = rule.get("action")
+        if not rule_id or not action:
+            continue
+        try:
+            threshold = int(rule.get("risk_threshold", 0))
+        except (TypeError, ValueError):
+            threshold = 0
+        normalized.add((rule_id, action, threshold))
+    return normalized
+
+
+def load_db_policies(database_url: str) -> dict[str, dict[str, Any]]:
+    engine = sa.create_engine(database_url)
+    table = svarok_models.policy_versions
+    try:
+        with engine.connect() as conn:
+            rows = (
+                conn.execute(
+                    sa.select(
+                        table.c.policy_id,
+                        table.c.body,
+                        table.c.created_at,
+                    ).order_by(table.c.policy_id.asc(), table.c.created_at.desc())
+                )
+                .mappings()
+                .all()
+            )
+    finally:
+        engine.dispose()
+    latest: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        policy_id = row["policy_id"]
+        if policy_id in latest:
+            continue
+        latest[policy_id] = row["body"] or {}
+    return latest
+
+
+def compare_db_policies(policies_spec: dict[str, Any], db_policies: dict[str, dict[str, Any]]) -> list[str]:
+    errors: list[str] = []
+    doc_presets = {
+        preset["id"]: preset
+        for preset in policies_spec.get("presets", [])
+        if isinstance(preset, dict) and preset.get("id")
+    }
+    docx_spec = policies_spec.get("docx_low_contrast") or {}
+    expected_ids = set(doc_presets)
+    for policy_id, preset in doc_presets.items():
+        body = db_policies.get(policy_id)
+        if not body:
+            errors.append(f"Policy {policy_id} missing in policy_versions")
+            continue
+        doc_rules = _normalize_rules(preset.get("rules", []))
+        db_rules = _normalize_rules(body.get("rules", []))
+        if doc_rules != db_rules:
+            errors.append(
+                f"Policy {policy_id} rules mismatch against docs:\n"
+                + fmt_diff(sorted(doc_rules), sorted(db_rules))
+            )
+        errors.extend(_compare_docx_low_contrast(policy_id, docx_spec, body.get("docx_low_contrast")))
+    extras = sorted(set(db_policies) - expected_ids)
+    if extras:
+        errors.append(f"Unexpected policies present in policy_versions: {extras}")
+    return errors
+
+
+def _compare_docx_low_contrast(
+    policy_id: str,
+    expected: dict[str, Any],
+    actual: dict[str, Any] | None,
+) -> list[str]:
+    if not expected:
+        return []
+    if not isinstance(actual, dict):
+        return [f"Policy {policy_id} missing docx_low_contrast in policy_versions"]
+    errors: list[str] = []
+    for field in ("action", "min_contrast", "max_highlights"):
+        if expected.get(field) != actual.get(field):
+            errors.append(
+                f"Policy {policy_id} docx_low_contrast.{field} mismatch:\n"
+                + fmt_diff(expected.get(field), actual.get(field))
+            )
+    expected_keywords = sorted(str(item) for item in expected.get("danger_keywords", []))
+    actual_keywords = sorted(str(item) for item in actual.get("danger_keywords", []))
+    if expected_keywords != actual_keywords:
+        errors.append(
+            f"Policy {policy_id} docx_low_contrast.danger_keywords mismatch:\n"
+            + fmt_diff(expected_keywords, actual_keywords)
+        )
     return errors
 
 
@@ -367,6 +573,7 @@ def main() -> None:
     errors.extend(compare_tables(docs_schema, actual_schema, indexes))
     errors.extend(verify_openapi())
     errors.extend(verify_policies())
+    errors.extend(verify_events())
     errors.extend(verify_ssot())
 
     if errors:

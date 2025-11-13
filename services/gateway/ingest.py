@@ -10,7 +10,7 @@ import sqlalchemy as sa
 from fastapi import HTTPException
 from sqlalchemy.orm import Session, sessionmaker
 
-from services.lib import get_logger, get_backpressure_snapshot
+from services.lib import ActorEnvelope, audit_data_with_actor, get_logger, get_backpressure_snapshot
 from services.lib.queue_metrics import BackpressureSnapshot
 from . import models
 
@@ -49,6 +49,7 @@ def _record_throttle_audit(
     scope: str,
     snapshot: BackpressureSnapshot,
     limit: int,
+    actor_context: ActorEnvelope | None,
 ) -> None:
     session = session_factory()
     try:
@@ -69,6 +70,7 @@ def _record_throttle_audit(
                 "leased_global": snapshot.leased_global,
                 "global_limit": MAX_PENDING_GLOBAL,
             },
+            actor_context=actor_context,
         )
         session.commit()
     except Exception as exc:  # pragma: no cover - audit failures logged
@@ -83,7 +85,11 @@ def _record_throttle_audit(
         session.close()
 
 
-def _enforce_backpressure(session_factory: sessionmaker[Session], tenant_id: str) -> None:
+def _enforce_backpressure(
+    session_factory: sessionmaker[Session],
+    tenant_id: str,
+    actor_context: ActorEnvelope | None,
+) -> None:
     snapshot = get_backpressure_snapshot(session_factory, models.jobs, tenant_id)
     if MAX_PENDING_PER_TENANT > 0 and snapshot.tenant_total > MAX_PENDING_PER_TENANT:
         retry_after = _compute_retry_after(snapshot.tenant_total, MAX_PENDING_PER_TENANT)
@@ -93,6 +99,7 @@ def _enforce_backpressure(session_factory: sessionmaker[Session], tenant_id: str
             scope="tenant",
             snapshot=snapshot,
             limit=MAX_PENDING_PER_TENANT,
+            actor_context=actor_context,
         )
         logger.warning(
             "ingest_throttled_tenant",
@@ -111,6 +118,7 @@ def _enforce_backpressure(session_factory: sessionmaker[Session], tenant_id: str
             scope="global",
             snapshot=snapshot,
             limit=MAX_PENDING_GLOBAL,
+            actor_context=actor_context,
         )
         logger.warning(
             "ingest_throttled_global",
@@ -142,12 +150,24 @@ def ensure_supported_mime(mime: str) -> None:
         raise HTTPException(status_code=415, detail="unsupported_mime")
 
 
-def _build_job_values(*, doc_id: uuid.UUID, tenant_id: str, trace_id: str, scheduled_at: datetime) -> dict[str, Any]:
+def _build_job_values(
+    *,
+    doc_id: uuid.UUID,
+    tenant_id: str,
+    trace_id: str,
+    scheduled_at: datetime,
+    actor: ActorEnvelope,
+) -> dict[str, Any]:
     return {
         "doc_id": doc_id,
         "job_type": "leshiy_vet",
         "trace_id": uuid.UUID(trace_id) if isinstance(trace_id, str) else trace_id,
-        "payload": {"doc_id": str(doc_id), "tenant_id": tenant_id, "trace_id": trace_id},
+        "payload": {
+            "doc_id": str(doc_id),
+            "tenant_id": tenant_id,
+            "trace_id": trace_id,
+            "actor": actor,
+        },
         "run_at": scheduled_at,
         "status": "pending",
         "priority": 0,
@@ -194,6 +214,7 @@ def _record_job_enqueued(
     trace_id: str,
     doc_id: uuid.UUID,
     job_type: str,
+    actor_context: ActorEnvelope | None,
 ) -> None:
     _record_audit(
         session,
@@ -203,6 +224,7 @@ def _record_job_enqueued(
         obj_type="document",
         obj_id=trace_id,
         data={"doc_id": str(doc_id), "job_type": job_type},
+        actor_context=actor_context,
     )
 
 
@@ -212,6 +234,7 @@ def _save_job(
     job_values: dict[str, Any],
     tenant_id: str,
     trace_id: str,
+    actor_context: ActorEnvelope | None,
 ) -> None:
     _upsert_job(session, job_values)
     _record_job_enqueued(
@@ -220,6 +243,7 @@ def _save_job(
         trace_id=trace_id,
         doc_id=job_values["doc_id"],
         job_type=job_values["job_type"],
+        actor_context=actor_context,
     )
 
 
@@ -232,6 +256,7 @@ def _record_audit(
     obj_type: str,
     obj_id: str,
     data: dict[str, Any],
+    actor_context: ActorEnvelope | None = None,
 ) -> None:
     session.execute(
         sa.insert(models.audit_log).values(
@@ -240,7 +265,7 @@ def _record_audit(
             action=action,
             obj_type=obj_type,
             obj_id=obj_id,
-            data=data,
+            data=audit_data_with_actor(data, actor_context),
         )
     )
 
@@ -278,6 +303,7 @@ def _record_duplicate_audit(
     doc_id: uuid.UUID,
     checksum: str,
     size: int,
+    actor_context: ActorEnvelope | None,
 ) -> None:
     session = session_factory()
     try:
@@ -289,6 +315,7 @@ def _record_duplicate_audit(
             obj_type="document",
             obj_id=trace_id,
             data={"doc_id": str(doc_id), "sha256": checksum, "size": size},
+            actor_context=actor_context,
         )
         session.commit()
     finally:
@@ -302,13 +329,14 @@ async def ingest_document(
     source: str,
     mime: str,
     content: bytes,
+    actor: ActorEnvelope,
 ) -> dict[str, Any]:
     if not content:
         raise HTTPException(status_code=400, detail="empty_document")
     if len(content) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail=f"file_too_large_max_{MAX_UPLOAD_MB}mb")
     ensure_supported_mime(mime)
-    _enforce_backpressure(session_factory, tenant_id)
+    _enforce_backpressure(session_factory, tenant_id, actor)
 
     checksum = hashlib.sha256(content).hexdigest()
     existing_doc_id, existing_trace = _lookup_document_by_checksum(session_factory, checksum)
@@ -322,11 +350,24 @@ async def ingest_document(
             doc_id=existing_doc_id,
             checksum=checksum,
             size=len(content),
+            actor_context=actor,
         )
-        job_values = _build_job_values(doc_id=existing_doc_id, tenant_id=tenant_id, trace_id=trace_id, scheduled_at=now)
+        job_values = _build_job_values(
+            doc_id=existing_doc_id,
+            tenant_id=tenant_id,
+            trace_id=trace_id,
+            scheduled_at=now,
+            actor=actor,
+        )
         session = session_factory()
         try:
-            _save_job(session, job_values=job_values, tenant_id=tenant_id, trace_id=trace_id)
+            _save_job(
+                session,
+                job_values=job_values,
+                tenant_id=tenant_id,
+                trace_id=trace_id,
+                actor_context=actor,
+            )
             session.commit()
         except Exception as exc:  # pragma: no cover - converted to HTTP error
             session.rollback()
@@ -364,7 +405,13 @@ async def ingest_document(
         "created_at": now,
     }
 
-    job_values = _build_job_values(doc_id=doc_id, tenant_id=tenant_id, trace_id=trace_id, scheduled_at=now)
+    job_values = _build_job_values(
+        doc_id=doc_id,
+        tenant_id=tenant_id,
+        trace_id=trace_id,
+        scheduled_at=now,
+        actor=actor,
+    )
 
     session = session_factory()
     try:
@@ -383,8 +430,15 @@ async def ingest_document(
                 "sha256": checksum,
                 "size": len(content),
             },
+            actor_context=actor,
         )
-        _save_job(session, job_values=job_values, tenant_id=tenant_id, trace_id=trace_id)
+        _save_job(
+            session,
+            job_values=job_values,
+            tenant_id=tenant_id,
+            trace_id=trace_id,
+            actor_context=actor,
+        )
         session.commit()
     except Exception as exc:  # pragma: no cover - handled as 500
         session.rollback()

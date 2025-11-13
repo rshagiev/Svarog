@@ -15,7 +15,7 @@
 - CLI/ops-скрипты используют `curl -H "X-Admin-Token: $ADMIN_TOKEN" ...` или `make demo-jobs` запускает `demo` workflow, не хранящий дополнительного токена.
 
 ### Политики / подписки
-- Файлы `configs/policies/pol-preset-*.json` включают `docx_low_contrast`, `rules` (actions/risk_threshold) и список `danger_keywords`. При запуске `Leshiy` выбирает `DOCX_POLICY_PRESET` (balanced/strict/permissive).
+- Файлы `configs/policies/pol-preset-*.json` включают `docx_low_contrast`, `rules` (actions/risk_threshold) и список `danger_keywords`. При запуске `Leshiy` выбирает `DOCX_POLICY_PRESET` (`preset-balanced|preset-strict|preset-permissive`; короткие `balanced|strict|permissive` автоматически нормализуются).
 - В `Svarok` политики сохраняются в `policy_versions` (PK policy_id+version); новые версии должны подписываться (поля `signer`, `signature`). В данный момент подпись проверяется на уровне CI/ручной проверки.
 
 ### Ограничение доступа к контенту

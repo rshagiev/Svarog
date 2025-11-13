@@ -48,6 +48,13 @@ paths:
                   type: string
                 content_base64:
                   type: string
+                actor_id:
+                  type: string
+                  description: "Идентификатор инициатора запроса (human/app/integration)."
+                actor_type:
+                  type: string
+                  enum: [human, app, integration, ops]
+                  default: human
               required: [tenant_id, source, mime, content_base64]
       responses:
         '200':

@@ -10,7 +10,7 @@
 Инженер может поднять staging/prod окружение, понять, какие сервисы нужны (`gateway`, `leshiy`, `worker`, `svarok`) и как поддерживать `jobs`/`audit`.
 
 ### Сценарий развертывания
-1. Подготовьте `.env` (или secrets) с `DATABASE_URL`, `POSTGRES_*`, `ADMIN_TOKEN`, `DOCX_POLICY_PRESET`, `LESHIY_URL`, `SVAROK_URL`, `MAX_PENDING_*`.
+1. Подготовьте `.env` (или secrets) с `DATABASE_URL`, `POSTGRES_*`, `ADMIN_TOKEN`, `DOCX_POLICY_PRESET` (например, `preset-balanced`), `LESHIY_URL`, `SVAROK_URL`, `MAX_PENDING_*`.
 2. `make dev-up` — запускает compose (`infra/compose/docker-compose.yml`) с переменными из `infra/compose/.env`. В проде команды аналогичны (например, systemd service с `docker compose up`).
 3. `make alembic-up` / `make migrate` — накатывает миграции (`alembic upgrade head`).
 4. `scripts/pg_switch.sh start|stop` управляет локальной PG при тестах.

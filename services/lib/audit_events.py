@@ -1,0 +1,32 @@
+from __future__ import annotations
+
+"""Shared definitions of audit-log actions used across services."""
+
+from typing import Iterable, Set
+
+_AUDIT_ACTIONS: tuple[str, ...] = (
+    "ingest_received",
+    "duplicate_reingest",
+    "job_enqueued",
+    "ingest_throttled",
+    "job_leased",
+    "decision_made",
+    "job_failed_poison",
+    "job_requeued",
+    "jobs_requeue",
+    "jobs_requeue_dry_run",
+    "doc_downloaded",
+)
+
+
+def get_audit_actions() -> Set[str]:
+    """Return the set of audit actions supported by the platform."""
+    return set(_AUDIT_ACTIONS)
+
+
+def iter_audit_actions() -> Iterable[str]:
+    """Iterate through the canonical list of audit actions."""
+    return _AUDIT_ACTIONS
+
+
+__all__ = ["get_audit_actions", "iter_audit_actions"]
