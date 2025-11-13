@@ -12,8 +12,32 @@ from .svarok_stub import StubResponse
 EXPECTED_TOKEN = os.getenv("ADMIN_TOKEN", "dev-admin")
 
 
+@pytest.fixture(autouse=True)
+def _stub_pipeline_overview(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(gateway_api, "_fetch_pipelines_overview", lambda: [])
+
+
+@pytest.fixture(autouse=True)
+def _stub_job_routes_overview(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        gateway_api,
+        "_fetch_job_routes_overview",
+        lambda: [
+            {
+                "job_type": "leshiy_vet",
+                "tool_name": "leshiy_vet",
+                "route_kind": "tool",
+                "pipeline_name": None,
+                "enabled": True,
+                "updated_at": "2025-11-13T00:00:00Z",
+                "created_at": "2025-11-13T00:00:00Z",
+            }
+        ],
+    )
+
+
 @pytest.mark.asyncio
-async def test_ops_page_renders_summary(gateway_client, svarok_stub):
+async def test_ops_page_renders_summary(gateway_client, svarok_stub, monkeypatch: pytest.MonkeyPatch):
     summary_payload = {
         "counts": {"pending": 5, "leased": 2, "failed": 1, "failed_poison": 0, "completed": 10},
         "queue_depth_total": 7,
@@ -26,6 +50,20 @@ async def test_ops_page_renders_summary(gateway_client, svarok_stub):
     paths = [getattr(route, "path", None) for route in gateway_api.app.routes if hasattr(route, "path")]
     assert "/ops" in paths, paths
     svarok_stub.enqueue("GET", "/ops/queue", StubResponse(payload=summary_payload))
+    monkeypatch.setattr(
+        gateway_api,
+        "_fetch_pipelines_overview",
+        lambda: [
+            {
+                "id": "00000000-0000-0000-0000-000000000001",
+                "name": "echo_double",
+                "description": "demo",
+                "enabled": True,
+                "created_at": "2025-11-13T00:00:00Z",
+                "step_count": 2,
+            }
+        ],
+    )
 
     response = await gateway_client.get("/ops")
 
@@ -33,7 +71,11 @@ async def test_ops_page_renders_summary(gateway_client, svarok_stub):
     assert "Ops / Queue Control" in response.text
     assert "Демо-сценарий" in response.text
     assert 'name="trace_id"' in response.text
+    assert "Job routes · inventory" in response.text
+    assert "leshiy_vet" in response.text
     assert any(call[3] and call[3].get("X-Admin-Token") == EXPECTED_TOKEN for call in svarok_stub.calls)
+    assert "echo_double" in response.text
+    assert "enabled" in response.text
 
 
 @pytest.mark.asyncio

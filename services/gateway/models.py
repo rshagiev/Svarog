@@ -123,7 +123,9 @@ job_tool_router = sa.Table(
     "job_tool_router",
     metadata,
     sa.Column("job_type", sa.Text(), primary_key=True, nullable=False),
-    sa.Column("tool_name", sa.Text(), sa.ForeignKey("tools.name", ondelete="RESTRICT"), nullable=False),
+    sa.Column("tool_name", sa.Text(), sa.ForeignKey("tools.name", ondelete="RESTRICT"), nullable=True),
+    sa.Column("route_kind", sa.Text(), nullable=False, server_default=sa.text("'tool'")),
+    sa.Column("pipeline_name", sa.Text(), nullable=True),
     sa.Column("enabled", sa.Boolean(), nullable=False, server_default=sa.text("TRUE")),
     sa.Column(
         "created_at",
@@ -136,6 +138,58 @@ job_tool_router = sa.Table(
         sa.DateTime(timezone=True),
         server_default=sa.func.now(),
         nullable=False,
+    ),
+    sa.CheckConstraint("route_kind IN ('tool','pipeline')", name="ck_job_tool_router_route_kind"),
+    sa.CheckConstraint(
+        "("
+        "route_kind = 'tool' AND tool_name IS NOT NULL AND pipeline_name IS NULL"
+        ") OR ("
+        "route_kind = 'pipeline' AND pipeline_name IS NOT NULL AND tool_name IS NULL"
+        ")",
+        name="ck_job_tool_router_target",
+    ),
+)
+
+pipelines = sa.Table(
+    "pipelines",
+    metadata,
+    sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True, nullable=False),
+    sa.Column("name", sa.Text(), nullable=False),
+    sa.Column("description", sa.Text(), nullable=True),
+    sa.Column("enabled", sa.Boolean(), nullable=False, server_default=sa.text("TRUE")),
+    sa.Column(
+        "created_at",
+        sa.DateTime(timezone=True),
+        server_default=sa.func.now(),
+        nullable=False,
+    ),
+    sa.UniqueConstraint("name", name="uq_pipelines_name"),
+)
+
+pipeline_steps = sa.Table(
+    "pipeline_steps",
+    metadata,
+    sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True, nullable=False),
+    sa.Column(
+        "pipeline_id",
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("pipelines.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    sa.Column("step_order", sa.Integer(), nullable=False),
+    sa.Column("step_name", sa.Text(), nullable=False),
+    sa.Column("tool_name", sa.Text(), sa.ForeignKey("tools.name", ondelete="RESTRICT"), nullable=False),
+    sa.Column("input_mode", sa.Text(), nullable=False),
+    sa.Column(
+        "created_at",
+        sa.DateTime(timezone=True),
+        server_default=sa.func.now(),
+        nullable=False,
+    ),
+    sa.UniqueConstraint("pipeline_id", "step_order", name="uq_pipeline_steps_pipeline_order"),
+    sa.CheckConstraint(
+        "input_mode IN ('initial_payload','previous_step_output')",
+        name="ck_pipeline_steps_input_mode",
     ),
 )
 
@@ -178,4 +232,53 @@ tool_permissions = sa.Table(
     ),
     sa.UniqueConstraint("actor_id", "tool_name", name="uq_tool_permissions_actor_tool"),
     sa.CheckConstraint("effect IN ('allow','deny')", name="ck_tool_permissions_effect"),
+)
+
+users = sa.Table(
+    "users",
+    metadata,
+    sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True, nullable=False),
+    sa.Column("username", sa.Text(), nullable=False),
+    sa.Column("password_hash", sa.Text(), nullable=False),
+    sa.Column(
+        "actor_id",
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("actors.actor_id", ondelete="RESTRICT"),
+        nullable=False,
+    ),
+    sa.Column(
+        "created_at",
+        sa.DateTime(timezone=True),
+        server_default=sa.func.now(),
+        nullable=False,
+    ),
+    sa.UniqueConstraint("username", name="uq_users_username"),
+)
+
+chat_files = sa.Table(
+    "chat_files",
+    metadata,
+    sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True, nullable=False),
+    sa.Column(
+        "owner_actor_id",
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("actors.actor_id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    sa.Column("original_name", sa.Text(), nullable=False),
+    sa.Column("stored_path", sa.Text(), nullable=False),
+    sa.Column("mime_type", sa.Text(), nullable=False),
+    sa.Column("size_bytes", sa.BigInteger(), nullable=False),
+    sa.Column(
+        "created_at",
+        sa.DateTime(timezone=True),
+        server_default=sa.func.now(),
+        nullable=False,
+    ),
+)
+
+sa.Index(
+    "ix_chat_files_owner_actor_created_at",
+    chat_files.c.owner_actor_id,
+    chat_files.c.created_at,
 )

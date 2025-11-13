@@ -26,7 +26,7 @@ WHERE name = 'leshiy_vet';
 Изменения вступают в силу без рестарта. При необходимости можно выставить глобальные fallback'и через ENV `TOOL_QPS_DEFAULT`, `TOOL_CONCURRENCY_DEFAULT`.
 
 ## Проверить статус / метрики
-- HTTP `GET /status` — сводка per-tool (`inflight`, лимиты, `last_updated_at`, `calls_ok`, `calls_err`, `p95_ms`, `cache_size`) + секция `job_router` с текущими `job_type → tool_name`, `enabled`, `updated_at`.
+- HTTP `GET /status` — сводка per-tool (`inflight`, лимиты, `last_updated_at`, `calls_ok`, `calls_err`, `p95_ms`, `cache_size`) + секция `job_router` с `route_kind`, целевым `tool_name`/`pipeline_name`, `enabled`, `updated_at`.
 - `/metrics` — стандартные Prometheus метрики FastAPI + кастомные счетчики worker'а.
 - Healthcheck: `/healthz`.
 
@@ -75,14 +75,19 @@ curl -X POST "$GATEWAY_URL/admin/tool-permissions" \
   VALUES ('<uuid>', 'leshiy_vet', 'allow');
   ```
 
-## Как перенастроить `job_type` на другой инструмент
-Рекомендуемый путь — admin API Gateway:
+## Как перенастроить `job_type`
+Рекомендуемый путь — admin API Gateway. Укажите `route_kind` и соответствующую цель (tool или pipeline):
 
 ```bash
 curl -X PATCH "$GATEWAY_URL/admin/job-routes/leshiy_vet" \
   -H "X-Admin-Token: ${SVAROK_ADMIN_TOKEN:-dev-admin-token}" \
   -H "Content-Type: application/json" \
-  -d '{"tool_name":"new_tool","enabled":true}'
+  -d '{"route_kind":"tool","tool_name":"new_tool","enabled":true}'
+
+curl -X PATCH "$GATEWAY_URL/admin/job-routes/leshiy_flow" \
+  -H "X-Admin-Token: ${SVAROK_ADMIN_TOKEN:-dev-admin-token}" \
+  -H "Content-Type: application/json" \
+  -d '{"route_kind":"pipeline","pipeline_name":"leshiy_pipeline_v1"}'
 ```
 
 - `GET /admin/job-routes?job_type=leshiy_vet` вернёт текущий mapping, `DELETE` полностью уберёт запись.
@@ -90,6 +95,20 @@ curl -X PATCH "$GATEWAY_URL/admin/job-routes/leshiy_vet" \
 - SQL fallback:
   ```sql
   UPDATE job_tool_router
-  SET tool_name = 'new_tool', updated_at = now()
+  SET route_kind = 'tool', tool_name = 'new_tool', pipeline_name = NULL, updated_at = now()
   WHERE job_type = 'leshiy_vet';
   ```
+
+## Перевод job_type на pipeline
+1. **Убедитесь, что pipeline готов.** Прогоните `SELECT name, enabled FROM pipelines WHERE name = '<pipeline>'` или `GET /admin/pipelines` — цепочка должна быть `enabled` и иметь шаги.
+2. **Переключите маршрут.** Через `/admin/job-routes` выставьте `route_kind=pipeline`, `pipeline_name=<pipeline>` и оставьте `tool_name=NULL`. Флаг `enabled` можно держать `false`, если нужна подготовка.
+3. **Проверьте инвентарь.** `GET /admin/job-routes?job_type=<job>` и `/status` TOOL-GATE теперь показывают `route_kind=pipeline` и имя целевой цепочки (UI Ops page → таблица Job routes).
+4. **Сделайте пробный запуск.** Вызовите `/v1/jobs/execute` вручную или прогоните воркер по реальному trace. В `/replay/<trace_id>` должны появиться `job_route_resolved` с `route_kind=pipeline`, `pipeline_*` и два `tool_call_*` (по количеству шагов).
+
+## Pipelines
+
+- `GET /admin/pipelines` — читает справочник цепочек (UUID, имя, описание, enabled, количество шагов). Используйте для health-check: pipeline с `enabled=false` не подхватится executor’ом, а `step_count=0` означает незавершённый seed.
+- `GET /admin/pipelines/{id}/steps` — разворачивает порядок шагов, `tool_name` и `input_mode` (`initial_payload` или `previous_step_output`). Это единственный способ показать порядок исполнения без SQL.
+- Выполнение инициирует TOOL-GATE через `POST /v1/pipelines/{pipeline_name}/execute` (тот же `X-Service-Token`, что и для `/v1/execute`). trace_id единый на всю цепочку; audit содержит `pipeline_*` события и обычные `tool_call_*`.
+- `/status` (TOOL-GATE) теперь показывает секцию `pipelines` — удобно, чтобы во время демо показать загруженные цепочки и убедиться, что enable-флаг применился спустя TTL кэша.
+- Runbook triage: 1) `GET /admin/pipelines` → убеждаемся, что цепочка активна; 2) `/status` → проверяем, что pipeline прогружен; 3) `POST /v1/pipelines/.../execute` в кластере демо → наблюдаем `pipeline_*` в `/replay/{trace}` для расследования.

@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import hmac
 import json
 import os
 import uuid
-from datetime import datetime, timezone
+from dataclasses import dataclass
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Any, Literal, Mapping
 from urllib.parse import urlencode
@@ -22,15 +24,16 @@ mimetypes.add_type(
     strict=False,
 )
 
-from fastapi import File, FastAPI, Form, HTTPException, Query, Request, UploadFile
+from fastapi import Depends, File, FastAPI, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from prometheus_client import Counter, CONTENT_TYPE_LATEST, generate_latest
 from sqlalchemy.orm import Session, sessionmaker
 
 import httpx
+from passlib.context import CryptContext
 
 from services.lib import (
     ActorEnvelope,
@@ -58,22 +61,33 @@ logger = get_logger("gateway")
 SessionLocal: sessionmaker[Session] = get_sessionmaker(os.getenv("DATABASE_URL"))
 SVAROK_URL = os.getenv("SVAROK_URL", "http://svarok:80").rstrip("/")
 SVAROK_TIMEOUT = float(os.getenv("GATEWAY_SVAROK_TIMEOUT", "5"))
+TOOLGATE_URL = os.getenv("TOOLGATE_URL", "http://toolgate:8080").rstrip("/")
+TOOLGATE_TOKEN = os.getenv("TOOLGATE_TOKEN", "dev-toolgate")
+TOOLGATE_TIMEOUT = float(os.getenv("GATEWAY_TOOLGATE_TIMEOUT", "10"))
+CHAT_JOB_TYPE = os.getenv("CHAT_JOB_TYPE", "chat_message")
+CHAT_TENANT_ID = os.getenv("CHAT_TENANT_ID", "demo")
 ADMIN_TOKEN = os.getenv("ADMIN_TOKEN", "dev-admin")
 OPS_ACTOR_ID = os.getenv("OPS_ACTOR_ID", "ops-admin")
 SVAROK_ADMIN_TOKEN = os.getenv("SVAROK_ADMIN_TOKEN", "dev-admin-token")
 ADMIN_AUDIT_ACTOR = os.getenv("SVAROK_ADMIN_ACTOR_ID", "admin:token")
 ADMIN_AUDIT_TENANT = os.getenv("SVAROK_ADMIN_TENANT", "ops")
+AUTH_SECRET = (os.getenv("SVAROK_AUTH_SECRET") or "dev-auth-secret").encode("utf-8")
+AUTH_TOKEN_TTL_SECONDS = int(os.getenv("SVAROK_AUTH_TOKEN_TTL", "86400"))
 _ADMIN_TOKEN_HEADER = "X-Admin-Token"
 _ADMIN_FORBIDDEN_RESPONSE = {"ok": False, "error": "forbidden", "reason": "invalid_admin_token"}
 _ADMIN_ALLOWED_ACTOR_TYPES = {"human", "service", "integration", "ops", "app"}
 _ADMIN_LIMIT_DEFAULT = 100
 _ADMIN_LIMIT_MAX = 500
 _ADMIN_EFFECT_VALUES = {"allow", "deny"}
+_ROUTE_KIND_VALUES = {"tool", "pipeline"}
 
 _BASE_DIR = Path(__file__).resolve().parent
 _UI_DIR = _BASE_DIR / "ui"
 templates = Jinja2Templates(directory=str(_UI_DIR / "templates"))
 app.mount("/ui/static", StaticFiles(directory=str(_UI_DIR / "static")), name="ui_static")
+CHAT_UPLOAD_DIR = Path(os.getenv("CHAT_UPLOAD_DIR", "./data/chat_uploads")).resolve()
+CHAT_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+_pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 _ingest_counter = Counter("ingest_requests_total", "Total ingest requests", ["service"])
 _gateway_counter = _ingest_counter.labels(service="gateway")
@@ -81,6 +95,127 @@ _gateway_counter = _ingest_counter.labels(service="gateway")
 
 class AdminAuthError(Exception):
     """Raised when an admin endpoint is accessed without a valid token."""
+
+
+class AuthTokenError(Exception):
+    """Raised when an auth token is invalid or expired."""
+
+
+@dataclass
+class AuthenticatedUser:
+    user_id: str
+    actor_id: str
+    username: str
+
+
+def _base64url_encode(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).decode("utf-8").rstrip("=")
+
+
+def _base64url_decode(value: str) -> bytes:
+    padding = "=" * (-len(value) % 4)
+    return base64.urlsafe_b64decode(value + padding)
+
+
+def hash_password(plain: str) -> str:
+    if not plain or not plain.strip():
+        raise ValueError("password_required")
+    return _pwd_context.hash(plain)
+
+
+def verify_password(plain: str, hashed: str) -> bool:
+    if not plain or not hashed:
+        return False
+    try:
+        return _pwd_context.verify(plain, hashed)
+    except ValueError:
+        return False
+
+
+def create_auth_token(user: Mapping[str, Any]) -> str:
+    now = datetime.now(timezone.utc)
+    payload = {
+        "user_id": str(user["id"]),
+        "actor_id": str(user["actor_id"]),
+        "username": user["username"],
+        "iat": int(now.timestamp()),
+        "exp": int((now + timedelta(seconds=max(1, AUTH_TOKEN_TTL_SECONDS))).timestamp()),
+    }
+    body = _base64url_encode(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8"))
+    signature = _base64url_encode(
+        hmac.new(AUTH_SECRET, body.encode("utf-8"), hashlib.sha256).digest()
+    )
+    return f"{body}.{signature}"
+
+
+def decode_auth_token(token: str) -> dict[str, Any]:
+    if not token:
+        raise AuthTokenError("missing_token")
+    try:
+        body, signature = token.split(".", 1)
+    except ValueError as exc:
+        raise AuthTokenError("malformed_token") from exc
+    expected_signature = _base64url_encode(
+        hmac.new(AUTH_SECRET, body.encode("utf-8"), hashlib.sha256).digest()
+    )
+    if not hmac.compare_digest(signature, expected_signature):
+        raise AuthTokenError("invalid_signature")
+    try:
+        payload = json.loads(_base64url_decode(body))
+    except (json.JSONDecodeError, binascii.Error) as exc:
+        raise AuthTokenError("invalid_payload") from exc
+    exp = payload.get("exp")
+    if not isinstance(exp, int):
+        raise AuthTokenError("invalid_exp")
+    if datetime.now(timezone.utc).timestamp() >= exp:
+        raise AuthTokenError("token_expired")
+    return payload
+
+
+def _extract_bearer_token(header_value: str | None) -> str:
+    if not header_value:
+        raise HTTPException(status_code=401, detail="auth_required")
+    scheme, _, token = header_value.partition(" ")
+    if scheme.lower() != "bearer" or not token:
+        raise HTTPException(status_code=401, detail="auth_required")
+    return token
+
+
+def ensure_user(request: Request) -> AuthenticatedUser:
+    token = _extract_bearer_token(request.headers.get("Authorization"))
+    try:
+        payload = decode_auth_token(token)
+    except AuthTokenError as exc:
+        logger.warning("user_token_invalid", reason=str(exc))
+        raise HTTPException(status_code=401, detail="invalid_token") from exc
+    try:
+        user_uuid = uuid.UUID(str(payload.get("user_id")))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=401, detail="invalid_token") from exc
+    session: Session = SessionLocal()
+    try:
+        user_row = (
+            session.execute(
+                sa.select(
+                    models.users.c.id,
+                    models.users.c.username,
+                    models.users.c.actor_id,
+                ).where(models.users.c.id == user_uuid)
+            )
+            .mappings()
+            .first()
+        )
+    finally:
+        session.close()
+    if not user_row:
+        raise HTTPException(status_code=401, detail="user_not_found")
+    auth_user = AuthenticatedUser(
+        user_id=str(user_row["id"]),
+        actor_id=str(user_row["actor_id"]),
+        username=user_row["username"],
+    )
+    request.state.current_user = auth_user
+    return auth_user
 
 
 def ensure_admin(request: Request) -> None:
@@ -161,6 +296,16 @@ def _ops_form_defaults() -> dict[str, Any]:
     }
 
 
+def _toolgate_headers() -> dict[str, str]:
+    token = (TOOLGATE_TOKEN or "").strip()
+    return {"X-Service-Token": token} if token else {}
+
+
+async def _toolgate_jobs_execute(body: dict[str, Any]) -> httpx.Response:
+    async with httpx.AsyncClient(base_url=TOOLGATE_URL, timeout=TOOLGATE_TIMEOUT) as client:
+        return await client.post("/v1/jobs/execute", json=body, headers=_toolgate_headers())
+
+
 class HealthResponse(BaseModel):
     status: str = Field(default="ok")
     service: str = Field(default="gateway")
@@ -184,6 +329,42 @@ class StatusResponse(BaseModel):
     queue_depth_total: int = 0
     queue_depth_by_tenant: list[QueueTenant] = Field(default_factory=list)
     oldest_pending_age_seconds: int | None = None
+
+
+class AuthLoginRequest(BaseModel):
+    username: str
+    password: str
+
+    @field_validator("username")
+    @classmethod
+    def _username_required(cls, value: str) -> str:
+        if not value or not value.strip():
+            raise ValueError("username_required")
+        return value.strip()
+
+    @field_validator("password")
+    @classmethod
+    def _password_required(cls, value: str) -> str:
+        if not value:
+            raise ValueError("password_required")
+        return value
+
+
+class ChatSendRequest(BaseModel):
+    message: str
+    attachment_ids: list[str] = Field(default_factory=list)
+
+    @field_validator("message")
+    @classmethod
+    def _message_required(cls, value: str) -> str:
+        if not value or not value.strip():
+            raise ValueError("message_required")
+        return value
+
+    @field_validator("attachment_ids", mode="before")
+    @classmethod
+    def _default_attachments(cls, value: list[str] | None) -> list[str]:
+        return value or []
 
 
 class IngestRequest(BaseModel):
@@ -239,6 +420,22 @@ def _normalize_job_type(value: str) -> str:
     return normalized
 
 
+def _normalize_route_kind(value: str | None) -> str:
+    normalized = (value or "tool").strip().lower()
+    if normalized not in _ROUTE_KIND_VALUES:
+        raise ValueError("invalid_route_kind")
+    return normalized
+
+
+def _normalize_pipeline_name(value: str | None) -> str | None:
+    if value is None:
+        return None
+    normalized = value.strip()
+    if not normalized:
+        raise ValueError("pipeline_name_required")
+    return normalized
+
+
 def _clean_display_name(value: str | None) -> str | None:
     if value is None:
         return None
@@ -277,9 +474,34 @@ def _serialize_job_route(row: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "job_type": row.get("job_type"),
         "tool_name": row.get("tool_name"),
+        "route_kind": row.get("route_kind") or "tool",
+        "pipeline_name": row.get("pipeline_name"),
         "enabled": bool(row.get("enabled")),
         "created_at": _serialize_timestamp(row.get("created_at")),
         "updated_at": _serialize_timestamp(row.get("updated_at")),
+    }
+
+
+def _serialize_pipeline(row: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "id": str(row.get("id")),
+        "name": row.get("name"),
+        "description": row.get("description"),
+        "enabled": bool(row.get("enabled")),
+        "created_at": _serialize_timestamp(row.get("created_at")),
+        "step_count": int(row.get("step_count") or 0),
+    }
+
+
+def _serialize_pipeline_step(row: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "id": str(row.get("id")),
+        "pipeline_id": str(row.get("pipeline_id")),
+        "step_order": int(row.get("step_order") or 0),
+        "step_name": row.get("step_name"),
+        "tool_name": row.get("tool_name"),
+        "input_mode": row.get("input_mode"),
+        "created_at": _serialize_timestamp(row.get("created_at")),
     }
 
 
@@ -341,6 +563,8 @@ def _get_job_route_row(session: Session, job_type: str) -> Mapping[str, Any] | N
     stmt = sa.select(
         models.job_tool_router.c.job_type,
         models.job_tool_router.c.tool_name,
+        models.job_tool_router.c.route_kind,
+        models.job_tool_router.c.pipeline_name,
         models.job_tool_router.c.enabled,
         models.job_tool_router.c.created_at,
         models.job_tool_router.c.updated_at,
@@ -348,8 +572,40 @@ def _get_job_route_row(session: Session, job_type: str) -> Mapping[str, Any] | N
     return session.execute(stmt).mappings().first()
 
 
+def _pipeline_overview_query() -> sa.Select[tuple[Any, ...]]:
+    return (
+        sa.select(
+            models.pipelines.c.id,
+            models.pipelines.c.name,
+            models.pipelines.c.description,
+            models.pipelines.c.enabled,
+            models.pipelines.c.created_at,
+            sa.func.count(models.pipeline_steps.c.id).label("step_count"),
+        )
+        .outerjoin(models.pipeline_steps, models.pipeline_steps.c.pipeline_id == models.pipelines.c.id)
+        .group_by(
+            models.pipelines.c.id,
+            models.pipelines.c.name,
+            models.pipelines.c.description,
+            models.pipelines.c.enabled,
+            models.pipelines.c.created_at,
+        )
+    )
+
+
+def _load_pipeline_overview(session: Session) -> list[Mapping[str, Any]]:
+    stmt = _pipeline_overview_query().order_by(models.pipelines.c.name.asc())
+    return session.execute(stmt).mappings().all()
+
+
 def _tool_exists(session: Session, tool_name: str) -> bool:
     stmt = sa.select(models.tools.c.name).where(models.tools.c.name == tool_name)
+    row = session.execute(stmt).first()
+    return row is not None
+
+
+def _pipeline_exists(session: Session, pipeline_name: str) -> bool:
+    stmt = sa.select(models.pipelines.c.name).where(models.pipelines.c.name == pipeline_name)
     row = session.execute(stmt).first()
     return row is not None
 
@@ -409,7 +665,9 @@ class AdminToolPermissionUpdate(BaseModel):
 
 class AdminJobRouteCreate(BaseModel):
     job_type: str
-    tool_name: str
+    route_kind: str = "tool"
+    tool_name: str | None = None
+    pipeline_name: str | None = None
     enabled: bool = True
 
     @field_validator("job_type")
@@ -417,15 +675,10 @@ class AdminJobRouteCreate(BaseModel):
     def _job_type(cls, value: str) -> str:
         return _normalize_job_type(value)
 
-    @field_validator("tool_name")
+    @field_validator("route_kind")
     @classmethod
-    def _tool_name(cls, value: str) -> str:
-        return _normalize_tool_name(value)
-
-
-class AdminJobRouteUpdate(BaseModel):
-    tool_name: str | None = None
-    enabled: bool | None = None
+    def _route_kind(cls, value: str) -> str:
+        return _normalize_route_kind(value)
 
     @field_validator("tool_name")
     @classmethod
@@ -433,6 +686,51 @@ class AdminJobRouteUpdate(BaseModel):
         if value is None:
             return None
         return _normalize_tool_name(value)
+
+    @field_validator("pipeline_name")
+    @classmethod
+    def _pipeline_name(cls, value: str | None) -> str | None:
+        return _normalize_pipeline_name(value)
+
+    @model_validator(mode="after")
+    def _validate_target(self) -> "AdminJobRouteCreate":
+        if self.route_kind == "tool":
+            if not self.tool_name:
+                raise ValueError("tool_name_required")
+            self.pipeline_name = None
+        else:
+            if not self.pipeline_name:
+                raise ValueError("pipeline_name_required")
+            self.tool_name = None
+        return self
+
+
+class AdminJobRouteUpdate(BaseModel):
+    route_kind: str | None = None
+    tool_name: str | None = None
+    pipeline_name: str | None = None
+    enabled: bool | None = None
+
+    @field_validator("route_kind")
+    @classmethod
+    def _route_kind(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _normalize_route_kind(value)
+
+    @field_validator("tool_name")
+    @classmethod
+    def _tool_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _normalize_tool_name(value)
+
+    @field_validator("pipeline_name")
+    @classmethod
+    def _pipeline_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _normalize_pipeline_name(value)
 
 def _fallback_actor_id(tenant_id: str, source: str) -> str:
     normalized_tenant = tenant_id.strip() or "tenant"
@@ -829,6 +1127,8 @@ def _ops_page_context(
     result: dict[str, Any] | None = None,
     result_action: str | None = None,
     error: str | None = None,
+    pipelines: list[dict[str, Any]] | None = None,
+    job_routes: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     return {
         "summary": summary,
@@ -838,6 +1138,8 @@ def _ops_page_context(
         "error": error,
         "max_limit": _OPS_MAX_LIMIT,
         "ops_ready": bool((ADMIN_TOKEN or "").strip()),
+        "pipelines": pipelines or [],
+        "job_routes": job_routes or [],
     }
 
 
@@ -845,6 +1147,36 @@ async def _fetch_ops_summary(tenant: str | None = None) -> dict[str, Any] | None
     params = {"tenant": tenant} if tenant else None
     async with httpx.AsyncClient(base_url=SVAROK_URL, timeout=SVAROK_TIMEOUT) as client:
         return await _svarok_get(client, "/ops/queue", params=params, headers=_ops_headers())
+
+
+def _fetch_pipelines_overview() -> list[dict[str, Any]]:
+    session: Session = SessionLocal()
+    try:
+        rows = _load_pipeline_overview(session)
+        return [_serialize_pipeline(row) for row in rows]
+    finally:
+        session.close()
+
+
+def _fetch_job_routes_overview() -> list[dict[str, Any]]:
+    session: Session = SessionLocal()
+    try:
+        stmt = (
+            sa.select(
+                models.job_tool_router.c.job_type,
+                models.job_tool_router.c.tool_name,
+                models.job_tool_router.c.route_kind,
+                models.job_tool_router.c.pipeline_name,
+                models.job_tool_router.c.enabled,
+                models.job_tool_router.c.created_at,
+                models.job_tool_router.c.updated_at,
+            )
+            .order_by(models.job_tool_router.c.job_type.asc())
+        )
+        rows = session.execute(stmt).mappings().all()
+        return [_serialize_job_route(row) for row in rows]
+    finally:
+        session.close()
 
 
 def _lookup_doc_uuid(session: Session, trace_uuid: uuid.UUID) -> uuid.UUID:
@@ -1278,10 +1610,14 @@ async def admin_list_job_routes(
     request: Request,
     job_type: str | None = Query(default=None),
     tool_name: str | None = Query(default=None),
+    route_kind: str | None = Query(default=None),
+    pipeline_name: str | None = Query(default=None),
 ):
     ensure_admin(request)
     normalized_job: str | None = None
     normalized_tool: str | None = None
+    normalized_route: str | None = None
+    normalized_pipeline: str | None = None
     if job_type:
         try:
             normalized_job = _normalize_job_type(job_type)
@@ -1292,11 +1628,23 @@ async def admin_list_job_routes(
             normalized_tool = _normalize_tool_name(tool_name)
         except ValueError:
             return _admin_error(400, "invalid_tool_name", error="bad_request")
+    if route_kind:
+        try:
+            normalized_route = _normalize_route_kind(route_kind)
+        except ValueError:
+            return _admin_error(400, "invalid_route_kind", error="bad_request")
+    if pipeline_name:
+        try:
+            normalized_pipeline = _normalize_pipeline_name(pipeline_name)
+        except ValueError:
+            return _admin_error(400, "invalid_pipeline_name", error="bad_request")
     session: Session = SessionLocal()
     try:
         stmt = sa.select(
             models.job_tool_router.c.job_type,
             models.job_tool_router.c.tool_name,
+            models.job_tool_router.c.route_kind,
+            models.job_tool_router.c.pipeline_name,
             models.job_tool_router.c.enabled,
             models.job_tool_router.c.created_at,
             models.job_tool_router.c.updated_at,
@@ -1305,6 +1653,10 @@ async def admin_list_job_routes(
             stmt = stmt.where(models.job_tool_router.c.job_type == normalized_job)
         if normalized_tool:
             stmt = stmt.where(models.job_tool_router.c.tool_name == normalized_tool)
+        if normalized_route:
+            stmt = stmt.where(models.job_tool_router.c.route_kind == normalized_route)
+        if normalized_pipeline:
+            stmt = stmt.where(models.job_tool_router.c.pipeline_name == normalized_pipeline)
         rows = session.execute(stmt).mappings().all()
         items = [_serialize_job_route(row) for row in rows]
         return _admin_ok(items=items)
@@ -1323,14 +1675,27 @@ async def admin_create_job_route(request: Request, payload: AdminJobRouteCreate)
         existing = _get_job_route_row(session, job_type_value)
         if existing:
             return _admin_error(409, "route_exists", error="conflict")
-        if not _tool_exists(session, payload.tool_name):
-            return _admin_error(404, "tool_not_found", error="not_found")
+        insert_values: dict[str, Any] = {
+            "job_type": job_type_value,
+            "route_kind": payload.route_kind,
+            "enabled": payload.enabled,
+        }
+        if payload.route_kind == "tool":
+            if not payload.tool_name:
+                return _admin_error(400, "tool_name_required", error="bad_request")
+            if not _tool_exists(session, payload.tool_name):
+                return _admin_error(404, "tool_not_found", error="not_found")
+            insert_values["tool_name"] = payload.tool_name
+            insert_values["pipeline_name"] = None
+        else:
+            if not payload.pipeline_name:
+                return _admin_error(400, "pipeline_name_required", error="bad_request")
+            if not _pipeline_exists(session, payload.pipeline_name):
+                return _admin_error(404, "pipeline_not_found", error="not_found")
+            insert_values["pipeline_name"] = payload.pipeline_name
+            insert_values["tool_name"] = None
         session.execute(
-            sa.insert(models.job_tool_router).values(
-                job_type=job_type_value,
-                tool_name=payload.tool_name,
-                enabled=payload.enabled,
-            )
+            sa.insert(models.job_tool_router).values(**insert_values)
         )
         route_row = _get_job_route_row(session, job_type_value)
         if route_row:
@@ -1363,15 +1728,37 @@ async def admin_update_job_route(job_type: str, request: Request, payload: Admin
         route_row = _get_job_route_row(session, job_type_value)
         if not route_row:
             return _admin_error(404, "route_not_found", error="not_found")
+        if (
+            payload.tool_name is None
+            and payload.pipeline_name is None
+            and payload.enabled is None
+            and payload.route_kind is None
+        ):
+            return _admin_error(400, "no_fields_to_update", error="bad_request")
         updates: dict[str, Any] = {}
-        if payload.tool_name is not None:
-            if not _tool_exists(session, payload.tool_name):
-                return _admin_error(404, "tool_not_found", error="not_found")
-            updates["tool_name"] = payload.tool_name
+        effective_route_kind = payload.route_kind or (route_row.get("route_kind") or "tool")
         if payload.enabled is not None:
             updates["enabled"] = payload.enabled
-        if not updates:
-            return _admin_error(400, "no_fields_to_update", error="bad_request")
+        if effective_route_kind == "tool":
+            target_tool = payload.tool_name or route_row.get("tool_name")
+            if not target_tool:
+                return _admin_error(400, "tool_name_required", error="bad_request")
+            if not _tool_exists(session, target_tool):
+                return _admin_error(404, "tool_not_found", error="not_found")
+            updates["tool_name"] = target_tool
+            updates["pipeline_name"] = None
+            if (route_row.get("route_kind") or "tool") != "tool" or payload.route_kind is not None:
+                updates["route_kind"] = "tool"
+        else:
+            target_pipeline = payload.pipeline_name or route_row.get("pipeline_name")
+            if not target_pipeline:
+                return _admin_error(400, "pipeline_name_required", error="bad_request")
+            if not _pipeline_exists(session, target_pipeline):
+                return _admin_error(404, "pipeline_not_found", error="not_found")
+            updates["pipeline_name"] = target_pipeline
+            updates["tool_name"] = None
+            if (route_row.get("route_kind") or "tool") != "pipeline" or payload.route_kind is not None:
+                updates["route_kind"] = "pipeline"
         timestamp = datetime.now(timezone.utc)
         db_updates = dict(updates)
         db_updates["updated_at"] = timestamp
@@ -1424,7 +1811,12 @@ async def admin_delete_job_route(job_type: str, request: Request):
             action="admin_job_route_deleted",
             obj_type="job_route",
             obj_id=job_type_value,
-            data={"job_type": job_type_value},
+            data={
+                "job_type": job_type_value,
+                "route_kind": route_row.get("route_kind"),
+                "tool_name": route_row.get("tool_name"),
+                "pipeline_name": route_row.get("pipeline_name"),
+            },
         )
         session.commit()
     except Exception:  # pragma: no cover - defensive
@@ -1433,6 +1825,48 @@ async def admin_delete_job_route(job_type: str, request: Request):
     finally:
         session.close()
     return _admin_ok(deleted=True)
+
+
+@app.get("/admin/pipelines")
+async def admin_list_pipelines(request: Request):
+    ensure_admin(request)
+    session: Session = SessionLocal()
+    try:
+        rows = _load_pipeline_overview(session)
+        return _admin_ok(pipelines=[_serialize_pipeline(row) for row in rows])
+    finally:
+        session.close()
+
+
+@app.get("/admin/pipelines/{pipeline_id}/steps")
+async def admin_list_pipeline_steps(request: Request, pipeline_id: uuid.UUID):
+    ensure_admin(request)
+    session: Session = SessionLocal()
+    try:
+        pipeline_stmt = _pipeline_overview_query().where(models.pipelines.c.id == pipeline_id).limit(1)
+        pipeline_row = session.execute(pipeline_stmt).mappings().first()
+        if not pipeline_row:
+            return _admin_error(404, "pipeline_not_found", error="not_found")
+        steps_stmt = (
+            sa.select(
+                models.pipeline_steps.c.id,
+                models.pipeline_steps.c.pipeline_id,
+                models.pipeline_steps.c.step_order,
+                models.pipeline_steps.c.step_name,
+                models.pipeline_steps.c.tool_name,
+                models.pipeline_steps.c.input_mode,
+                models.pipeline_steps.c.created_at,
+            )
+            .where(models.pipeline_steps.c.pipeline_id == pipeline_id)
+            .order_by(models.pipeline_steps.c.step_order.asc())
+        )
+        rows = session.execute(steps_stmt).mappings().all()
+        return _admin_ok(
+            pipeline=_serialize_pipeline(pipeline_row),
+            steps=[_serialize_pipeline_step(row) for row in rows],
+        )
+    finally:
+        session.close()
 
 
 @app.get("/admin/health")
@@ -1584,7 +2018,9 @@ async def ops_page(request: Request) -> HTMLResponse:
     form = _ops_form_defaults()
     if tenant:
         form["tenant"] = tenant
-    context = _ops_page_context(summary, form)
+    pipelines = _fetch_pipelines_overview()
+    job_routes = _fetch_job_routes_overview()
+    context = _ops_page_context(summary, form, pipelines=pipelines, job_routes=job_routes)
     return templates.TemplateResponse(request, "ops.html", context)
 
 
@@ -1629,12 +2065,16 @@ async def ops_batch_requeue(
         "include_poison": include_poison,
         "since": since_value,
     }
+    pipelines = _fetch_pipelines_overview()
+    job_routes = _fetch_job_routes_overview()
     context = _ops_page_context(
         summary,
         form,
         result=result_payload,
         result_action="dry_run" if dry_run else "apply",
         error=error_message,
+        pipelines=pipelines,
+        job_routes=job_routes,
     )
     return templates.TemplateResponse(request, "ops.html", context)
 
@@ -1790,3 +2230,187 @@ async def ops_doc_download(
     disposition = response.headers.get("Content-Disposition")
     proxy.headers["Content-Disposition"] = disposition or f'attachment; filename="{doc_value}.bin"'
     return proxy
+
+
+def _normalize_uuid_list(values: list[str]) -> list[uuid.UUID]:
+    normalized: list[uuid.UUID] = []
+    for raw in values:
+        try:
+            normalized.append(uuid.UUID(str(raw)))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail="attachment_id_invalid") from exc
+    return normalized
+
+
+def _ensure_owned_attachments(session: Session, attachment_ids: list[str], actor_id: str) -> list[str]:
+    if not attachment_ids:
+        return []
+    normalized = _normalize_uuid_list(attachment_ids)
+    actor_uuid = uuid.UUID(actor_id)
+    rows = (
+        session.execute(
+            sa.select(models.chat_files.c.id).where(
+                sa.and_(
+                    models.chat_files.c.id.in_(normalized),
+                    models.chat_files.c.owner_actor_id == actor_uuid,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    owned = {str(row) for row in rows}
+    missing = [value for value in normalized if str(value) not in owned]
+    if missing:
+        raise HTTPException(status_code=403, detail="attachment_forbidden")
+    return [str(value) for value in normalized]
+
+
+def _chat_upstream_error_response() -> JSONResponse:
+    return JSONResponse(
+        status_code=502,
+        content={
+            "ok": False,
+            "blocked": False,
+            "reason": "upstream_error",
+            "message": "Chat backend unavailable",
+        },
+    )
+
+
+@app.post("/auth/login")
+async def auth_login(payload: AuthLoginRequest) -> JSONResponse:
+    session: Session = SessionLocal()
+    try:
+        user_row = (
+            session.execute(
+                sa.select(
+                    models.users.c.id,
+                    models.users.c.username,
+                    models.users.c.password_hash,
+                    models.users.c.actor_id,
+                ).where(models.users.c.username == payload.username)
+            )
+            .mappings()
+            .first()
+        )
+    finally:
+        session.close()
+    if not user_row or not verify_password(payload.password, user_row["password_hash"]):
+        return JSONResponse(status_code=401, content={"ok": False, "error": "invalid_credentials"})
+    token = create_auth_token(user_row)
+    return JSONResponse({"ok": True, "access_token": token, "token_type": "bearer"})
+
+
+@app.post("/chat/upload")
+async def chat_upload(
+    current_user: AuthenticatedUser = Depends(ensure_user),
+    file: UploadFile | None = File(None),
+) -> JSONResponse:
+    if file is None:
+        raise HTTPException(status_code=400, detail="file_required")
+    filename = Path(file.filename or "upload.bin").name
+    contents = await file.read()
+    size_bytes = len(contents)
+    if size_bytes == 0:
+        raise HTTPException(status_code=400, detail="file_required")
+    mime_type = file.content_type or mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    file_id = uuid.uuid4()
+    stored_name = f"{file_id}_{filename}"
+    target_path = CHAT_UPLOAD_DIR / stored_name
+    try:
+        target_path.write_bytes(contents)
+    except OSError as exc:
+        logger.error("chat_upload_write_failed", error=str(exc), path=str(target_path))
+        raise HTTPException(status_code=500, detail="upload_failed") from exc
+    session: Session = SessionLocal()
+    try:
+        session.execute(
+            sa.insert(models.chat_files).values(
+                id=file_id,
+                owner_actor_id=uuid.UUID(current_user.actor_id),
+                original_name=filename,
+                stored_path=str(target_path),
+                mime_type=mime_type,
+                size_bytes=size_bytes,
+            )
+        )
+        session.commit()
+    except Exception:
+        session.rollback()
+        target_path.unlink(missing_ok=True)
+        raise
+    finally:
+        session.close()
+    logger.info("chat_file_uploaded", user=current_user.username, file_id=str(file_id), path=str(target_path))
+    return JSONResponse({"ok": True, "file_id": str(file_id)})
+
+
+@app.post("/chat/send")
+async def chat_send(
+    payload: ChatSendRequest,
+    current_user: AuthenticatedUser = Depends(ensure_user),
+) -> JSONResponse:
+    session: Session = SessionLocal()
+    try:
+        attachments = _ensure_owned_attachments(session, payload.attachment_ids, current_user.actor_id)
+    finally:
+        session.close()
+    trace_id = str(uuid.uuid4())
+    body = {
+        "job_type": CHAT_JOB_TYPE,
+        "trace_id": trace_id,
+        "tenant_id": CHAT_TENANT_ID,
+        "actor_id": current_user.actor_id,
+        "payload": {
+            "message": payload.message,
+            "attachment_ids": attachments,
+            "user_metadata": {
+                "username": current_user.username,
+                "actor_id": current_user.actor_id,
+                "source": "web-chat",
+            },
+        },
+    }
+    try:
+        response = await _toolgate_jobs_execute(body)
+    except httpx.HTTPError as exc:
+        logger.error("chat_toolgate_unavailable", error=str(exc))
+        return _chat_upstream_error_response()
+    if response.status_code >= 400:
+        logger.warning("chat_toolgate_error", status=response.status_code, body=response.text[:200])
+        return _chat_upstream_error_response()
+    try:
+        payload_json = response.json()
+    except json.JSONDecodeError as exc:
+        logger.warning("chat_toolgate_invalid_json", error=str(exc))
+        return _chat_upstream_error_response()
+    trace_hint = payload_json.get("trace_id")
+    data = payload_json.get("data")
+    if not isinstance(data, dict):
+        return _chat_upstream_error_response()
+    blocked = bool(data.get("blocked", False))
+    reply_text = data.get("reply") or "Не удалось обработать запрос"
+    reason = data.get("reason")
+    final_payload = {
+        "blocked": blocked,
+        "reason": reason,
+        "message": reply_text,
+    }
+    if trace_hint:
+        final_payload["trace_id"] = trace_hint
+    if not data.get("ok", False):
+        final_payload["ok"] = False
+        if "reason" not in final_payload or final_payload["reason"] is None:
+            final_payload["reason"] = "chat_error"
+        if "message" not in final_payload or not final_payload["message"]:
+            final_payload["message"] = "Не удалось обработать запрос"
+        return JSONResponse(status_code=200, content=final_payload)
+    final_payload["ok"] = True
+    return JSONResponse(status_code=200, content=final_payload)
+
+
+@app.get("/chat", response_class=HTMLResponse)
+async def chat_page(request: Request, current_user: AuthenticatedUser = Depends(ensure_user)) -> HTMLResponse:
+    context = {"username": current_user.username}
+    return templates.TemplateResponse(request, "chat.html", context)

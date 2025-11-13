@@ -86,3 +86,28 @@ async def test_worker_marks_job_poison_when_router_unavailable(monkeypatch: pyte
     monkeypatch.setattr(worker, "_call_toolgate", raise_poison)
     await worker._process_job(job)
     assert repo.poisoned[-1] == "job_type_not_routable"
+
+
+@pytest.mark.asyncio
+async def test_worker_handles_pipeline_route_response(monkeypatch: pytest.MonkeyPatch) -> None:
+    job = _job()
+    repo = _StubRepo(job)
+    worker = worker_main.JobWorker(
+        session_factory=None,
+        repository=repo,
+        heartbeat_seconds=0,
+    )
+
+    async def fake_pipeline_call(**kwargs: Any) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "route_kind": "pipeline",
+            "pipeline_name": "echo_chain",
+            "tool_name": None,
+            "status_code": 200,
+            "data": {"echoed": kwargs["payload"]},
+        }
+
+    monkeypatch.setattr(worker, "_call_toolgate", fake_pipeline_call)
+    await worker._process_leshiy_job(job)
+    assert repo.poisoned == []

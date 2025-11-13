@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}Svarok Chat{% endblock %}
+{% block content %}
+<section class="panel chat-panel">
+    <h1>Чат-демо для {{ username }}</h1>
+    <div class="chat-messages" id="chat-messages">
+        <p class="placeholder">Сообщения будут отображаться здесь.</p>
+    </div>
+    <form class="chat-form" method="post">
+        <label class="field">
+            <span>Сообщение</span>
+            <textarea name="message" rows="4" placeholder="Введите запрос для чат-пайплайна"></textarea>
+        </label>
+        <div class="chat-actions">
+            <label class="field">
+                <span>Вложение</span>
+                <input type="file" name="file" />
+            </label>
+            <button type="submit">Отправить</button>
+        </div>
+        <p class="hint">
+            Файлы отправляются через <code>/chat/upload</code>, сообщения — через <code>/chat/send</code>.
+        </p>
+    </form>
+</section>
+{% endblock %}

@@ -24,6 +24,14 @@ PG-first монорепозиторий Сварок. Мини-стек: Python 
 | `HEARTBEAT_SECONDS` | интервал продления lease воркером | `10` |
 | `LEASE_SECONDS` | длительность lease (используется воркерами и heartbeat) | `30` |
 | `WORKER_ACTOR_ID` | UUID актора (service identity) для вызовов TOOL-GATE | `64656d6f-2d61-646d-696e-000000000000` |
+| `TOOLGATE_URL` | базовый URL TOOL-GATE для вызовов из gateway | `http://toolgate:8080` |
+| `TOOLGATE_TOKEN` | сервисный токен для `X-Service-Token` при вызове TOOL-GATE | `dev-toolgate` |
+| `SVAROK_AUTH_SECRET` | секрет для подписи пользовательских токенов (`/auth/login`) | `dev-auth-secret` |
+| `SVAROK_AUTH_TOKEN_TTL` | срок жизни bearer-токена в секундах | `86400` |
+| `CHAT_UPLOAD_DIR` | директория, куда gateway складывает вложения из `/chat/upload` | `./data/chat_uploads` |
+| `CHAT_TENANT_ID` | tenant_id, который передаётся в job `chat_message` | `demo` |
+| `CHAT_JOB_TYPE` | job_type для вызова TOOL-GATE из `/chat/send` | `chat_message` |
+| `GATEWAY_TOOLGATE_TIMEOUT` | таймаут HTTP-вызова TOOL-GATE в секундах | `10` |
 
 Все значения можно переопределить в `.env` / переменных оболочки; `docker-compose` уже прокидывает их сервисам.
 
@@ -72,6 +80,43 @@ curl -H "X-Admin-Token: dev-admin" \
   4. `GET /admin/health` — быстрый ping БД и счётчик зарегистрированных tools.
 - Каждая операция пишет `admin_*` событие в `audit_log`, так что действия видны в существующих дашбордах.
 - Runbook с примерами curl и fallback SQL: `docs/runbooks/svarok_ops.md` (Gateway) и `docs/runbooks/toolgate_ops.md` (TOOL-GATE).
+
+## Пользователи и аутентификация
+
+- Таблица `users` связывает `username/password_hash` с `actor_id`, поэтому любые RBAC-настройки по tool/pipeline автоматически применяются и к чат-пользователям.
+- Пароли хранятся в bcrypt (`hash_password` / `verify_password`). Секрет подписи токенов задаётся `SVAROK_AUTH_SECRET`.
+- Алгоритм:
+  1. Создайте актора через `/admin/actors` или напрямую в БД.
+  2. Вставьте запись в `users` (см. runbook `docs/runbooks/svarok_ops.md` для SQL/psql).
+  3. Выполните `POST /auth/login` с `{ "username": "...", "password": "..." }`.
+  4. В ответ придёт `{ "ok": true, "access_token": "...", "token_type": "bearer" }`.
+  5. Все пользовательские запросы отправляются с заголовком `Authorization: Bearer <token>`.
+
+Пример:
+
+```bash
+curl -X POST http://localhost:8000/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"username":"demo","password":"secret"}'
+```
+
+## Чат-демо поверх TOOL-GATE
+
+- Web UI `/chat` использует тот же bearer-токен, что и API. Без токена ручка возвращает `401`.
+- Файлы грузятся на gateway через `POST /chat/upload` (multipart `file=`). Хранилище на диске задаётся `CHAT_UPLOAD_DIR`, а метаданные лежат в таблице `chat_files`.
+- Сообщения отправляются через `POST /chat/send`:
+  - Тело: `{ "message": "<текст>", "attachment_ids": ["<uuid>", ...] }`.
+  - Gateway проверяет владение файлами (по `owner_actor_id`) и вызывает TOOL-GATE `/v1/jobs/execute` с `job_type=chat_message`, `tenant_id=CHAT_TENANT_ID` и `actor_id` пользователя.
+  - Ответ пайплайна адаптируется к `{ ok, blocked, reason, message, trace_id? }`.
+- Для дебага можно включить HTML-чат (`GET /chat`), который подсвечивает базовый UX и точки интеграции: `upload → file_id`, `send → чат-ответ`.
+
+Минимальный цикл:
+
+1. Создать пользователя.
+2. `POST /auth/login` → получить токен.
+3. (опционально) `POST /chat/upload` → `file_id`.
+4. `POST /chat/send` с сообщением и `attachment_ids`.
+5. Проверить, что TOOL-GATE увидел `job_type="chat_message"` и `actor_id` пользователя (см. e2e тест `tests/e2e/test_chat_flow.py`).
 
 ## Тестовое покрытие
 
@@ -178,16 +223,21 @@ curl -H "X-Admin-Token: dev-admin" \
    VALUES ('64656d6f-2d61-646d-696e-000000000000', 'pdf_analyzer', 'allow');
    ```
    Один `actor_id` может иметь allow/deny только на один инструмент благодаря UNIQUE(actor_id, tool_name).
-3. Зарегистрируйте job_type в `job_tool_router` — с этого момента worker перестанет указывать `tool_name` вручную:
+3. Зарегистрируйте job_type в `job_tool_router` — с этого момента worker перестанет указывать `tool_name` вручную. Поле `route_kind` задаёт тип маршрута: `tool` (напрямую в инструмент) или `pipeline` (через executor). Для tool-route требуется `tool_name`, для pipeline — `pipeline_name`.
    ```sql
-   INSERT INTO job_tool_router (job_type, tool_name, enabled)
-   VALUES ('pdf_analyzer_job', 'pdf_analyzer', TRUE);
+   INSERT INTO job_tool_router (job_type, route_kind, tool_name, pipeline_name, enabled)
+   VALUES ('pdf_analyzer_job', 'tool', 'pdf_analyzer', NULL, TRUE);
+
+   -- Привязать job_type к pipeline
+   INSERT INTO job_tool_router (job_type, route_kind, tool_name, pipeline_name, enabled)
+   VALUES ('pdf_analyzer_flow', 'pipeline', NULL, 'pdf_pipeline_v1', TRUE);
 
    -- при смене маршрута обновляйте tool_name и updated_at
    UPDATE job_tool_router
-   SET tool_name = 'pdf_analyzer_v2', updated_at = now()
+   SET tool_name = 'pdf_analyzer_v2', route_kind = 'tool', pipeline_name = NULL, updated_at = now()
    WHERE job_type = 'pdf_analyzer_job';
    ```
+   Для pipeline-маршрутов worker остаётся неизменным: он по-прежнему вызывает `/v1/jobs/execute`, а TOOL-GATE по `route_kind='pipeline'` запускает executor, логируя `pipeline_*` и `tool_call_*` события в общий trace.
 4. Убедитесь, что сервис инструмента принимает заголовки `X-Trace-Id`, `X-Tenant-Id`, `X-Service-Token` и тело из `payload`.
 5. Протестируйте вызов:
    ```bash
@@ -196,6 +246,35 @@ curl -H "X-Admin-Token: dev-admin" \
      -H "Content-Type: application/json" \
      -d '{"tool_name":"pdf_analyzer","actor_id":"64656d6f-2d61-646d-696e-000000000000","trace_id":"<uuid>","tenant_id":"demo","payload":{"doc_id":"<uuid>","tenant_id":"demo"}}'
    ```
-6. Посмотрите `/status` TOOL-GATE — там должны появиться `calls_ok/calls_err`, `p95_ms` и новая запись в `job_router`. Если попадания в лимиты (`rate_limited`), скорректируйте `max_concurrency`/`qps_limit`.
+6. Посмотрите `/status` TOOL-GATE — там должны появиться `calls_ok/calls_err`, `p95_ms` и новая запись в `job_router` (с `route_kind` и целевым `tool_name`/`pipeline_name`). Если попадания в лимиты (`rate_limited`), скорректируйте `max_concurrency`/`qps_limit`.
 
 Подробные операции (toggle инструмента, разбор 429, обновление таймаутов) описаны в `docs/runbooks/toolgate_ops.md`.
+
+## Как добавить pipeline v1 в TOOL-GATE
+1. **Задекларируйте цепочку.** Добавьте запись в `pipelines` (UUID можно сгенерировать через `gen_random_uuid()` либо заранее):
+   ```sql
+   INSERT INTO pipelines (id, name, description, enabled)
+   VALUES ('00000000-0000-0000-0000-000000000123', 'echo_double', 'demo цепочка из двух echo-шагов', TRUE);
+   ```
+   Имя уникально и используется в REST API (`/v1/pipelines/{name}/execute`), поэтому придерживайтесь нотации `<feature>_<variant>`.
+2. **Опишите шаги.** Вставьте строки в `pipeline_steps`, соблюдая `step_order` и `input_mode`. Допустимые значения `input_mode` — `initial_payload` (берёт оригинальный payload вызова) и `previous_step_output` (использует `data` предыдущего шага).
+   ```sql
+   INSERT INTO pipeline_steps (id, pipeline_id, step_order, step_name, tool_name, input_mode)
+   VALUES
+     ('00000000-0000-0000-0000-000000000201', '00000000-0000-0000-0000-000000000123', 1, 'echo_first', 'test_echo', 'initial_payload'),
+     ('00000000-0000-0000-0000-000000000202', '00000000-0000-0000-0000-000000000123', 2, 'echo_second', 'test_echo', 'previous_step_output');
+   ```
+   Constraint `UNIQUE(pipeline_id, step_order)` защитит от дублей, а удаление pipeline каскадно удаляет шаги.
+3. **Проверка RBAC.** Каждому `tool_name` внутри цепочки по-прежнему требуются права в `tool_permissions`. Если хотя бы один шаг вернёт `permission_denied`, вся цепочка ответит 403 и залогирует `tool_call_denied` + `pipeline_failed`.
+4. **Прогон API.**
+   ```bash
+   curl -X POST $TOOLGATE_URL/v1/pipelines/echo_double/execute \
+     -H "X-Service-Token: ${TOOLGATE_TOKEN:-dev-toolgate}" \
+     -H "Content-Type: application/json" \
+     -d '{"trace_id":"<uuid>","tenant_id":"demo","payload":{"payload":{"text":"demo"}},"actor_id":"64656d6f-2d61-646d-696e-000000000000"}'
+   ```
+   Ответ содержит `steps[]` с `status/status_code`, `final_output` — это `data` последнего шага, `ok` отражает, завершилась ли цепочка успешно.
+5. **Ops / наблюдаемость.**
+   - `GET /admin/pipelines` и `GET /admin/pipelines/{id}/steps` (Gateway) → показывают, что цепочка включена и шаги на месте.
+   - `/status` TOOL-GATE → секция `pipelines` содержит enable state и `step_count`; удобно для health-check.
+   - `/replay/{trace_id}` (Svarok) → выдаёт стандартные события ingest/decision + новые `pipeline_*` экшены в хронологическом порядке (started/step_started/step_completed/failed/completed).

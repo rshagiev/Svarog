@@ -197,6 +197,110 @@
     </form>
 </section>
 
+{% if job_routes %}
+<section class="panel">
+    <div class="panel-header">
+        <div>
+            <h2>Job routes · inventory</h2>
+            <p class="muted">Список job_type → target формируется через `/admin/job-routes`. Колонка Target показывает tool или pipeline, чтобы оператор сразу видел, какой рантайм задействован.</p>
+        </div>
+        <div class="panel-actions">
+            <span class="muted mono">GET /admin/job-routes</span>
+        </div>
+    </div>
+    <table class="table">
+        <thead>
+            <tr>
+                <th>Job type</th>
+                <th>Route kind</th>
+                <th>Target</th>
+                <th>Статус</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for route in job_routes %}
+                <tr>
+                    <td>
+                        <strong>{{ route.job_type }}</strong>
+                        <div class="muted mono">{{ route.updated_at or "—" }}</div>
+                    </td>
+                    <td>
+                        {% if route.route_kind == "pipeline" %}
+                            <span class="badge info">pipeline</span>
+                        {% else %}
+                            <span class="badge muted">tool</span>
+                        {% endif %}
+                    </td>
+                    <td class="mono">
+                        {% if route.route_kind == "pipeline" %}
+                            {{ route.pipeline_name or "—" }}
+                        {% else %}
+                            {{ route.tool_name or "—" }}
+                        {% endif %}
+                    </td>
+                    <td>
+                        {% if route.enabled %}
+                            <span class="badge success">enabled</span>
+                        {% else %}
+                            <span class="badge muted">disabled</span>
+                        {% endif %}
+                    </td>
+                </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</section>
+{% else %}
+<div class="flash flash--info">Нет ни одного job route — `/admin/job-routes` вернёт пустой список.</div>
+{% endif %}
+
+{% if pipelines %}
+<section class="panel">
+    <div class="panel-header">
+        <div>
+            <h2>Pipelines · наблюдение</h2>
+            <p class="muted">Эта таблица построена поверх `/admin/pipelines` и нужна, чтобы быстро отчитаться, какие цепочки доступны в TOOL-GATE и сколько шагов у каждой.</p>
+        </div>
+        <div class="panel-actions">
+            <span class="muted mono">GET /admin/pipelines · /admin/pipelines/&lt;id&gt;/steps</span>
+        </div>
+    </div>
+    <p class="muted">UI намеренно ничего не редактирует. Если нужно развернуть детализацию по шагам, показываем JSON `/admin/pipelines/{id}/steps` — так операторы видят точный порядок исполнения и `input_mode` без SQL.</p>
+    <table class="table">
+        <thead>
+            <tr>
+                <th>Pipeline</th>
+                <th class="center">Шаги</th>
+                <th>Статус</th>
+                <th>Описание</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for pipeline in pipelines %}
+                <tr>
+                    <td>
+                        <strong>{{ pipeline.name }}</strong>
+                        <div class="muted mono">{{ pipeline.id }}</div>
+                    </td>
+                    <td class="center">{{ pipeline.step_count }}</td>
+                    <td>
+                        {% if pipeline.enabled %}
+                            <span class="badge success">enabled</span>
+                        {% else %}
+                            <span class="badge muted">disabled</span>
+                        {% endif %}
+                        <div class="muted">{{ pipeline.created_at or "n/a" }}</div>
+                    </td>
+                    <td>{{ pipeline.description or "—" }}</td>
+                </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</section>
+{% else %}
+<div class="flash flash--info">Пока нет ни одного pipeline — `/admin/pipelines` вернёт пустой список.</div>
+{% endif %}
+
 <section class="panel narrow">
     <div class="panel-header">
         <div>

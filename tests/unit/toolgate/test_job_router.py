@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import uuid
 from typing import Any
 
 import pytest
@@ -31,29 +32,40 @@ def _make_tool(**overrides: Any) -> toolgate_main.ToolRecord:
 
 class RouterStub:
     def __init__(self, tool: toolgate_main.ToolRecord) -> None:
-        self.routes: dict[str, tuple[toolgate_main.JobRouteRecord, toolgate_main.ToolRecord]] = {}
-        route = toolgate_main.JobRouteRecord(
-            job_type="leshiy_vet",
-            tool_name=tool.name,
-            enabled=True,
+        self.routes: dict[str, toolgate_main.JobRouteRecord] = {}
+        self.set_tool_route("leshiy_vet", tool.name)
+
+    def set_tool_route(self, job_type: str, tool_name: str, *, enabled: bool = True) -> None:
+        self.routes[job_type] = toolgate_main.JobRouteRecord(
+            job_type=job_type,
+            route_kind="tool",
+            tool_name=tool_name,
+            pipeline_name=None,
+            enabled=enabled,
             updated_at=datetime.now(timezone.utc),
         )
-        self.routes[route.job_type] = (route, tool)
 
-    def set_route(self, job_type: str, route: toolgate_main.JobRouteRecord, tool: toolgate_main.ToolRecord) -> None:
-        self.routes[job_type] = (route, tool)
+    def set_pipeline_route(self, job_type: str, pipeline_name: str, *, enabled: bool = True) -> None:
+        self.routes[job_type] = toolgate_main.JobRouteRecord(
+            job_type=job_type,
+            route_kind="pipeline",
+            tool_name=None,
+            pipeline_name=pipeline_name,
+            enabled=enabled,
+            updated_at=datetime.now(timezone.utc),
+        )
 
-    async def get_tool(self, job_type: str) -> tuple[toolgate_main.JobRouteRecord | None, toolgate_main.ToolRecord | None]:
-        entry = self.routes.get(job_type)
-        if not entry:
-            return None, None
-        route, tool = entry
-        if not route.enabled:
-            return None, None
-        return route, tool
+    def set_route(self, job_type: str, route: toolgate_main.JobRouteRecord) -> None:
+        self.routes[job_type] = route
+
+    async def resolve_job_route(self, job_type: str) -> toolgate_main.JobRouteRecord | None:
+        route = self.routes.get(job_type)
+        if not route or not route.enabled:
+            return None
+        return route
 
     async def list_routes(self) -> list[toolgate_main.JobRouteRecord]:  # pragma: no cover - unused in unit tests
-        return [route for route, _ in self.routes.values()]
+        return list(self.routes.values())
 
 
 @pytest.fixture(autouse=True)
@@ -61,6 +73,11 @@ def job_router_state(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     tool = _make_tool()
     router_stub = RouterStub(tool)
     monkeypatch.setattr(toolgate_main, "job_router", router_stub)
+    async def _fake_registry_get(name: str) -> toolgate_main.ToolRecord | None:
+        if name == tool.name:
+            return tool
+        return None
+    monkeypatch.setattr(toolgate_main.registry, "get", _fake_registry_get)
     monkeypatch.setattr(toolgate_main, "_has_tool_permission", lambda *_, **__: True)
     monkeypatch.setattr(toolgate_main, "limiter", toolgate_main.TokenBucketLimiter())
     monkeypatch.setattr(toolgate_main, "concurrency_guard", toolgate_main.ConcurrencyGuard())
@@ -99,7 +116,7 @@ async def test_jobs_execute_missing_route_returns_404(job_router_state: dict[str
     assert status == 404
     assert content["error"] == "job_type_not_routable"
     assert content["job_type"] == "leshiy_vet"
-    assert content["tool_name"] is None
+    assert content.get("tool_name") is None
     actions = [event["action"] for event in job_router_state["audit_events"]]
     assert actions == ["job_route_started", "job_route_failed"]
 
@@ -107,9 +124,9 @@ async def test_jobs_execute_missing_route_returns_404(job_router_state: dict[str
 @pytest.mark.asyncio
 async def test_jobs_execute_disabled_route_returns_404(job_router_state: dict[str, Any]) -> None:
     headers = {"X-Service-Token": toolgate_main.TOOLGATE_TOKEN}
-    route, tool = job_router_state["router"].routes["leshiy_vet"]
+    route = job_router_state["router"].routes["leshiy_vet"]
     route.enabled = False
-    job_router_state["router"].set_route(route.job_type, route, tool)
+    job_router_state["router"].set_route(route.job_type, route)
     status, content = await _jobs_request(
         {"job_type": "leshiy_vet", "trace_id": "disabled", "tenant_id": "demo", "payload": {}},
         headers=headers,
@@ -141,6 +158,7 @@ async def test_jobs_execute_resolves_route_and_invokes_tool(job_router_state: di
     assert content["ok"] is True
     assert content["job_type"] == "leshiy_vet"
     assert content["tool_name"] == job_router_state["tool"].name
+    assert content["route_kind"] == "tool"
     actions = [event["action"] for event in job_router_state["audit_events"]]
     assert actions == [
         "job_route_started",
@@ -174,3 +192,88 @@ async def test_jobs_execute_respects_rbac(job_router_state: dict[str, Any], monk
     assert content["job_type"] == "leshiy_vet"
     actions = [event["action"] for event in job_router_state["audit_events"]]
     assert "job_route_resolved" in actions
+
+
+@pytest.mark.asyncio
+async def test_jobs_execute_pipeline_route_invokes_executor(job_router_state: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    headers = {"X-Service-Token": toolgate_main.TOOLGATE_TOKEN}
+    job_router_state["router"].set_pipeline_route("echo_pipeline", "echo_double")
+    pipeline = toolgate_main.PipelineRecord(
+        id=uuid.uuid4(),
+        name="echo_double",
+        description="double echo",
+        enabled=True,
+        created_at=datetime.now(timezone.utc),
+        steps=[],
+    )
+    called: dict[str, Any] = {}
+
+    async def fake_lookup(name: str) -> toolgate_main.PipelineRecord:
+        assert name == "echo_double"
+        return pipeline
+
+    async def fake_execute_pipeline(pipeline_obj: toolgate_main.PipelineRecord, request: toolgate_main.PipelineExecuteRequest):
+        called["pipeline"] = pipeline_obj
+        called["request"] = request
+        return (
+            {
+                "ok": True,
+                "pipeline_name": pipeline_obj.name,
+                "steps": [],
+                "final_output": {"echo": request.payload},
+            },
+            200,
+        )
+
+    monkeypatch.setattr(toolgate_main, "lookup_pipeline", fake_lookup)
+    monkeypatch.setattr(toolgate_main, "execute_pipeline", fake_execute_pipeline)
+
+    status, content = await _jobs_request(
+        {
+            "job_type": "echo_pipeline",
+            "trace_id": "pipeline-success",
+            "tenant_id": "demo",
+            "payload": {"payload": {"hello": "world"}},
+        },
+        headers=headers,
+    )
+    assert status == 200
+    assert content["ok"] is True
+    assert content["route_kind"] == "pipeline"
+    assert content["pipeline_name"] == "echo_double"
+    assert content.get("tool_name") is None
+    assert content["data"]["echo"]["payload"]["hello"] == "world"
+    assert "pipeline_result" in content
+    assert called["pipeline"].name == "echo_double"
+    assert called["request"].tenant_id == "demo"
+    actions = [event["action"] for event in job_router_state["audit_events"]]
+    assert "job_route_resolved" in actions
+
+
+@pytest.mark.asyncio
+async def test_jobs_execute_pipeline_route_missing_pipeline(job_router_state: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    headers = {"X-Service-Token": toolgate_main.TOOLGATE_TOKEN}
+    job_router_state["router"].set_pipeline_route("missing_pipeline_job", "ghost_pipeline")
+
+    async def raise_missing(name: str) -> toolgate_main.PipelineRecord:  # pragma: no cover - helper
+        raise toolgate_main.PipelineNotFoundError(name)
+
+    monkeypatch.setattr(toolgate_main, "lookup_pipeline", raise_missing)
+
+    status, content = await _jobs_request(
+        {
+            "job_type": "missing_pipeline_job",
+            "trace_id": "pipeline-missing",
+            "tenant_id": "demo",
+            "payload": {"payload": {"hello": "world"}},
+        },
+        headers=headers,
+    )
+    assert status == 404
+    assert content["error"] == "pipeline_not_found"
+    assert content["route_kind"] == "pipeline"
+    assert content["pipeline_name"] == "ghost_pipeline"
+    actions = [event["action"] for event in job_router_state["audit_events"]]
+    assert actions[-1] == "job_route_failed"
+    failure_event = job_router_state["audit_events"][-1]
+    assert failure_event["data"]["pipeline_name"] == "ghost_pipeline"

@@ -6,7 +6,7 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, Deque, Dict
+from typing import Any, Callable, Deque, Dict, Literal, Mapping
 import uuid
 from uuid import UUID
 
@@ -57,9 +57,32 @@ class ToolRecord:
 @dataclass(slots=True)
 class JobRouteRecord:
     job_type: str
-    tool_name: str
+    route_kind: Literal["tool", "pipeline"]
+    tool_name: str | None
+    pipeline_name: str | None
     enabled: bool
     updated_at: datetime
+
+
+@dataclass(slots=True)
+class PipelineStepRecord:
+    id: UUID
+    pipeline_id: UUID
+    step_order: int
+    step_name: str
+    tool_name: str
+    input_mode: str
+    created_at: datetime
+
+
+@dataclass(slots=True)
+class PipelineRecord:
+    id: UUID
+    name: str
+    description: str | None
+    enabled: bool
+    created_at: datetime
+    steps: list[PipelineStepRecord]
 
 
 @dataclass(slots=True)
@@ -262,47 +285,28 @@ class JobRouter:
     def __init__(self, session_factory: sessionmaker[Session]) -> None:
         self._session_factory = session_factory
 
-    async def get_tool(self, job_type: str) -> tuple[JobRouteRecord | None, ToolRecord | None]:
-        return await asyncio.to_thread(self._load_tool, job_type)
+    async def resolve_job_route(self, job_type: str) -> JobRouteRecord | None:
+        return await asyncio.to_thread(self._load_route, job_type)
 
-    def _load_tool(self, job_type: str) -> tuple[JobRouteRecord | None, ToolRecord | None]:
+    def _load_route(self, job_type: str) -> JobRouteRecord | None:
         session = self._session_factory()
         try:
             stmt = (
                 sa.select(
                     models.job_tool_router.c.job_type,
+                    models.job_tool_router.c.route_kind,
                     models.job_tool_router.c.tool_name,
+                    models.job_tool_router.c.pipeline_name,
                     models.job_tool_router.c.enabled,
-                    models.job_tool_router.c.updated_at.label("route_updated_at"),
-                    models.tools.c.name,
-                    models.tools.c.description,
-                    models.tools.c.endpoint_url,
-                    models.tools.c.http_method,
-                    models.tools.c.request_schema,
-                    models.tools.c.timeout_ms,
-                    models.tools.c.max_retries,
-                    models.tools.c.retry_backoff_ms,
-                    models.tools.c.max_concurrency,
-                    models.tools.c.qps_limit,
-                    models.tools.c.updated_at,
+                    models.job_tool_router.c.updated_at,
                 )
-                .join(models.tools, models.tools.c.name == models.job_tool_router.c.tool_name)
                 .where(models.job_tool_router.c.job_type == job_type)
-                .where(models.job_tool_router.c.enabled.is_(True))
-                .where(models.tools.c.enabled.is_(True))
                 .limit(1)
             )
             row = session.execute(stmt).mappings().first()
             if not row:
-                return None, None
-            route = JobRouteRecord(
-                job_type=row["job_type"],
-                tool_name=row["tool_name"],
-                enabled=True,
-                updated_at=row["route_updated_at"],
-            )
-            record = ToolRegistry._row_to_record(row)
-            return route, record
+                return None
+            return self._row_to_route(row)
         finally:
             session.close()
 
@@ -315,22 +319,141 @@ class JobRouter:
             stmt = (
                 sa.select(
                     models.job_tool_router.c.job_type,
+                    models.job_tool_router.c.route_kind,
                     models.job_tool_router.c.tool_name,
+                    models.job_tool_router.c.pipeline_name,
                     models.job_tool_router.c.enabled,
                     models.job_tool_router.c.updated_at,
                 )
                 .order_by(models.job_tool_router.c.job_type.asc())
             )
             rows = session.execute(stmt).mappings().all()
-            return [
-                JobRouteRecord(
-                    job_type=row["job_type"],
-                    tool_name=row["tool_name"],
-                    enabled=bool(row["enabled"]),
-                    updated_at=row["updated_at"],
+            return [self._row_to_route(row) for row in rows]
+        finally:
+            session.close()
+
+    @staticmethod
+    def _row_to_route(row: Mapping[str, Any]) -> JobRouteRecord:
+        return JobRouteRecord(
+            job_type=row["job_type"],
+            route_kind=row.get("route_kind") or "tool",
+            tool_name=row.get("tool_name"),
+            pipeline_name=row.get("pipeline_name"),
+            enabled=bool(row.get("enabled", True)),
+            updated_at=row["updated_at"],
+        )
+
+
+class PipelineError(Exception):
+    """Base class for pipeline loading errors."""
+
+
+class PipelineNotFoundError(PipelineError):
+    """Raised when a pipeline with the requested name is missing."""
+
+
+class PipelineDisabledError(PipelineError):
+    """Raised when a pipeline is disabled."""
+
+
+class PipelineStepsEmptyError(PipelineError):
+    """Raised when a pipeline does not have steps configured."""
+
+
+class PipelineStore:
+    def __init__(self, session_factory: sessionmaker[Session]) -> None:
+        self._session_factory = session_factory
+
+    async def get(self, pipeline_name: str) -> PipelineRecord:
+        return await asyncio.to_thread(self._load_pipeline, pipeline_name)
+
+    def _load_pipeline(self, pipeline_name: str) -> PipelineRecord:
+        session = self._session_factory()
+        try:
+            pipeline_row = (
+                sa.select(
+                    models.pipelines.c.id,
+                    models.pipelines.c.name,
+                    models.pipelines.c.description,
+                    models.pipelines.c.enabled,
+                    models.pipelines.c.created_at,
                 )
-                for row in rows
-            ]
+                .where(models.pipelines.c.name == pipeline_name)
+                .limit(1)
+            )
+            row = session.execute(pipeline_row).mappings().first()
+            if not row:
+                raise PipelineNotFoundError(pipeline_name)
+            if not bool(row["enabled"]):
+                raise PipelineDisabledError(pipeline_name)
+            steps_stmt = (
+                sa.select(
+                    models.pipeline_steps.c.id,
+                    models.pipeline_steps.c.pipeline_id,
+                    models.pipeline_steps.c.step_order,
+                    models.pipeline_steps.c.step_name,
+                    models.pipeline_steps.c.tool_name,
+                    models.pipeline_steps.c.input_mode,
+                    models.pipeline_steps.c.created_at,
+                )
+                .where(models.pipeline_steps.c.pipeline_id == row["id"])
+                .order_by(models.pipeline_steps.c.step_order.asc())
+            )
+            steps_rows = session.execute(steps_stmt).mappings().all()
+            if not steps_rows:
+                raise PipelineStepsEmptyError(pipeline_name)
+            return PipelineRecord(
+                id=row["id"],
+                name=row["name"],
+                description=row.get("description"),
+                enabled=bool(row["enabled"]),
+                created_at=row["created_at"],
+                steps=[
+                    PipelineStepRecord(
+                        id=step["id"],
+                        pipeline_id=step["pipeline_id"],
+                        step_order=int(step["step_order"]),
+                        step_name=step["step_name"],
+                        tool_name=step["tool_name"],
+                        input_mode=step["input_mode"],
+                        created_at=step["created_at"],
+                    )
+                    for step in steps_rows
+                ],
+            )
+        finally:
+            session.close()
+
+    async def list_overview(self) -> list[dict[str, Any]]:
+        return await asyncio.to_thread(self._list_overview)
+
+    def _list_overview(self) -> list[dict[str, Any]]:
+        session = self._session_factory()
+        try:
+            rows = (
+                session.execute(
+                    sa.select(
+                        models.pipelines.c.id,
+                        models.pipelines.c.name,
+                        models.pipelines.c.description,
+                        models.pipelines.c.enabled,
+                        models.pipelines.c.created_at,
+                        sa.func.count(models.pipeline_steps.c.id).label("steps"),
+                    )
+                    .outerjoin(models.pipeline_steps, models.pipeline_steps.c.pipeline_id == models.pipelines.c.id)
+                    .group_by(
+                        models.pipelines.c.id,
+                        models.pipelines.c.name,
+                        models.pipelines.c.description,
+                        models.pipelines.c.enabled,
+                        models.pipelines.c.created_at,
+                    )
+                    .order_by(models.pipelines.c.name.asc())
+                )
+                .mappings()
+                .all()
+            )
+            return [dict(row) for row in rows]
         finally:
             session.close()
 
@@ -457,11 +580,41 @@ class JobExecuteRequest(BaseModel):
 
 class ExecuteResponse(BaseModel):
     ok: bool
-    tool_name: str
+    tool_name: str | None = None
     job_type: str | None = None
+    route_kind: Literal["tool", "pipeline"] = "tool"
+    pipeline_name: str | None = None
+    pipeline_result: dict[str, Any] | None = None
     status_code: int
     latency_ms: int
     data: Any | None = None
+    error: str | None = None
+
+
+class PipelineStepResult(BaseModel):
+    step_order: int
+    step_name: str
+    tool_name: str
+    input_mode: str
+    status: Literal["completed", "failed"]
+    status_code: int
+    output: Any | None = None
+    error: str | None = None
+
+
+class PipelineExecuteRequest(BaseModel):
+    trace_id: str = Field(..., min_length=1)
+    tenant_id: str = Field(..., min_length=1)
+    payload: dict[str, Any] = Field(default_factory=dict)
+    actor_id: UUID = Field(...)
+
+
+class PipelineExecuteResponse(BaseModel):
+    ok: bool
+    pipeline_name: str
+    trace_id: str
+    steps: list[PipelineStepResult]
+    final_output: Any | None = None
     error: str | None = None
 
 
@@ -472,6 +625,7 @@ registry = ToolRegistry(
     concurrency_default=TOOL_CONCURRENCY_DEFAULT,
 )
 job_router = JobRouter(SessionLocal)
+pipeline_store = PipelineStore(SessionLocal)
 limiter = TokenBucketLimiter()
 concurrency_guard = ConcurrencyGuard()
 stats_store = ToolStatsStore()
@@ -567,6 +721,16 @@ async def _execute_tool_request(
     job_type: str | None = None,
     tool_override: ToolRecord | None = None,
 ) -> JSONResponse:
+    payload, status_code = await _execute_tool_envelope(body, job_type=job_type, tool_override=tool_override)
+    return JSONResponse(status_code=status_code, content=payload)
+
+
+async def _execute_tool_envelope(
+    body: ExecuteRequest,
+    *,
+    job_type: str | None = None,
+    tool_override: ToolRecord | None = None,
+) -> tuple[dict[str, Any], int]:
     payload = dict(body.payload or {})
     tool = tool_override or await registry.get(body.tool_name)
     if not tool:
@@ -605,7 +769,7 @@ async def _execute_tool_request(
         }
         if job_type:
             content["job_type"] = job_type
-        return JSONResponse(status_code=403, content=content)
+        return content, 403
 
     try:
         await schema_validator.validate(tool, payload)
@@ -631,7 +795,7 @@ async def _execute_tool_request(
         }
         if job_type:
             content["job_type"] = job_type
-        return JSONResponse(status_code=429, content=content)
+        return content, 429
 
     limits_acquired = True
     started_at = time.monotonic()
@@ -729,13 +893,338 @@ async def _execute_tool_request(
         )
 
     status_code_out = 200 if ok else 502
-    return JSONResponse(status_code=status_code_out, content=envelope.model_dump(exclude_none=True))
+    return envelope.model_dump(exclude_none=True), status_code_out
+
+
+def _pipeline_event_payload(
+    pipeline: PipelineRecord,
+    body: PipelineExecuteRequest,
+) -> dict[str, Any]:
+    return {
+        "pipeline_id": str(pipeline.id),
+        "pipeline_name": pipeline.name,
+        "tenant_id": body.tenant_id,
+        "trace_id": body.trace_id,
+        "actor_id": str(body.actor_id),
+    }
+
+
+def _pipeline_step_payload(
+    step: PipelineStepRecord,
+    *,
+    initial_payload: dict[str, Any],
+    previous_output: Any,
+) -> dict[str, Any]:
+    if step.input_mode == "previous_step_output":
+        if isinstance(previous_output, dict):
+            return dict(previous_output)
+        if previous_output is None:
+            return {}
+        return {"output": previous_output}
+    return dict(initial_payload)
+
+
+async def lookup_pipeline(pipeline_name: str) -> PipelineRecord:
+    return await pipeline_store.get(pipeline_name)
+
+
+async def execute_pipeline(
+    pipeline: PipelineRecord,
+    body: PipelineExecuteRequest,
+) -> tuple[dict[str, Any], int]:
+    audit_payload = _pipeline_event_payload(pipeline, body)
+    audit_logger.log(
+        tenant_id=body.tenant_id,
+        trace_id=body.trace_id,
+        action="pipeline_started",
+        data={**audit_payload, "step_count": len(pipeline.steps)},
+    )
+    logger.info(
+        "pipeline_started",
+        pipeline_name=pipeline.name,
+        trace_id=body.trace_id,
+        step_count=len(pipeline.steps),
+    )
+    initial_payload = dict(body.payload or {})
+    previous_output: Any = None
+    steps: list[PipelineStepResult] = []
+    for step in pipeline.steps:
+        step_payload = _pipeline_event_payload(pipeline, body)
+        step_payload.update(
+            {
+                "step_order": step.step_order,
+                "step_name": step.step_name,
+                "tool_name": step.tool_name,
+                "input_mode": step.input_mode,
+            }
+        )
+        audit_logger.log(
+            tenant_id=body.tenant_id,
+            trace_id=body.trace_id,
+            action="pipeline_step_started",
+            data=step_payload,
+        )
+        logger.info(
+            "pipeline_step_started",
+            pipeline_name=pipeline.name,
+            trace_id=body.trace_id,
+            step_order=step.step_order,
+            tool_name=step.tool_name,
+        )
+        step_body = ExecuteRequest(
+            tool_name=step.tool_name,
+            trace_id=body.trace_id,
+            tenant_id=body.tenant_id,
+            payload=_pipeline_step_payload(step, initial_payload=initial_payload, previous_output=previous_output),
+            actor_id=body.actor_id,
+        )
+        tool = await registry.get(step.tool_name)
+        if not tool:
+            reason = "tool_not_found"
+            step_result = PipelineStepResult(
+                step_order=step.step_order,
+                step_name=step.step_name,
+                tool_name=step.tool_name,
+                input_mode=step.input_mode,
+                status="failed",
+                status_code=404,
+                output=None,
+                error=reason,
+            )
+            steps.append(step_result)
+            _log_pipeline_failed(pipeline, body, step, reason=reason, status_code=404)
+            response = _pipeline_response(pipeline, body, steps, ok=False, final_output=None, error=reason)
+            return response, 404
+        try:
+            content, http_status = await _execute_tool_envelope(step_body, tool_override=tool)
+        except HTTPException as exc:
+            reason = exc.detail if isinstance(exc.detail, str) else "pipeline_step_error"
+            status_code = exc.status_code
+            step_result = PipelineStepResult(
+                step_order=step.step_order,
+                step_name=step.step_name,
+                tool_name=step.tool_name,
+                input_mode=step.input_mode,
+                status="failed",
+                status_code=status_code,
+                output=None,
+                error=str(reason),
+            )
+            steps.append(step_result)
+            _log_pipeline_failed(pipeline, body, step, reason=str(reason), status_code=status_code)
+            response = _pipeline_response(pipeline, body, steps, ok=False, final_output=None, error=str(reason))
+            return response, status_code
+
+        step_status = "completed" if content.get("ok") else "failed"
+        step_result = PipelineStepResult(
+            step_order=step.step_order,
+            step_name=step.step_name,
+            tool_name=step.tool_name,
+            input_mode=step.input_mode,
+            status=step_status,
+            status_code=int(content.get("status_code") or http_status),
+            output=content.get("data"),
+            error=content.get("error"),
+        )
+        steps.append(step_result)
+        if content.get("ok"):
+            previous_output = content.get("data")
+            completed_payload = dict(step_payload)
+            completed_payload.update({"status_code": step_result.status_code})
+            audit_logger.log(
+                tenant_id=body.tenant_id,
+                trace_id=body.trace_id,
+                action="pipeline_step_completed",
+                data=completed_payload,
+            )
+            logger.info(
+                "pipeline_step_completed",
+                pipeline_name=pipeline.name,
+                trace_id=body.trace_id,
+                step_order=step.step_order,
+                tool_name=step.tool_name,
+                status_code=step_result.status_code,
+            )
+            continue
+
+        error_message = step_result.error or "pipeline_step_failed"
+        status_code = http_status
+        _log_pipeline_failed(pipeline, body, step, reason=error_message, status_code=status_code)
+        response = _pipeline_response(pipeline, body, steps, ok=False, final_output=None, error=error_message)
+        return response, status_code
+
+    final_output = previous_output if pipeline.steps else None
+    completed_payload = {**audit_payload, "step_count": len(steps)}
+    audit_logger.log(
+        tenant_id=body.tenant_id,
+        trace_id=body.trace_id,
+        action="pipeline_completed",
+        data=completed_payload,
+    )
+    logger.info(
+        "pipeline_completed",
+        pipeline_name=pipeline.name,
+        trace_id=body.trace_id,
+        steps=len(steps),
+    )
+    response = _pipeline_response(pipeline, body, steps, ok=True, final_output=final_output)
+    return response, 200
+
+
+def _log_pipeline_failed(
+    pipeline: PipelineRecord,
+    body: PipelineExecuteRequest,
+    step: PipelineStepRecord,
+    *,
+    reason: str,
+    status_code: int,
+) -> None:
+    payload = _pipeline_event_payload(pipeline, body)
+    payload.update(
+        {
+            "reason": reason,
+            "status_code": status_code,
+            "step_order": step.step_order,
+            "step_name": step.step_name,
+            "tool_name": step.tool_name,
+        }
+    )
+    audit_logger.log(
+        tenant_id=body.tenant_id,
+        trace_id=body.trace_id,
+        action="pipeline_failed",
+        data=payload,
+    )
+    logger.warning(
+        "pipeline_failed",
+        pipeline_name=pipeline.name,
+        trace_id=body.trace_id,
+        step_order=step.step_order,
+        tool_name=step.tool_name,
+        reason=reason,
+        status_code=status_code,
+    )
+
+
+def _pipeline_response(
+    pipeline: PipelineRecord,
+    body: PipelineExecuteRequest,
+    steps: list[PipelineStepResult],
+    *,
+    ok: bool,
+    final_output: Any,
+    error: str | None = None,
+) -> dict[str, Any]:
+    payload = {
+        "ok": ok,
+        "pipeline_name": pipeline.name,
+        "trace_id": body.trace_id,
+        "steps": [step.model_dump(exclude_none=True) for step in steps],
+        "final_output": final_output,
+    }
+    if error:
+        payload["error"] = error
+    return payload
+
+
+def _job_route_failure_response(
+    body: JobExecuteRequest,
+    *,
+    reason: str,
+    status_code: int,
+    route: JobRouteRecord | None = None,
+) -> JSONResponse:
+    audit_payload = {
+        "job_type": body.job_type,
+        "reason": reason,
+        "actor_id": str(body.actor_id),
+        "tenant_id": body.tenant_id,
+    }
+    if route:
+        audit_payload.update(
+            {
+                "route_kind": route.route_kind,
+                "tool_name": route.tool_name,
+                "pipeline_name": route.pipeline_name,
+            }
+        )
+    audit_logger.log(
+        tenant_id=body.tenant_id,
+        trace_id=body.trace_id,
+        action="job_route_failed",
+        data=audit_payload,
+    )
+    logger.warning(
+        "job_route_failed",
+        job_type=body.job_type,
+        trace_id=body.trace_id,
+        tenant_id=body.tenant_id,
+        reason=reason,
+        route_kind=getattr(route, "route_kind", None),
+        tool_name=getattr(route, "tool_name", None),
+        pipeline_name=getattr(route, "pipeline_name", None),
+    )
+    payload = {
+        "ok": False,
+        "job_type": body.job_type,
+        "tool_name": route.tool_name if route else None,
+        "pipeline_name": route.pipeline_name if route else None,
+        "route_kind": route.route_kind if route else None,
+        "error": reason,
+        "status_code": status_code,
+    }
+    return JSONResponse(status_code=status_code, content=payload)
+
+
+def _log_job_route_resolved(body: JobExecuteRequest, route: JobRouteRecord) -> None:
+    payload = {
+        "job_type": route.job_type,
+        "tool_name": route.tool_name,
+        "pipeline_name": route.pipeline_name,
+        "route_kind": route.route_kind,
+        "actor_id": str(body.actor_id),
+        "tenant_id": body.tenant_id,
+    }
+    audit_logger.log(
+        tenant_id=body.tenant_id,
+        trace_id=body.trace_id,
+        action="job_route_resolved",
+        data=payload,
+    )
+    logger.info(
+        "job_route_resolved",
+        job_type=route.job_type,
+        tool_name=route.tool_name,
+        pipeline_name=route.pipeline_name,
+        route_kind=route.route_kind,
+        trace_id=body.trace_id,
+        tenant_id=body.tenant_id,
+    )
 
 
 @app.post("/v1/execute", response_model=ExecuteResponse)
 async def execute_tool(request: Request, body: ExecuteRequest) -> JSONResponse:
     _require_service_token(request)
     return await _execute_tool_request(body)
+
+
+@app.post("/v1/pipelines/{pipeline_name}/execute", response_model=PipelineExecuteResponse)
+async def execute_pipeline_endpoint(
+    request: Request,
+    pipeline_name: str,
+    body: PipelineExecuteRequest,
+) -> JSONResponse:
+    _require_service_token(request)
+    try:
+        pipeline = await lookup_pipeline(pipeline_name)
+    except PipelineNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="pipeline_not_found") from exc
+    except PipelineDisabledError as exc:
+        raise HTTPException(status_code=409, detail="pipeline_disabled") from exc
+    except PipelineStepsEmptyError as exc:
+        raise HTTPException(status_code=409, detail="pipeline_missing_steps") from exc
+    payload, status_code = await execute_pipeline(pipeline, body)
+    return JSONResponse(status_code=status_code, content=payload)
 
 
 @app.post("/v1/jobs/execute", response_model=ExecuteResponse)
@@ -754,52 +1243,74 @@ async def execute_job(request: Request, body: JobExecuteRequest) -> JSONResponse
         tenant_id=body.tenant_id,
         actor_id=str(body.actor_id),
     )
-    route, tool = await job_router.get_tool(body.job_type)
-    if not route or not tool:
-        reason = "job_type_not_routable"
-        audit_logger.log(
-            tenant_id=body.tenant_id,
-            trace_id=body.trace_id,
-            action="job_route_failed",
-            data={"job_type": body.job_type, "reason": reason, "actor_id": str(body.actor_id), "tenant_id": body.tenant_id},
+    route = await job_router.resolve_job_route(body.job_type)
+    if not route or not route.enabled:
+        return _job_route_failure_response(
+            body,
+            reason="job_type_not_routable",
+            status_code=404,
+            route=route,
         )
-        logger.warning(
-            "job_route_failed",
-            job_type=body.job_type,
-            trace_id=body.trace_id,
-            tenant_id=body.tenant_id,
-            reason=reason,
-        )
-        content = {
-            "ok": False,
-            "job_type": body.job_type,
-            "tool_name": None,
-            "error": reason,
-            "status_code": 404,
-        }
-        return JSONResponse(status_code=404, content=content)
 
-    audit_logger.log(
-        tenant_id=body.tenant_id,
-        trace_id=body.trace_id,
-        action="job_route_resolved",
-        data={"job_type": route.job_type, "tool_name": route.tool_name, "actor_id": str(body.actor_id), "tenant_id": body.tenant_id},
-    )
-    logger.info(
-        "job_route_resolved",
-        job_type=route.job_type,
-        tool_name=route.tool_name,
-        trace_id=body.trace_id,
-        tenant_id=body.tenant_id,
-    )
-    execute_body = ExecuteRequest(
-        tool_name=tool.name,
-        trace_id=body.trace_id,
-        tenant_id=body.tenant_id,
-        payload=body.payload,
-        actor_id=body.actor_id,
-    )
-    return await _execute_tool_request(execute_body, job_type=body.job_type, tool_override=tool)
+    if route.route_kind == "tool":
+        if not route.tool_name:
+            return _job_route_failure_response(body, reason="invalid_route", status_code=500, route=route)
+        tool = await registry.get(route.tool_name)
+        if not tool:
+            return _job_route_failure_response(
+                body,
+                reason="job_type_not_routable",
+                status_code=404,
+                route=route,
+            )
+        _log_job_route_resolved(body, route)
+        execute_body = ExecuteRequest(
+            tool_name=tool.name,
+            trace_id=body.trace_id,
+            tenant_id=body.tenant_id,
+            payload=body.payload,
+            actor_id=body.actor_id,
+        )
+        return await _execute_tool_request(execute_body, job_type=body.job_type, tool_override=tool)
+
+    if route.route_kind == "pipeline":
+        pipeline_name = (route.pipeline_name or "").strip()
+        if not pipeline_name:
+            return _job_route_failure_response(body, reason="invalid_route", status_code=500, route=route)
+        try:
+            pipeline = await lookup_pipeline(pipeline_name)
+        except PipelineNotFoundError:
+            return _job_route_failure_response(body, reason="pipeline_not_found", status_code=404, route=route)
+        except PipelineDisabledError:
+            return _job_route_failure_response(body, reason="pipeline_disabled", status_code=409, route=route)
+        except PipelineStepsEmptyError:
+            return _job_route_failure_response(body, reason="pipeline_missing_steps", status_code=409, route=route)
+
+        _log_job_route_resolved(body, route)
+        pipeline_request = PipelineExecuteRequest(
+            trace_id=body.trace_id,
+            tenant_id=body.tenant_id,
+            payload=body.payload,
+            actor_id=body.actor_id,
+        )
+        started_at = time.monotonic()
+        pipeline_payload, pipeline_status = await execute_pipeline(pipeline, pipeline_request)
+        latency_ms = int((time.monotonic() - started_at) * 1000)
+        envelope = ExecuteResponse(
+            ok=bool(pipeline_payload.get("ok")),
+            tool_name=None,
+            job_type=body.job_type,
+            route_kind="pipeline",
+            pipeline_name=pipeline.name,
+            pipeline_result=pipeline_payload,
+            status_code=pipeline_status,
+            latency_ms=latency_ms,
+            data=pipeline_payload.get("final_output"),
+            error=pipeline_payload.get("error"),
+        )
+        return JSONResponse(status_code=pipeline_status, content=envelope.model_dump(exclude_none=True))
+
+    return _job_route_failure_response(body, reason="route_kind_not_supported", status_code=500, route=route)
 
 
 @app.get("/healthz")
@@ -826,6 +1337,7 @@ async def status() -> dict[str, Any]:
     stats = await stats_store.snapshot()
     records = await registry.list_all()
     routes = await job_router.list_routes()
+    pipeline_rows = await pipeline_store.list_overview()
     tools_snapshot: list[dict[str, Any]] = []
     for record in records:
         stat = stats.get(record.name)
@@ -842,6 +1354,17 @@ async def status() -> dict[str, Any]:
                 "p95_ms": p95,
             }
         )
+    pipelines_snapshot = [
+        {
+            "pipeline_id": str(row["id"]),
+            "pipeline_name": row["name"],
+            "description": row.get("description"),
+            "enabled": bool(row["enabled"]),
+            "step_count": int(row.get("steps") or 0),
+            "created_at": row["created_at"].isoformat() if row.get("created_at") else None,
+        }
+        for row in pipeline_rows
+    ]
     return {
         "tools": sorted(tools_snapshot, key=lambda item: item["tool_name"]),
         "cache_size": registry.cache_size(),
@@ -849,10 +1372,13 @@ async def status() -> dict[str, Any]:
         "job_router": [
             {
                 "job_type": route.job_type,
+                "route_kind": route.route_kind,
                 "tool_name": route.tool_name,
+                "pipeline_name": route.pipeline_name,
                 "enabled": route.enabled,
                 "updated_at": route.updated_at.isoformat(),
             }
             for route in routes
         ],
+        "pipelines": pipelines_snapshot,
     }

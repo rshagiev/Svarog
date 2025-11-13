@@ -23,6 +23,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from services.gateway import api as gateway_api
+from services.gateway import models as gateway_models
 from services.leshiy import api as leshiy_api
 from services.test_echo import main as test_echo_main
 from services.svarok import api as svarok_api
@@ -45,6 +46,10 @@ class InMemoryDB:
     tool_permissions: list[dict[str, Any]] = field(default_factory=list)
     job_tool_router: dict[str, dict[str, Any]] = field(default_factory=dict)
     tools: dict[str, dict[str, Any]] = field(default_factory=dict)
+    pipelines: dict[Any, dict[str, Any]] = field(default_factory=dict)
+    pipeline_steps: list[dict[str, Any]] = field(default_factory=list)
+    users: dict[str, dict[str, Any]] = field(default_factory=dict)
+    chat_files: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def session_factory(self) -> "FakeSession":
         return FakeSession(self)
@@ -80,11 +85,7 @@ class ToolRegistryStub:
                 description="Echo tool for testing RBAC and multi-tool pipeline",
                 endpoint_url="http://test-echo:8080/echo",
                 http_method="POST",
-                request_schema={
-                    "type": "object",
-                    "required": ["payload"],
-                    "properties": {"payload": {"type": "object"}},
-                },
+                request_schema=None,
                 timeout_ms=2000,
                 max_retries=0,
                 retry_backoff_ms=0,
@@ -108,35 +109,29 @@ class JobRouterStub:
     def __init__(self, store: InMemoryDB) -> None:
         self._store = store
 
-    async def get_tool(self, job_type: str) -> tuple[toolgate_main.JobRouteRecord | None, toolgate_main.ToolRecord | None]:
+    async def resolve_job_route(self, job_type: str) -> toolgate_main.JobRouteRecord | None:
         entry = self._store.job_tool_router.get(job_type)
         if not entry or not entry.get("enabled", True):
-            return None, None
-        tool = self._store.tool_registry.records.get(entry["tool_name"])
-        if not tool:
-            return None, None
-        updated_at = entry.get("updated_at") or datetime.now(timezone.utc)
-        route = toolgate_main.JobRouteRecord(
-            job_type=entry["job_type"],
-            tool_name=entry["tool_name"],
-            enabled=bool(entry.get("enabled", True)),
-            updated_at=updated_at,
-        )
-        return route, tool
+            return None
+        return self._row_to_route(entry)
 
     async def list_routes(self) -> list[toolgate_main.JobRouteRecord]:
         routes: list[toolgate_main.JobRouteRecord] = []
         for job_type in sorted(self._store.job_tool_router.keys()):
             entry = self._store.job_tool_router[job_type]
-            routes.append(
-                toolgate_main.JobRouteRecord(
-                    job_type=entry["job_type"],
-                    tool_name=entry["tool_name"],
-                    enabled=bool(entry.get("enabled", True)),
-                    updated_at=entry.get("updated_at") or datetime.now(timezone.utc),
-                )
-            )
+            routes.append(self._row_to_route(entry))
         return routes
+
+    @staticmethod
+    def _row_to_route(entry: dict[str, Any]) -> toolgate_main.JobRouteRecord:
+        return toolgate_main.JobRouteRecord(
+            job_type=entry["job_type"],
+            route_kind=entry.get("route_kind", "tool"),
+            tool_name=entry.get("tool_name"),
+            pipeline_name=entry.get("pipeline_name"),
+            enabled=bool(entry.get("enabled", True)),
+            updated_at=entry.get("updated_at") or datetime.now(timezone.utc),
+        )
 
 
 def _hydrate_job_entry(entry: dict[str, Any]) -> None:
@@ -368,10 +363,33 @@ class FakeSession:
             if isinstance(actor_id, str):
                 entry["actor_id"] = uuid.UUID(actor_id)
             self._store.tool_permissions.append(entry)
+        elif table == "users":
+            entry = values.copy()
+            entry.setdefault("id", uuid.uuid4())
+            entry.setdefault("created_at", datetime.now(timezone.utc))
+            actor_id = entry.get("actor_id")
+            if isinstance(actor_id, str):
+                entry["actor_id"] = uuid.UUID(actor_id)
+            user_id = entry["id"]
+            self._store.users[str(user_id)] = entry
+        elif table == "chat_files":
+            entry = values.copy()
+            entry.setdefault("id", uuid.uuid4())
+            entry.setdefault("created_at", datetime.now(timezone.utc))
+            owner_actor_id = entry.get("owner_actor_id")
+            if isinstance(owner_actor_id, str):
+                entry["owner_actor_id"] = uuid.UUID(owner_actor_id)
+            file_id = entry["id"]
+            self._store.chat_files[str(file_id)] = entry
         elif table == "job_tool_router":
             entry = values.copy()
             entry.setdefault("created_at", datetime.now(timezone.utc))
             entry.setdefault("updated_at", datetime.now(timezone.utc))
+            entry.setdefault("route_kind", "tool")
+            if entry["route_kind"] == "tool":
+                entry["pipeline_name"] = None
+            else:
+                entry["tool_name"] = None
             job_type = entry.get("job_type")
             if job_type:
                 self._store.job_tool_router[job_type] = entry
@@ -382,6 +400,17 @@ class FakeSession:
             name = entry.get("name")
             if name:
                 self._store.tools[name] = entry
+        elif table == "pipelines":
+            entry = values.copy()
+            entry.setdefault("created_at", datetime.now(timezone.utc))
+            pipeline_id = entry.get("id") or uuid.uuid4()
+            entry["id"] = pipeline_id
+            self._store.pipelines[pipeline_id] = entry
+        elif table == "pipeline_steps":
+            entry = values.copy()
+            entry.setdefault("created_at", datetime.now(timezone.utc))
+            entry.setdefault("id", uuid.uuid4())
+            self._store.pipeline_steps.append(entry)
         return FakeResult([])
 
     def _handle_update(self, statement: dml.Update) -> FakeResult:
@@ -394,6 +423,10 @@ class FakeSession:
             records = list(self._store.actors.values())
         elif table == "tool_permissions":
             records = self._store.tool_permissions
+        elif table == "users":
+            records = list(self._store.users.values())
+        elif table == "chat_files":
+            records = list(self._store.chat_files.values())
         elif table == "job_tool_router":
             records = list(self._store.job_tool_router.values())
         else:
@@ -441,13 +474,28 @@ class FakeSession:
             if job_type and job_type in self._store.job_tool_router:
                 self._store.job_tool_router.pop(job_type, None)
                 removed = 1
+        elif table == "users":
+            keys_to_remove = [key for key, row in self._store.users.items() if row.get(column) == value]
+            for key in keys_to_remove:
+                self._store.users.pop(key, None)
+                removed += 1
+        elif table == "chat_files":
+            keys_to_remove = [key for key, row in self._store.chat_files.items() if row.get(column) == value]
+            for key in keys_to_remove:
+                self._store.chat_files.pop(key, None)
+                removed += 1
         else:
             return FakeResult([], rowcount=0)
         return FakeResult([], rowcount=removed)
 
     def _handle_select(self, statement: selectable.Select) -> FakeResult:
         froms = statement.get_final_froms()
-        table = froms[0].name if froms else None
+        table = None
+        if froms:
+            first_from = froms[0]
+            table = getattr(first_from, "name", None)
+            if table is None and hasattr(first_from, "left"):
+                table = getattr(first_from.left, "name", None)
         columns = [col.key for col in statement.selected_columns]
         data: list[dict[str, Any]] = []
         if table == "documents":
@@ -467,10 +515,29 @@ class FakeSession:
             rows = list(self._store.actors.values())
         elif table == "tool_permissions":
             rows = list(self._store.tool_permissions)
+        elif table == "users":
+            rows = list(self._store.users.values())
+        elif table == "chat_files":
+            rows = list(self._store.chat_files.values())
         elif table == "job_tool_router":
             rows = list(self._store.job_tool_router.values())
         elif table == "tools":
             rows = list(self._store.tools.values())
+        elif table == "pipelines":
+            rows = list(self._store.pipelines.values())
+            if "step_count" in columns:
+                counts: dict[Any, int] = {}
+                for step_row in self._store.pipeline_steps:
+                    key = step_row.get("pipeline_id")
+                    counts[key] = counts.get(key, 0) + 1
+                enriched: list[dict[str, Any]] = []
+                for row in rows:
+                    enriched_row = dict(row)
+                    enriched_row["step_count"] = counts.get(row.get("id"), 0)
+                    enriched.append(enriched_row)
+                rows = enriched
+        elif table == "pipeline_steps":
+            rows = list(self._store.pipeline_steps)
         else:
             rows = []
         criteria = getattr(statement, "_where_criteria", [])
@@ -514,6 +581,7 @@ def in_memory_db(monkeypatch: pytest.MonkeyPatch) -> InMemoryDB:
     monkeypatch.setattr(toolgate_main, "SessionLocal", store.session_factory)
     registry_stub = ToolRegistryStub()
     monkeypatch.setattr(toolgate_main, "registry", registry_stub)
+    monkeypatch.setattr(toolgate_main, "pipeline_store", toolgate_main.PipelineStore(store.session_factory))
     monkeypatch.setattr(toolgate_main, "audit_logger", toolgate_main.AuditLogger(toolgate_main.SessionLocal))
     monkeypatch.setattr(toolgate_main, "limiter", toolgate_main.TokenBucketLimiter())
     monkeypatch.setattr(toolgate_main, "concurrency_guard", toolgate_main.ConcurrencyGuard())
@@ -562,6 +630,8 @@ def in_memory_db(monkeypatch: pytest.MonkeyPatch) -> InMemoryDB:
     store.job_tool_router["leshiy_vet"] = {
         "job_type": "leshiy_vet",
         "tool_name": "leshiy_vet",
+        "route_kind": "tool",
+        "pipeline_name": None,
         "enabled": True,
         "created_at": now,
         "updated_at": now,
@@ -569,11 +639,90 @@ def in_memory_db(monkeypatch: pytest.MonkeyPatch) -> InMemoryDB:
     store.job_tool_router["echo_test"] = {
         "job_type": "echo_test",
         "tool_name": "test_echo",
+        "route_kind": "tool",
+        "pipeline_name": None,
         "enabled": True,
         "created_at": now,
         "updated_at": now,
     }
     return store
+
+
+@pytest.fixture
+def user_factory(in_memory_db: InMemoryDB):  # noqa: ARG001
+    def _create_user(
+        *,
+        username: str = "demo_user",
+        password: str = "secret",
+        actor_id: uuid.UUID | None = None,
+    ) -> dict[str, str]:
+        session = gateway_api.SessionLocal()
+        actor_uuid = actor_id or uuid.uuid4()
+        user_id = uuid.uuid4()
+        try:
+            session.execute(
+                sa.insert(gateway_models.actors).values(
+                    actor_id=actor_uuid,
+                    actor_type="human",
+                    display_name=username,
+                )
+            )
+            session.execute(
+                sa.insert(gateway_models.users).values(
+                    id=user_id,
+                    username=username,
+                    password_hash=gateway_api.hash_password(password),
+                    actor_id=actor_uuid,
+                )
+            )
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+        return {
+            "user_id": str(user_id),
+            "actor_id": str(actor_uuid),
+            "username": username,
+            "password": password,
+        }
+
+    return _create_user
+
+
+@pytest.fixture
+def chat_file_factory(in_memory_db: InMemoryDB):  # noqa: ARG001
+    def _create_chat_file(
+        *,
+        owner_actor_id: uuid.UUID,
+        original_name: str = "sample.txt",
+        stored_path: str | None = None,
+        mime_type: str = "text/plain",
+        size_bytes: int = 5,
+    ) -> uuid.UUID:
+        session = gateway_api.SessionLocal()
+        file_id = uuid.uuid4()
+        try:
+            session.execute(
+                sa.insert(gateway_models.chat_files).values(
+                    id=file_id,
+                    owner_actor_id=owner_actor_id,
+                    original_name=original_name,
+                    stored_path=stored_path or f"/tmp/{file_id}",
+                    mime_type=mime_type,
+                    size_bytes=size_bytes,
+                )
+            )
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+        return file_id
+
+    return _create_chat_file
 
 
 @pytest.fixture
