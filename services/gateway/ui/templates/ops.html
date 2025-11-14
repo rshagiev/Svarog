@@ -496,6 +496,56 @@
 <div class="flash flash--info">Persona каталог пуст — добавьте записи через `/admin/personas`.</div>
 {% endif %}
 
+<section class="panel">
+    <div class="panel-header">
+        <div>
+            <h2>Persona access</h2>
+            <p class="muted">Связки actor → persona. Если у актора есть записи в таблице, он сможет выбирать только перечисленные роли в чат-консоли.</p>
+        </div>
+        <div class="panel-actions">
+            <span class="muted mono">GET /admin/persona-access</span>
+        </div>
+    </div>
+    {% if persona_access %}
+    <table class="table persona-access-table">
+        <thead>
+            <tr>
+                <th>Actor</th>
+                <th>Persona</th>
+                <th>Effect</th>
+                <th>Created</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for binding in persona_access %}
+            <tr>
+                <td>
+                    <strong>{{ binding.actor_display_name or binding.actor_id }}</strong>
+                    <div class="muted mono">{{ binding.actor_id }}</div>
+                    <div class="muted small">{{ binding.actor_type or "—" }}</div>
+                </td>
+                <td>
+                    <strong>{{ binding.persona_label or binding.persona_key }}</strong>
+                    <div class="muted mono">{{ binding.persona_key }}</div>
+                    <div class="muted small">{{ binding.persona_description or "—" }}</div>
+                </td>
+                <td>
+                    {% if binding.effect == "allow" %}
+                        <span class="badge success">allow</span>
+                    {% else %}
+                        <span class="badge muted">{{ binding.effect }}</span>
+                    {% endif %}
+                </td>
+                <td class="mono">{{ binding.created_at or "—" }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <div class="flash flash--info" style="margin-top: 12px;">Пока нет персональных ограничений — все акторы могут выбирать любые роли.</div>
+    {% endif %}
+</section>
+
 {% if policies %}
 <section class="panel">
     <div class="panel-header">

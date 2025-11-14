@@ -71,6 +71,7 @@ class InMemoryDB:
     chat_messages: list[dict[str, Any]] = field(default_factory=list)
     chat_personas: dict[str, dict[str, Any]] = field(default_factory=dict)
     chat_sessions: dict[str, dict[str, Any]] = field(default_factory=dict)
+    persona_access: list[dict[str, Any]] = field(default_factory=list)
 
     def session_factory(self) -> "FakeSession":
         return FakeSession(self)
@@ -978,6 +979,23 @@ class FakeSession:
             if key in self._store.chat_personas:
                 raise sa_exc.IntegrityError("persona_exists", params=None, orig=_IntegrityStub("23505"))
             self._store.chat_personas[key] = entry
+        elif table == "persona_access":
+            entry = values.copy()
+            entry.setdefault("id", uuid.uuid4())
+            entry.setdefault("effect", "allow")
+            entry.setdefault("created_at", datetime.now(timezone.utc))
+            actor_id = entry.get("actor_id")
+            if isinstance(actor_id, str):
+                entry["actor_id"] = uuid.UUID(actor_id)
+            persona_key = (entry.get("persona_key") or "").strip()
+            entry["persona_key"] = persona_key
+            duplicate = any(
+                existing.get("actor_id") == entry.get("actor_id") and existing.get("persona_key") == persona_key
+                for existing in self._store.persona_access
+            )
+            if duplicate:
+                raise sa_exc.IntegrityError("persona_access_exists", params=None, orig=_IntegrityStub("23505"))
+            self._store.persona_access.append(entry)
         elif table == "job_tool_router":
             entry = values.copy()
             entry.setdefault("created_at", datetime.now(timezone.utc))
@@ -1038,6 +1056,8 @@ class FakeSession:
             records = list(self._store.chat_sessions.values())
         elif table == "chat_personas":
             records = list(self._store.chat_personas.values())
+        elif table == "persona_access":
+            records = self._store.persona_access
         else:
             return FakeResult([])
         target = _where_value(statement.whereclause)
@@ -1129,6 +1149,14 @@ class FakeSession:
             for key in keys_to_remove:
                 self._store.chat_personas.pop(key, None)
                 removed += 1
+        elif table == "persona_access":
+            remaining = []
+            for entry in self._store.persona_access:
+                if entry.get(column) == value:
+                    removed += 1
+                    continue
+                remaining.append(entry)
+            self._store.persona_access = remaining
         elif table == "jobs":
             remaining_jobs: list[dict[str, Any]] = []
             for entry in self._store.jobs:
@@ -1238,6 +1266,8 @@ class FakeSession:
             rows = list(self._store.chat_personas.values())
         elif table == "chat_files":
             rows = list(self._store.chat_files.values())
+        elif table == "persona_access":
+            rows = list(self._store.persona_access)
         elif table == "job_tool_router":
             rows = list(self._store.job_tool_router.values())
         elif table == "tools":
@@ -1522,6 +1552,50 @@ def grant_domain_access(in_memory_db: InMemoryDB):  # noqa: ARG001
                 )
             )
             session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    return _grant
+
+
+@pytest.fixture
+def persona_access_factory(in_memory_db: InMemoryDB):  # noqa: ARG001
+    def _grant(
+        *,
+        actor_id: uuid.UUID | str,
+        persona_key: str,
+        effect: str = "allow",
+    ) -> uuid.UUID:
+        actor_uuid = actor_id if isinstance(actor_id, uuid.UUID) else uuid.UUID(str(actor_id))
+        normalized_key = gateway_api._sanitize_persona_key(persona_key)
+        session = gateway_api.SessionLocal()
+        try:
+            existing = (
+                session.execute(
+                    sa.select(gateway_models.persona_access.c.id).where(
+                        gateway_models.persona_access.c.actor_id == actor_uuid,
+                        gateway_models.persona_access.c.persona_key == normalized_key,
+                    )
+                )
+                .scalars()
+                .first()
+            )
+            if existing:
+                return existing if isinstance(existing, uuid.UUID) else uuid.UUID(str(existing))
+            access_id = uuid.uuid4()
+            session.execute(
+                sa.insert(gateway_models.persona_access).values(
+                    id=access_id,
+                    actor_id=actor_uuid,
+                    persona_key=normalized_key,
+                    effect=effect,
+                )
+            )
+            session.commit()
+            return access_id
         except Exception:
             session.rollback()
             raise

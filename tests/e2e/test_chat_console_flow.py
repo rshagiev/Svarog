@@ -30,6 +30,7 @@ async def test_chat_console_flow(  # noqa: PLR0913
     svarok_client,
     toolgate_sync_client,
     monkeypatch,
+    persona_access_factory,
 ):
     async def _call_real_toolgate(body):
         response = toolgate_sync_client.post(
@@ -47,6 +48,8 @@ async def test_chat_console_flow(  # noqa: PLR0913
 
     accountant = user_factory(username="accountant-demo", password="secret")
     grant_domain_access(actor_id=accountant["actor_id"], domain_key="accounting")
+    persona_access_factory(actor_id=accountant["actor_id"], persona_key="generic")
+    persona_access_factory(actor_id=accountant["actor_id"], persona_key="accounting_assistant")
     accountant_token = await _login(gateway_client, accountant["username"], accountant["password"])
 
     authed_page = await gateway_client.get("/chat", headers={"Authorization": f"Bearer {accountant_token}"})
@@ -104,32 +107,27 @@ async def test_chat_console_flow(  # noqa: PLR0913
         headers={"Authorization": f"Bearer {accountant_token}"},
         json={"persona_key": "security_analyst"},
     )
-    assert persona_update.status_code == 200
-    assert persona_update.json()["session"]["persona_key"] == "security_analyst"
-
-    second_send = await gateway_client.post(
-        "/chat/send",
-        json={"message": "Сменил роль", "session_id": accountant_session_id},
-        headers={"Authorization": f"Bearer {accountant_token}"},
-    )
-    assert second_send.status_code == 200
-    second_payload = second_send.json()
-    assert second_payload["persona_key"] == "security_analyst"
-
-    refreshed_history = await gateway_client.get(
-        f"/chat/history?session_id={accountant_session_id}",
-        headers={"Authorization": f"Bearer {accountant_token}"},
-    )
-    refreshed_messages = refreshed_history.json()["messages"]
-    assert refreshed_messages[-1]["persona_key"] == "security_analyst"
+    assert persona_update.status_code == 403
+    persona_error = persona_update.json()
+    assert persona_error["error"] == gateway_api.PERSONA_ACCESS_DENIED_REASON
 
     admin = user_factory(username="ops-demo", password="secret", actor_type="ops")
+    persona_access_factory(actor_id=admin["actor_id"], persona_key="generic")
+    persona_access_factory(actor_id=admin["actor_id"], persona_key="security_analyst")
     admin_token = await _login(gateway_client, admin["username"], admin["password"])
+
+    forbidden_admin_session = await gateway_client.post(
+        "/chat/sessions",
+        headers={"Authorization": f"Bearer {admin_token}"},
+        json={"title": "Ops guard", "persona_key": "accounting_assistant"},
+    )
+    assert forbidden_admin_session.status_code == 403
+    assert forbidden_admin_session.json()["error"] == gateway_api.PERSONA_ACCESS_DENIED_REASON
 
     admin_session = await gateway_client.post(
         "/chat/sessions",
         headers={"Authorization": f"Bearer {admin_token}"},
-        json={"title": "Ops guard"},
+        json={"title": "Ops guard", "persona_key": "security_analyst"},
     )
     assert admin_session.status_code == 201
     admin_session_id = admin_session.json()["session"]["id"]

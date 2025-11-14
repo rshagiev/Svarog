@@ -70,6 +70,50 @@ async def test_chat_sessions_create_rejects_invalid_persona(gateway_client, user
 
 
 @pytest.mark.asyncio
+async def test_chat_sessions_create_denies_persona_without_access(
+    gateway_client,
+    user_factory,
+    persona_access_factory,
+):
+    user = user_factory(username="persona-locked", password="secret")
+    persona_access_factory(actor_id=user["actor_id"], persona_key="generic")
+    token = await _login(gateway_client, user["username"], user["password"])
+
+    response = await gateway_client.post(
+        "/chat/sessions",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"title": "No security", "persona_key": "security_analyst"},
+    )
+
+    assert response.status_code == 403
+    body = response.json()
+    assert body["error"] == gateway_api.PERSONA_ACCESS_DENIED_REASON
+    assert body["persona_key"] == "security_analyst"
+
+
+@pytest.mark.asyncio
+async def test_chat_sessions_create_requires_allowed_default_persona(
+    gateway_client,
+    user_factory,
+    persona_access_factory,
+):
+    user = user_factory(username="persona-default", password="secret")
+    persona_access_factory(actor_id=user["actor_id"], persona_key="security_analyst")
+    token = await _login(gateway_client, user["username"], user["password"])
+
+    response = await gateway_client.post(
+        "/chat/sessions",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"title": "Default persona"},
+    )
+
+    assert response.status_code == 403
+    payload = response.json()
+    assert payload["error"] == gateway_api.PERSONA_ACCESS_DENIED_REASON
+    assert payload["persona_key"] == gateway_api.DEFAULT_CHAT_PERSONA_KEY
+
+
+@pytest.mark.asyncio
 async def test_chat_sessions_list_sorted_and_scoped(gateway_client, user_factory):
     user = user_factory(username="session-list", password="secret")
     other = user_factory(username="session-other", password="secret")
@@ -180,6 +224,33 @@ async def test_chat_sessions_patch_validates_persona(gateway_client, user_factor
 
     assert response.status_code == 400
     assert response.json()["detail"] == "invalid_persona_key"
+
+
+@pytest.mark.asyncio
+async def test_chat_sessions_patch_denies_unallowed_persona(
+    gateway_client,
+    user_factory,
+    persona_access_factory,
+):
+    user = user_factory(username="session-patch-access", password="secret")
+    persona_access_factory(actor_id=user["actor_id"], persona_key="generic")
+    token = await _login(gateway_client, user["username"], user["password"])
+    created = await gateway_client.post(
+        "/chat/sessions",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"title": "Limited"},
+    )
+    session_id = created.json()["session"]["id"]
+
+    response = await gateway_client.patch(
+        f"/chat/sessions/{session_id}",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"persona_key": "security_analyst"},
+    )
+
+    assert response.status_code == 403
+    body = response.json()
+    assert body["error"] == gateway_api.PERSONA_ACCESS_DENIED_REASON
 
 
 @pytest.mark.asyncio

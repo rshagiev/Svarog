@@ -102,6 +102,55 @@ async def test_chat_send_without_attachments_calls_chat_pipeline(gateway_client,
 
 
 @pytest.mark.asyncio
+async def test_chat_send_denies_unallowed_session_persona(
+    gateway_client,
+    user_factory,
+    persona_access_factory,
+    monkeypatch,
+):
+    user = user_factory(username="persona-blocked", password="secret")
+    persona_access_factory(actor_id=user["actor_id"], persona_key="generic")
+    token = await _login(gateway_client, user["username"], user["password"])
+    session_response = await gateway_client.post(
+        "/chat/sessions",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"title": "Blocked"},
+    )
+    session_id = session_response.json()["session"]["id"]
+
+    session = gateway_api.SessionLocal()
+    try:
+        session.execute(
+            sa.update(gateway_models.chat_sessions)
+            .where(gateway_models.chat_sessions.c.id == uuid.UUID(session_id))
+            .values(persona_key="security_analyst")
+        )
+        session.commit()
+    finally:
+        session.close()
+
+    called = {"value": False}
+
+    async def forbidden_call(body):
+        called["value"] = True
+        return StubResponse()
+
+    monkeypatch.setattr(gateway_api, "_toolgate_jobs_execute", forbidden_call)
+
+    response = await gateway_client.post(
+        "/chat/send",
+        json={"message": "hello", "session_id": session_id},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 403
+    payload = response.json()
+    assert payload["error"] == gateway_api.PERSONA_ACCESS_DENIED_REASON
+    assert payload["persona_key"] == "security_analyst"
+    assert called["value"] is False
+
+
+@pytest.mark.asyncio
 async def test_chat_send_uses_session_persona(gateway_client, user_factory, monkeypatch):
     user = user_factory(username="persona-chat", password="secret")
     token = await _login(gateway_client, user["username"], user["password"])

@@ -393,6 +393,48 @@ chat_personas = sa.Table(
     ),
 )
 
+persona_access = sa.Table(
+    "persona_access",
+    metadata,
+    sa.Column(
+        "id",
+        postgresql.UUID(as_uuid=True),
+        primary_key=True,
+        nullable=False,
+        server_default=sa.text("gen_random_uuid()"),
+    ),
+    sa.Column(
+        "actor_id",
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("actors.actor_id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    sa.Column(
+        "persona_key",
+        sa.Text(),
+        sa.ForeignKey("chat_personas.key", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    sa.Column("effect", sa.Text(), nullable=False, server_default=sa.text("'allow'::text")),
+    sa.Column(
+        "created_at",
+        sa.DateTime(timezone=True),
+        server_default=sa.func.now(),
+        nullable=False,
+    ),
+    sa.UniqueConstraint("actor_id", "persona_key", name="uq_persona_access_actor_persona"),
+    sa.CheckConstraint("effect = 'allow'", name="ck_persona_access_effect"),
+)
+
+sa.Index(
+    "ix_persona_access_actor_id",
+    persona_access.c.actor_id,
+)
+sa.Index(
+    "ix_persona_access_persona_key",
+    persona_access.c.persona_key,
+)
+
 chat_sessions = sa.Table(
     "chat_sessions",
     metadata,

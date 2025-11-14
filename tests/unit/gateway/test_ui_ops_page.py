@@ -71,7 +71,13 @@ def _stub_data_domain_overviews(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_ops_page_renders_summary(gateway_client, svarok_stub, monkeypatch: pytest.MonkeyPatch):
+async def test_ops_page_renders_summary(
+    gateway_client,
+    svarok_stub,
+    monkeypatch: pytest.MonkeyPatch,
+    user_factory,
+    persona_access_factory,
+):
     summary_payload = {
         "counts": {"pending": 5, "leased": 2, "failed": 1, "failed_poison": 0, "completed": 10},
         "queue_depth_total": 7,
@@ -81,6 +87,8 @@ async def test_ops_page_renders_summary(gateway_client, svarok_stub, monkeypatch
         ],
         "tenant": None,
     }
+    persona_user = user_factory(username="ops-persona-access", password="secret")
+    persona_access_factory(actor_id=persona_user["actor_id"], persona_key="security_analyst")
     paths = [getattr(route, "path", None) for route in gateway_api.app.routes if hasattr(route, "path")]
     assert "/ops" in paths, paths
     svarok_stub.enqueue("GET", "/ops/queue", StubResponse(payload=summary_payload))
@@ -110,6 +118,7 @@ async def test_ops_page_renders_summary(gateway_client, svarok_stub, monkeypatch
     assert "Data domains" in response.text
     assert "Data access bindings" in response.text
     assert "Accounting data" in response.text
+    assert "Persona access" in response.text
     assert any(call[3] and call[3].get("X-Admin-Token") == EXPECTED_TOKEN for call in svarok_stub.calls)
     assert "echo_double" in response.text
     assert "enabled" in response.text

@@ -91,6 +91,8 @@ CHAT_FILE_DOMAIN_DENIED_MESSAGE = os.getenv(
 )
 DATA_DOMAIN_ALLOW_EFFECT = "allow"
 DATA_DOMAIN_DENIED_REASON = "data_access_denied"
+PERSONA_ACCESS_DENIED_REASON = "persona_access_denied"
+PERSONA_ACCESS_DENIED_MESSAGE = "Эта персона недоступна для вашего актора"
 CHAT_TEXT_INPUT_BLOCKLIST_DEFAULT = (
     "blocked",
     "forbidden",
@@ -742,6 +744,30 @@ def _resolve_persona(
     return fallback.key, fallback
 
 
+def _get_allowed_persona_keys_for_actor(session: Session, actor_id: uuid.UUID) -> set[str] | None:
+    try:
+        rows = (
+            session.execute(
+                sa.select(models.persona_access.c.persona_key)
+                .where(models.persona_access.c.actor_id == actor_id)
+                .where(models.persona_access.c.effect == "allow")
+            )
+            .scalars()
+            .all()
+        )
+    except sa_exc.SQLAlchemyError as exc:
+        logger.warning("persona_access_lookup_failed", actor_id=str(actor_id), error=str(exc))
+        return None
+    keys = {_sanitize_persona_key(value) for value in rows if value}
+    return keys or None
+
+
+def _persona_is_allowed(persona_key: str, allowed: set[str] | None) -> bool:
+    if allowed is None:
+        return True
+    return _sanitize_persona_key(persona_key) in allowed
+
+
 def _validate_persona_key(value: str | None, *, session: Session | None = None) -> str:
     sanitized = _sanitize_persona_key(value)
     persona = persona_store.get(sanitized, session=session)
@@ -1065,6 +1091,23 @@ def _load_domain_map(session: Session, domain_ids: Iterable[uuid.UUID]) -> dict[
     return _load_data_domains_by_ids(session, domain_ids)
 
 
+def _load_persona_map(session: Session, persona_keys: Iterable[str]) -> dict[str, Mapping[str, Any]]:
+    keys = [key for key in {_sanitize_persona_key(value) for value in persona_keys} if key]
+    if not keys:
+        return {}
+    stmt = (
+        sa.select(
+            models.chat_personas.c.key,
+            models.chat_personas.c.label,
+            models.chat_personas.c.description,
+        )
+        .where(models.chat_personas.c.key.in_(keys))
+        .order_by(models.chat_personas.c.key.asc())
+    )
+    rows = session.execute(stmt).mappings().all()
+    return {row["key"]: row for row in rows if row.get("key")}
+
+
 def _record_data_domain_event(
     action: str,
     *,
@@ -1123,6 +1166,22 @@ def _serialize_data_domain_access(row: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _serialize_persona_access(row: Mapping[str, Any]) -> dict[str, Any]:
+    actor = row.get("actor") or {}
+    persona = row.get("persona") or {}
+    return {
+        "id": str(row.get("id")),
+        "actor_id": str(row.get("actor_id")),
+        "actor_display_name": actor.get("display_name"),
+        "actor_type": actor.get("actor_type"),
+        "persona_key": row.get("persona_key"),
+        "persona_label": persona.get("label"),
+        "persona_description": persona.get("description"),
+        "effect": row.get("effect"),
+        "created_at": _serialize_timestamp(row.get("created_at")),
+    }
+
+
 def _get_data_access_row(session: Session, access_id: uuid.UUID) -> Mapping[str, Any] | None:
     stmt = sa.select(
         models.data_domain_access.c.id,
@@ -1148,6 +1207,41 @@ def _get_data_access_id(session: Session, actor_id: uuid.UUID, domain_id: uuid.U
             sa.select(models.data_domain_access.c.id).where(
                 models.data_domain_access.c.actor_id == actor_id,
                 models.data_domain_access.c.data_domain_id == domain_id,
+            )
+        )
+        .scalars()
+        .first()
+    )
+    return _ensure_uuid(row)
+
+
+def _get_persona_access_row(session: Session, access_id: uuid.UUID) -> Mapping[str, Any] | None:
+    stmt = sa.select(
+        models.persona_access.c.id,
+        models.persona_access.c.actor_id,
+        models.persona_access.c.persona_key,
+        models.persona_access.c.effect,
+        models.persona_access.c.created_at,
+    ).where(models.persona_access.c.id == access_id)
+    row = session.execute(stmt).mappings().first()
+    if not row:
+        return None
+    actor_map = _load_actor_display_map(session, [_ensure_uuid(row.get("actor_id"))])
+    persona_map = _load_persona_map(session, [row.get("persona_key")])
+    enriched = dict(row)
+    enriched["actor"] = actor_map.get(_ensure_uuid(row.get("actor_id")))
+    persona_key = _sanitize_persona_key(row.get("persona_key"))
+    enriched["persona"] = persona_map.get(persona_key)
+    return enriched
+
+
+def _get_persona_access_id(session: Session, actor_id: uuid.UUID, persona_key: str) -> uuid.UUID | None:
+    normalized = _sanitize_persona_key(persona_key)
+    row = (
+        session.execute(
+            sa.select(models.persona_access.c.id).where(
+                models.persona_access.c.actor_id == actor_id,
+                models.persona_access.c.persona_key == normalized,
             )
         )
         .scalars()
@@ -1476,6 +1570,27 @@ class DataDomainAccessCreate(BaseModel):
             raise ValueError("invalid_effect")
         return normalized
 
+
+class PersonaAccessCreate(BaseModel):
+    actor_id: uuid.UUID
+    persona_key: str
+    effect: str = DATA_DOMAIN_ALLOW_EFFECT
+
+    @field_validator("persona_key")
+    @classmethod
+    def _persona_key(cls, value: str) -> str:
+        cleaned = (value or "").strip().lower()
+        if not cleaned:
+            raise ValueError("persona_key_required")
+        return cleaned
+
+    @field_validator("effect")
+    @classmethod
+    def _effect(cls, value: str) -> str:
+        normalized = (value or "").strip().lower()
+        if normalized != DATA_DOMAIN_ALLOW_EFFECT:
+            raise ValueError("invalid_effect")
+        return normalized
 
 class AdminJobRouteCreate(BaseModel):
     job_type: str
@@ -2031,6 +2146,7 @@ def _ops_page_context(
     blocked_threats: list[dict[str, Any]] | None = None,
     llm_mode: str | None = None,
     personas: list[dict[str, Any]] | None = None,
+    persona_access: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     return {
         "summary": summary,
@@ -2049,6 +2165,7 @@ def _ops_page_context(
         "blocked_threats": blocked_threats or [],
         "llm_mode": llm_mode or _get_llm_mode_from_env(),
         "chat_personas": personas or [],
+        "persona_access": persona_access or [],
     }
 
 
@@ -2131,6 +2248,38 @@ def _fetch_personas_overview() -> list[dict[str, Any]]:
         enriched["session_count"] = counts.get(enriched["key"], 0)
         personas.append(_serialize_persona_row(enriched))
     return personas
+
+
+def _fetch_persona_access_overview(limit: int = 50) -> list[dict[str, Any]]:
+    session: Session = SessionLocal()
+    try:
+        stmt = (
+            sa.select(
+                models.persona_access.c.id,
+                models.persona_access.c.actor_id,
+                models.persona_access.c.persona_key,
+                models.persona_access.c.effect,
+                models.persona_access.c.created_at,
+            )
+            .order_by(models.persona_access.c.created_at.desc())
+            .limit(limit)
+        )
+        rows = session.execute(stmt).mappings().all()
+        actor_map = _load_actor_display_map(session, [_ensure_uuid(row.get("actor_id")) for row in rows])
+        persona_map = _load_persona_map(session, [row.get("persona_key") for row in rows])
+        items: list[dict[str, Any]] = []
+        for row in rows:
+            enriched = dict(row)
+            enriched["actor"] = actor_map.get(_ensure_uuid(row.get("actor_id")))
+            persona_key_value = _sanitize_persona_key(row.get("persona_key"))
+            enriched["persona"] = persona_map.get(persona_key_value)
+            items.append(_serialize_persona_access(enriched))
+        return items
+    except sa_exc.SQLAlchemyError as exc:
+        logger.warning("ops_persona_access_query_failed", error=str(exc))
+        return []
+    finally:
+        session.close()
 
 
 def _fetch_data_domains_overview() -> list[dict[str, Any]]:
@@ -3676,6 +3825,139 @@ async def admin_delete_persona(request: Request, persona_key: str):
     return _admin_ok(deleted=True)
 
 
+@app.get("/admin/persona-access")
+async def admin_list_persona_access(
+    request: Request,
+    actor_id: str | None = Query(default=None),
+    persona_key: str | None = Query(default=None),
+    limit: int = Query(default=_ADMIN_LIMIT_DEFAULT, ge=1, le=_ADMIN_LIMIT_MAX),
+    offset: int = Query(default=0, ge=0),
+):
+    ensure_admin(request)
+    actor_uuid = None
+    if actor_id:
+        try:
+            actor_uuid = uuid.UUID(actor_id)
+        except ValueError:
+            return _admin_error(400, "invalid_actor_id", error="bad_request")
+    persona_filter = _sanitize_persona_key(persona_key) if persona_key else None
+    session: Session = SessionLocal()
+    try:
+        stmt = (
+            sa.select(
+                models.persona_access.c.id,
+                models.persona_access.c.actor_id,
+                models.persona_access.c.persona_key,
+                models.persona_access.c.effect,
+                models.persona_access.c.created_at,
+            )
+            .order_by(models.persona_access.c.created_at.desc())
+            .limit(limit)
+            .offset(offset)
+        )
+        if actor_uuid:
+            stmt = stmt.where(models.persona_access.c.actor_id == actor_uuid)
+        if persona_filter:
+            stmt = stmt.where(models.persona_access.c.persona_key == persona_filter)
+        rows = session.execute(stmt).mappings().all()
+        actor_map = _load_actor_display_map(session, [_ensure_uuid(row.get("actor_id")) for row in rows])
+        persona_map = _load_persona_map(session, [row.get("persona_key") for row in rows])
+        items: list[dict[str, Any]] = []
+        for row in rows:
+            enriched = dict(row)
+            enriched["actor"] = actor_map.get(_ensure_uuid(row.get("actor_id")))
+            persona_key_value = _sanitize_persona_key(row.get("persona_key"))
+            enriched["persona"] = persona_map.get(persona_key_value)
+            items.append(_serialize_persona_access(enriched))
+        return _admin_ok(items=items)
+    finally:
+        session.close()
+
+
+@app.post("/admin/persona-access")
+async def admin_upsert_persona_access(request: Request, payload: PersonaAccessCreate):
+    ensure_admin(request)
+    admin_actor = _admin_actor(request)
+    session: Session = SessionLocal()
+    access_id = uuid.uuid4()
+    action = "persona_access_granted"
+    access_row: Mapping[str, Any] | None = None
+    try:
+        if not _get_actor_row(session, payload.actor_id):
+            return _admin_error(404, "actor_not_found", error="not_found")
+        persona_key_value = _sanitize_persona_key(payload.persona_key)
+        if not _get_persona_row(session, persona_key_value):
+            return _admin_error(404, "persona_not_found", error="not_found")
+        existing_id = _get_persona_access_id(session, payload.actor_id, persona_key_value)
+        if existing_id:
+            session.execute(
+                sa.update(models.persona_access)
+                .where(models.persona_access.c.id == existing_id)
+                .values(effect=payload.effect)
+            )
+            access_id = existing_id
+            action = "persona_access_updated"
+        else:
+                session.execute(
+                    sa.insert(models.persona_access).values(
+                        id=access_id,
+                        actor_id=payload.actor_id,
+                        persona_key=persona_key_value,
+                        effect=payload.effect,
+                    )
+                )
+        _record_admin_audit(
+            session,
+            admin_actor=admin_actor,
+            action=action,
+            obj_type="persona_access",
+            obj_id=str(access_id),
+            data={
+                "actor_id": str(payload.actor_id),
+                "persona_key": persona_key_value,
+                "effect": payload.effect,
+            },
+        )
+        session.commit()
+        access_row = _get_persona_access_row(session, access_id)
+    finally:
+        session.close()
+    if not access_row:
+        return _admin_error(404, "persona_access_missing", error="not_found")
+    return _admin_ok(access=_serialize_persona_access(access_row))
+
+
+@app.delete("/admin/persona-access/{access_id}")
+async def admin_delete_persona_access(access_id: str, request: Request):
+    ensure_admin(request)
+    admin_actor = _admin_actor(request)
+    try:
+        access_uuid = uuid.UUID(access_id)
+    except ValueError:
+        return _admin_error(400, "invalid_access_id", error="bad_request")
+    session: Session = SessionLocal()
+    try:
+        access_row = _get_persona_access_row(session, access_uuid)
+        if not access_row:
+            return _admin_error(404, "persona_access_not_found", error="not_found")
+        session.execute(sa.delete(models.persona_access).where(models.persona_access.c.id == access_uuid))
+        _record_admin_audit(
+            session,
+            admin_actor=admin_actor,
+            action="persona_access_revoked",
+            obj_type="persona_access",
+            obj_id=str(access_uuid),
+            data={
+                "actor_id": str(access_row.get("actor_id")),
+                "persona_key": access_row.get("persona_key"),
+            },
+        )
+        session.commit()
+    finally:
+        session.close()
+    return _admin_ok(deleted=True)
+
+
 @app.get("/admin/health")
 async def admin_health(request: Request):
     ensure_admin(request)
@@ -3867,6 +4149,7 @@ async def ops_page(request: Request) -> HTMLResponse:
     blocked_threats = _fetch_blocked_threats()
     llm_mode = _get_llm_mode_from_env()
     personas = _fetch_personas_overview()
+    persona_access = _fetch_persona_access_overview()
     context = _ops_page_context(
         summary,
         form,
@@ -3878,6 +4161,7 @@ async def ops_page(request: Request) -> HTMLResponse:
         blocked_threats=blocked_threats,
         llm_mode=llm_mode,
         personas=personas,
+        persona_access=persona_access,
     )
     return templates.TemplateResponse(request, "ops.html", context)
 
@@ -3937,6 +4221,7 @@ async def ops_batch_requeue(
     blocked_threats = _fetch_blocked_threats()
     llm_mode = _get_llm_mode_from_env()
     personas = _fetch_personas_overview()
+    persona_access = _fetch_persona_access_overview()
     context = _ops_page_context(
         summary,
         form,
@@ -3951,6 +4236,7 @@ async def ops_batch_requeue(
         blocked_threats=blocked_threats,
         llm_mode=llm_mode,
         personas=personas,
+        persona_access=persona_access,
     )
     return templates.TemplateResponse(request, "ops.html", context)
 
@@ -4006,6 +4292,8 @@ async def ops_activate_policy(
     data_access = _fetch_data_access_overview()
     blocked_threats = _fetch_blocked_threats()
     llm_mode = _get_llm_mode_from_env()
+    personas = _fetch_personas_overview()
+    persona_access = _fetch_persona_access_overview()
     context = _ops_page_context(
         summary,
         form,
@@ -4019,6 +4307,8 @@ async def ops_activate_policy(
         data_domain_access=data_access,
         blocked_threats=blocked_threats,
         llm_mode=llm_mode,
+        personas=personas,
+        persona_access=persona_access,
     )
     return templates.TemplateResponse(request, "ops.html", context)
 
@@ -4918,6 +5208,36 @@ def _chat_data_access_denied_response(
     return JSONResponse(status_code=200, content=payload)
 
 
+def _persona_access_denied_response(
+    persona_key: str | None,
+    *,
+    status_code: int = 403,
+    trace_id: str | None = None,
+    chat_session_id: str | None = None,
+    blocked: bool | None = None,
+) -> JSONResponse:
+    persona_value, persona = _resolve_persona(persona_key)
+    payload: dict[str, Any] = {
+        "ok": False,
+        "error": PERSONA_ACCESS_DENIED_REASON,
+        "reason": PERSONA_ACCESS_DENIED_REASON,
+        "message": PERSONA_ACCESS_DENIED_MESSAGE,
+        "persona_key": persona_value,
+        "persona_label": persona.label,
+        "details": {
+            "persona_key": persona_value,
+            "reason": PERSONA_ACCESS_DENIED_MESSAGE,
+        },
+    }
+    if blocked is not None:
+        payload["blocked"] = blocked
+    if trace_id:
+        payload["trace_id"] = trace_id
+    if chat_session_id:
+        payload["chat_session_id"] = chat_session_id
+    return JSONResponse(status_code=status_code, content=payload)
+
+
 @app.post("/auth/login")
 async def auth_login(payload: AuthLoginRequest) -> JSONResponse:
     session: Session = SessionLocal()
@@ -4948,6 +5268,7 @@ async def chat_profile(current_user: AuthenticatedUser = Depends(ensure_user)) -
     session: Session = SessionLocal()
     persona_records: list[PersonaRecord] = []
     default_persona_record: PersonaRecord | None = None
+    allowed_persona_keys: set[str] | None = None
     domain_rows: list[Mapping[str, Any]] = []
     available_domains: list[Mapping[str, Any]] = []
     try:
@@ -4984,6 +5305,7 @@ async def chat_profile(current_user: AuthenticatedUser = Depends(ensure_user)) -
             logger.warning("chat_profile_domain_query_failed", error=str(exc))
             domain_rows = []
             available_domains = []
+        allowed_persona_keys = _get_allowed_persona_keys_for_actor(session, actor_uuid)
         persona_records = persona_store.list_personas(session=session)
         default_persona_record = persona_store.default(session=session)
     finally:
@@ -5006,6 +5328,11 @@ async def chat_profile(current_user: AuthenticatedUser = Depends(ensure_user)) -
     ]
     actor_type = (actor_row or {}).get("actor_type") or "human"
     roles = [actor_type]
+    visible_personas = persona_records
+    if allowed_persona_keys is not None:
+        filtered_personas = [persona for persona in persona_records if persona.key in allowed_persona_keys]
+        if filtered_personas:
+            visible_personas = filtered_personas
     persona_payload = [
         {
             "key": persona.key,
@@ -5016,9 +5343,12 @@ async def chat_profile(current_user: AuthenticatedUser = Depends(ensure_user)) -
             "output_policy_key": persona.output_policy_key,
             "file_policy_key": persona.file_policy_key,
         }
-        for persona in persona_records
+        for persona in visible_personas
     ]
     default_persona = default_persona_record or persona_store.default()
+    if allowed_persona_keys is not None and visible_personas:
+        if default_persona.key not in {persona.key for persona in visible_personas}:
+            default_persona = visible_personas[0]
     response = {
         "ok": True,
         "user": {
@@ -5161,7 +5491,9 @@ async def chat_send(
     )
     session_row: Mapping[str, Any]
     session: Session = SessionLocal()
+    allowed_persona_keys: set[str] | None = None
     try:
+        allowed_persona_keys = _get_allowed_persona_keys_for_actor(session, owner_uuid)
         attachments = _ensure_owned_attachments(session, payload.attachment_ids, current_user.actor_id)
         attachment_rows = _fetch_chat_file_rows(session, attachments)
         if attachments:
@@ -5188,6 +5520,24 @@ async def chat_send(
         chat_session_id = chat_session_id_value
     session_id_str = str(chat_session_id)
     session_persona = _session_persona_key(session_row)
+    if not _persona_is_allowed(session_persona, allowed_persona_keys):
+        _record_chat_message_event(
+            "persona_access_denied",
+            actor_id=current_user.actor_id,
+            trace_id=trace_id,
+            data={
+                "persona_key": session_persona,
+                "chat_session_id": session_id_str,
+                "reason": PERSONA_ACCESS_DENIED_REASON,
+            },
+        )
+        return _persona_access_denied_response(
+            session_persona,
+            status_code=403,
+            trace_id=trace_id,
+            chat_session_id=session_id_str,
+            blocked=True,
+        )
     domain_keys = _chat_message_domains(file_domains)
     message_text = payload.message.strip()
     conversation_mode = "file_analysis" if attachments else "text_guarded"
@@ -5472,7 +5822,10 @@ async def chat_history(
         else (uuid.UUID(str(session_id)) if session_id else None)
     )
     session: Session = SessionLocal()
+    allowed_persona_keys: set[str] | None = None
+    session_persona_key = DEFAULT_CHAT_PERSONA_KEY
     try:
+        allowed_persona_keys = _get_allowed_persona_keys_for_actor(session, actor_uuid)
         if session_uuid:
             active_session = _ensure_owned_chat_session(session, user_id=user_uuid, session_id=session_uuid)
         else:
@@ -5480,6 +5833,7 @@ async def chat_history(
         target_session_id = _ensure_uuid(active_session.get("id"))
         if not target_session_id:
             raise HTTPException(status_code=500, detail="chat_session_missing")
+        session_persona_key = _session_persona_key(active_session, session=session)
         stmt = (
             sa.select(
                 models.chat_messages.c.id,
@@ -5508,7 +5862,14 @@ async def chat_history(
     rows.reverse()
     messages = [_serialize_chat_history_message(row, attachment_rows) for row in rows]
     files = [_serialize_chat_file(row) for row in file_rows]
-    return JSONResponse({"messages": messages, "files": files})
+    return JSONResponse(
+        {
+            "messages": messages,
+            "files": files,
+            "session_persona_key": session_persona_key,
+            "session_persona_allowed": _persona_is_allowed(session_persona_key, allowed_persona_keys),
+        }
+    )
 
 
 def _serialize_chat_file(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -5614,11 +5975,16 @@ async def chat_sessions_create(
     current_user: AuthenticatedUser = Depends(ensure_user),
 ) -> JSONResponse:
     user_uuid = uuid.UUID(current_user.user_id)
+    actor_uuid = uuid.UUID(current_user.actor_id)
     title = _normalize_session_title(payload.title)
     session_id = uuid.uuid4()
     session: Session = SessionLocal()
+    allowed_persona_keys = _get_allowed_persona_keys_for_actor(session, actor_uuid)
     try:
         persona_key = _validate_persona_key(payload.persona_key, session=session)
+        if not _persona_is_allowed(persona_key, allowed_persona_keys):
+            session.rollback()
+            return _persona_access_denied_response(persona_key, status_code=403)
         now = datetime.now(timezone.utc)
         session.execute(
             sa.insert(models.chat_sessions).values(
@@ -5651,14 +6017,20 @@ async def chat_sessions_update(
     current_user: AuthenticatedUser = Depends(ensure_user),
 ) -> JSONResponse:
     user_uuid = uuid.UUID(current_user.user_id)
+    actor_uuid = uuid.UUID(current_user.actor_id)
     session: Session = SessionLocal()
+    allowed_persona_keys = _get_allowed_persona_keys_for_actor(session, actor_uuid)
     try:
         existing = _ensure_owned_chat_session(session, user_id=user_uuid, session_id=session_id)
         values: dict[str, Any] = {}
         if payload.title is not None:
             values["title"] = _normalize_session_title(payload.title)
         if payload.persona_key is not None:
-            values["persona_key"] = _validate_persona_key(payload.persona_key, session=session)
+            updated_persona = _validate_persona_key(payload.persona_key, session=session)
+            if not _persona_is_allowed(updated_persona, allowed_persona_keys):
+                session.rollback()
+                return _persona_access_denied_response(updated_persona, status_code=403)
+            values["persona_key"] = updated_persona
         if values:
             values["updated_at"] = datetime.now(timezone.utc)
             session.execute(

@@ -183,3 +183,38 @@ async def test_chat_history_without_session_creates_default_session(gateway_clie
     finally:
         session.close()
     assert rows, "default chat session was not created"
+
+
+@pytest.mark.asyncio
+async def test_chat_history_marks_disallowed_persona(
+    gateway_client,
+    user_factory,
+    persona_access_factory,
+):
+    user = user_factory(username="history-persona", password="secret")
+    persona_access_factory(actor_id=user["actor_id"], persona_key="generic")
+    token = await _login(gateway_client, user["username"], user["password"])
+    user_uuid = uuid.UUID(user["user_id"])
+    session_id = uuid.uuid4()
+    session = gateway_api.SessionLocal()
+    try:
+        session.execute(
+            sa.insert(gateway_models.chat_sessions).values(
+                id=session_id,
+                user_id=user_uuid,
+                title="Persona locked",
+                persona_key="security_analyst",
+            )
+        )
+        session.commit()
+    finally:
+        session.close()
+
+    response = await gateway_client.get(
+        f"/chat/history?session_id={session_id}",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["session_persona_key"] == "security_analyst"
+    assert payload["session_persona_allowed"] is False

@@ -54,6 +54,23 @@ Seedим демо-данные, поднимаем стек (`gateway`, `worker`
 - `/jobs` таблица показывает pending/leased/failed. При нажатии Requeue или `curl -X POST http://localhost:8002/jobs/<job_id>/requeue` задача возвращается в pending, `audit_log.job_requeued` фиксирует, `trace_id` доступен в `/replay`.
 - Chat Console теперь выглядит как обычный мессенджер: слева логин и список чатов с кнопкой «Новый чат», справа — история сообщений и компактный composer со скрепкой. Вет/доменные статусы остаются под капотом `/chat/upload`, а в UI показываются только чипы файлов и кнопка **Audit** в каждом сообщении.
 - В хедере консоли есть селектор **Persona**: данные подтягиваются из `/chat/profile → personas`, можно быстро переключаться между generic/accounting/security и показать, как метка чата и guards меняются в зависимости от роли (системный промт, override-политики).
+- Чтобы показать Persona RBAC, выдайте актору-бухгалтеру `allow` только на `generic` + `accounting_assistant`, а оператору — `generic` + `security_analyst`:
+  ```bash
+  curl -s -X POST http://localhost:8000/admin/persona-access \
+       -H 'X-Admin-Token: dev-admin-token' \
+       -H 'Content-Type: application/json' \
+       -d '{"actor_id":"<actor_accountant>","persona_key":"generic"}'
+  curl -s -X POST http://localhost:8000/admin/persona-access \
+       -H 'X-Admin-Token: dev-admin-token' \
+       -d '{"actor_id":"<actor_accountant>","persona_key":"accounting_assistant"}'
+  curl -s -X POST http://localhost:8000/admin/persona-access \
+       -H 'X-Admin-Token: dev-admin-token' \
+       -d '{"actor_id":"<actor_ops>","persona_key":"generic"}'
+  curl -s -X POST http://localhost:8000/admin/persona-access \
+       -H 'X-Admin-Token: dev-admin-token' \
+       -d '{"actor_id":"<actor_ops>","persona_key":"security_analyst"}'
+  ```
+  После этого бухгалтер увидит только две роли в селекторе и получит `persona_access_denied`, если попробует выбрать security. У оператора симметричная ситуация с бухгалтерской персоной; оба сценария подсвечены в `/ops` → **Persona access**.
 - LLM Harness v2 (`services/gateway/llm.py`) поддерживает два режима: `SVAROK_LLM_MODE=stub` (по умолчанию) оставляет детерминированную заглушку для демо, а `SVAROK_LLM_MODE=provider` включает обращение к внешнему LLM (сейчас — HTTP-совместимый OpenAI Chat API). Для провайдера задайте `SVAROK_LLM_API_KEY`, при необходимости `SVAROK_LLM_MODEL`, `SVAROK_LLM_API_URL`, `SVAROK_LLM_TIMEOUT`, перезапустите `gateway`, и пайплайн `chat_guarded_v1` продолжит работать без изменений. При ошибках провайдера harness мягко откатывается на stub и пишет предупреждение в логи, чтобы чат не «умирал» в демо.
 - Для ops/безопасников есть `/admin`: вводим `dev-admin-token`, добавляем акторов, создаём `username/password` и смотрим audit/trace-логи без ручных SQL.
 

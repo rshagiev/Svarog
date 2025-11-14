@@ -34,14 +34,21 @@
 - Показывает queue summary, форму `tenant/limit/include_poison/since`, результат dry-run/apply.
 - При `POST /ops` с dry-run/apply вызывает ту же логику, что `/ops/jobs/requeue-failed`, и обновляет контекст шаблона `ops.html`.
 - `make demo-jobs` и `docs/runbooks/backpressure_triage.md` рекомендуют эту форму для triage.
-- Отдельные панели выводят `data_domains` (ключ/описание/сколько акторов имеют доступ) и последние биндинги `data_domain_access`. Это помогает сразу объяснить, почему бухгалтер может анализировать `accounting`, а оператор без доступа — нет (см. события `data_domain_access_{granted,denied}` в `/replay`).
-- Добавлена секция **Chat personas**: список `GET /admin/personas` (key, label, system_prompt_preview, `input/output/file_policy_key`, usage count). На демо можно раскрыть `<details>` и показать, что бухгалтерский ассистент и security-аналитик приходят с разными промтами/политиками.
+- Отдельные панели выводят `data_domains` (ключ/описание/сколько акторов имеют доступ), последние биндинги `data_domain_access`, а теперь ещё и блоки **Chat personas** + **Persona access**. Это помогает объяснить, почему бухгалтер может анализировать `accounting` и работать только в `accounting_assistant`, тогда как оператор без доступа увидит `persona_access_denied` (см. события `data_domain_access_{granted,denied}` и `persona_access_denied` в `/replay`).
+- Секция **Chat personas** берёт данные из `GET /admin/personas` (key, label, system_prompt_preview, `input/output/file_policy_key`, usage count) — разворачиваем `<details>`, чтобы показать промты/override-политики.
+- Секция **Persona access** использует `GET /admin/persona-access` и показывает actor_id/display_name/type, persona_label/key и эффект. Так проще отследить, кому выдали бухгалтерскую роль, а кому — security.
 
 ### Catalog `/admin/personas`
 - `GET /admin/personas` — список всех персон (key, label, описание, системный промт, overrides и `session_count`). Используется UI `/ops`.
 - `POST /admin/personas` — создать новую роль (требует `key`, `label`, `system_prompt`, опциональные `*_policy_key`). Возвращает созданную запись.
 - `PATCH /admin/personas/{key}` — изменить label/prompt/описание/overrides. При каждом изменении инвалидация кэша позволяет чатам сразу получать новый промт.
 - `DELETE /admin/personas/{key}` — удалить роль, если нет активных `chat_sessions` с этим ключом (иначе `400 persona_in_use`). Каждая операция пишет `audit_log.chat_persona_*`.
+
+### Persona access `/admin/persona-access`
+- `GET /admin/persona-access?actor_id=&persona_key=` — вернуть последние биндинги actor ↔ persona (effect, actor label/type, persona label, timestamps). Используется в Ops UI.
+- `POST /admin/persona-access` — upsert: `{ "actor_id": "<uuid>", "persona_key": "accounting_assistant", "effect": "allow" }`. Проверяет, что актор/персона существуют, пишет `audit_log.persona_access_granted` (или `_updated`).
+- `DELETE /admin/persona-access/{id}` — удалить биндинг, `audit_log.persona_access_revoked`.
+- Поведение open-world: если у актора нет записей, он видит все персоны; как только появляется хотя бы одна, всё остальное блокируется с ошибкой `persona_access_denied`.
 
 ### Known gaps
 - Нет RBAC сложнее `ADMIN_TOKEN`; предполагается, что secret хранится в secrets manager.

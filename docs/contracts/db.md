@@ -214,6 +214,34 @@
 ```
 > `chat_sessions.persona_key` логически ссылается на `chat_personas.key` и определяет, какой системный промт и override-политики будут использованы guard-инструментами и LLM harness.
 
+### Таблица `persona_access`
+```json
+{
+  "columns": [
+    {"name": "id", "type": "UUID", "nullable": false},
+    {"name": "actor_id", "type": "UUID", "nullable": false},
+    {"name": "persona_key", "type": "TEXT", "nullable": false},
+    {"name": "effect", "type": "TEXT", "nullable": false},
+    {"name": "created_at", "type": "TIMESTAMP WITH TIME ZONE", "nullable": false}
+  ],
+  "primary_key": ["id"],
+  "unique_constraints": [
+    {"name": "uq_persona_access_actor_persona", "columns": ["actor_id", "persona_key"]}
+  ],
+  "indexes": [
+    {"name": "ix_persona_access_actor_id", "columns": ["actor_id"]},
+    {"name": "ix_persona_access_persona_key", "columns": ["persona_key"]}
+  ],
+  "foreign_keys": [
+    {"name": "persona_access_actor_id_fkey", "columns": ["actor_id"], "references": ["actors", "actor_id"], "ondelete": "CASCADE"},
+    {"name": "persona_access_persona_key_fkey", "columns": ["persona_key"], "references": ["chat_personas", "key"], "ondelete": "CASCADE"}
+  ],
+  "check_constraints": [
+    {"name": "ck_persona_access_effect", "definition": "effect = 'allow'"}
+  ]
+}
+```
+
 ### Таблица `chat_messages`
 ```json
 {
