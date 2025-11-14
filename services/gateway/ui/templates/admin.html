@@ -1,0 +1,130 @@
+{% extends "base.html" %}
+{% block title %}Svarok Admin Console{% endblock %}
+{% block content %}
+<section class="panel admin-console" id="admin-app">
+    <header class="admin-header">
+        <div>
+            <p class="admin-label">Svarok Admin Console</p>
+            <h1>Управление пользователями, ролями и аудитом</h1>
+        </div>
+        <div class="admin-header-actions">
+            <button id="admin-logout" class="btn ghost hidden" type="button">Выйти</button>
+        </div>
+    </header>
+
+    <article id="admin-login-card" class="admin-panel">
+        <h2>Вход по admin token</h2>
+        <p class="muted">Токен указывается в переменной <code>SVAROK_ADMIN_TOKEN</code> (по умолчанию <code>dev-admin-token</code>).</p>
+        <form id="admin-token-form" class="admin-form">
+            <label class="field">
+                <span>X-Admin-Token</span>
+                <input type="password" id="admin-token-input" name="admin_token" placeholder="dev-admin-token" required />
+            </label>
+            <button type="submit" class="btn block">Продолжить</button>
+            <div id="admin-token-error" class="chat-banner chat-banner-error hidden"></div>
+        </form>
+    </article>
+
+    <div id="admin-content" class="admin-content hidden">
+        <section class="admin-grid">
+            <article class="admin-panel">
+                <header class="admin-panel-header">
+                    <div>
+                        <h3>Акторы</h3>
+                        <p class="muted">Добавляйте роли (human/service/ops).</p>
+                    </div>
+                </header>
+                <form id="admin-actor-form" class="admin-form inline">
+                    <label class="field">
+                        <span>Тип</span>
+                        <select name="actor_type" required>
+                            <option value="human">Human</option>
+                            <option value="service">Service</option>
+                            <option value="integration">Integration</option>
+                            <option value="ops">Ops</option>
+                            <option value="app">App</option>
+                        </select>
+                    </label>
+                    <label class="field">
+                        <span>Отображаемое имя</span>
+                        <input type="text" name="display_name" placeholder="demo-operator" />
+                    </label>
+                    <button type="submit" class="btn">Создать</button>
+                </form>
+                <div id="admin-actors-list" class="admin-list placeholder">
+                    <p class="placeholder">Список акторов появится после входа.</p>
+                </div>
+            </article>
+
+            <article class="admin-panel">
+                <header class="admin-panel-header">
+                    <div>
+                        <h3>Пользователи</h3>
+                        <p class="muted">Username → actor → пароль.</p>
+                    </div>
+                </header>
+                <form id="admin-user-form" class="admin-form inline">
+                    <label class="field">
+                        <span>Username</span>
+                        <input type="text" name="username" placeholder="accountant-demo" required />
+                    </label>
+                    <label class="field">
+                        <span>Password</span>
+                        <input type="password" name="password" placeholder="••••••" required />
+                    </label>
+                    <label class="field">
+                        <span>Actor</span>
+                        <select name="actor_id" id="admin-user-actor" required>
+                            <option value="">Выберите актор</option>
+                        </select>
+                    </label>
+                    <button type="submit" class="btn">Добавить</button>
+                </form>
+                <p class="admin-form-hint muted">
+                    Перед созданием пользователя убедитесь, что нужный actor уже существует и выбран в списке.
+                </p>
+                <div id="admin-users-list" class="admin-list placeholder">
+                    <p class="placeholder">Журнал пользователей появится после входа.</p>
+                </div>
+            </article>
+        </section>
+
+        <section class="admin-grid">
+            <article class="admin-panel">
+                <header class="admin-panel-header">
+                    <div>
+                        <h3>Аудит операций</h3>
+                        <p class="muted">Последние действия админов и системных токенов.</p>
+                    </div>
+                    <button id="admin-audit-refresh" class="btn ghost small" type="button">Обновить</button>
+                </header>
+                <div id="admin-audit-list" class="admin-log placeholder">
+                    <p class="placeholder">События появятся после входа.</p>
+                </div>
+            </article>
+
+            <article class="admin-panel">
+                <header class="admin-panel-header">
+                    <div>
+                        <h3>Trace / Replay</h3>
+                        <p class="muted">Быстрый просмотр событий по trace_id.</p>
+                    </div>
+                </header>
+                <form id="admin-trace-form" class="admin-form inline">
+                    <label class="field">
+                        <span>Trace ID</span>
+                        <input type="text" name="trace_id" id="admin-trace-input" placeholder="uuid" required />
+                    </label>
+                    <button type="submit" class="btn">Показать</button>
+                </form>
+                <div id="admin-trace-result" class="admin-trace placeholder">
+                    <p class="placeholder">Введите trace_id, чтобы увидеть события.</p>
+                </div>
+            </article>
+        </section>
+    </div>
+
+    <div id="admin-alerts" class="admin-alert-stack"></div>
+</section>
+<script type="module" src="{{ url_for('ui_static', path='admin-console.js') }}"></script>
+{% endblock %}

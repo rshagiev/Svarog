@@ -22,7 +22,7 @@ CHAT_FILE_TOOLS = [
     {
         "name": "chat_file_loader",
         "description": "Loads chat file metadata and bytes",
-        "endpoint_url": "http://gateway:8080/internal/tools/chat-file/load",
+        "endpoint_url": "http://gateway/internal/tools/chat-file/load",
         "http_method": "POST",
         "request_schema": {
             "type": "object",
@@ -40,7 +40,7 @@ CHAT_FILE_TOOLS = [
     {
         "name": "chat_file_vet_guard",
         "description": "Applies guardrails to chat files and updates vet status",
-        "endpoint_url": "http://gateway:8080/internal/tools/chat-file/vet",
+        "endpoint_url": "http://gateway/internal/tools/chat-file/vet",
         "http_method": "POST",
         "request_schema": {
             "type": "object",
@@ -61,7 +61,7 @@ CHAT_FILE_TOOLS = [
     {
         "name": "chat_files_guard",
         "description": "Ensures chat files are vetted before analysis",
-        "endpoint_url": "http://gateway:8080/internal/tools/chat-files/guard",
+        "endpoint_url": "http://gateway/internal/tools/chat-files/guard",
         "http_method": "POST",
         "request_schema": {
             "type": "object",
@@ -80,7 +80,7 @@ CHAT_FILE_TOOLS = [
     {
         "name": "chat_files_loader",
         "description": "Loads vetted chat files for downstream analysis",
-        "endpoint_url": "http://gateway:8080/internal/tools/chat-files/load",
+        "endpoint_url": "http://gateway/internal/tools/chat-files/load",
         "http_method": "POST",
         "request_schema": {
             "type": "object",
@@ -99,7 +99,7 @@ CHAT_FILE_TOOLS = [
     {
         "name": "chat_file_analysis",
         "description": "Runs guarded analysis for chat attachments",
-        "endpoint_url": "http://gateway:8080/internal/tools/chat-files/analyze",
+        "endpoint_url": "http://gateway/internal/tools/chat-files/analyze",
         "http_method": "POST",
         "request_schema": {
             "type": "object",

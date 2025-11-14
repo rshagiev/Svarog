@@ -5,6 +5,9 @@
     <div class="panel-header">
         <h1>Очередь</h1>
         <div class="panel-actions">
+            <form method="post" action="/jobs/clear" class="inline-form" onsubmit="return confirm('Очистить все задачи очереди?');">
+                <button class="btn secondary" type="submit">Очистить очередь</button>
+            </form>
             <a class="btn ghost" href="/">Дашборд</a>
             <button class="btn ghost" type="button" onclick="window.location.reload()">Обновить</button>
         </div>

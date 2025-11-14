@@ -52,6 +52,8 @@ Seedим демо-данные, поднимаем стек (`gateway`, `worker`
 - `make demo-ui` открывает `http://localhost:8000/` с KPI и списком последних документов (status, reason_code, risk_score, trace_id).
 - Загружайте `demo/infected_zw.txt`, `demo/q4_white_on_white.docx` через UI. При `status=quarantine` отображается `reason_code`, `explanation`, `highlights` (≤5).
 - `/jobs` таблица показывает pending/leased/failed. При нажатии Requeue или `curl -X POST http://localhost:8002/jobs/<job_id>/requeue` задача возвращается в pending, `audit_log.job_requeued` фиксирует, `trace_id` доступен в `/replay`.
+- Chat Console теперь выглядит как обычный мессенджер: слева логин и список чатов с кнопкой «Новый чат», справа — история сообщений и компактный composer со скрепкой. Вет/доменные статусы остаются под капотом `/chat/upload`, а в UI показываются только чипы файлов и кнопка **Audit** в каждом сообщении.
+- Для ops/безопасников есть `/admin`: вводим `dev-admin-token`, добавляем акторов, создаём `username/password` и смотрим audit/trace-логи без ручных SQL.
 
 ## Queue triage и Ops
 1. `make dev-up` (или `make reload`), затем `make demo-jobs` — docker-compose поднимает стек, `configs` seed’ит задачу `failed` с `fail_reason=demo_forced_failure`. Результат: строка `failed` на `/jobs`/UI.

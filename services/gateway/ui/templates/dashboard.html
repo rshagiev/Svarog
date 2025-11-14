@@ -109,4 +109,54 @@
     <p class="muted">Документы ещё не загружались.</p>
     {% endif %}
 </section>
+
+<section class="panel">
+    <div class="panel-header">
+        <h2>Последние файлы чата</h2>
+    </div>
+    {% if chat_files %}
+    <div class="table-wrapper">
+        <table>
+            <thead>
+                <tr>
+                    <th>ID</th>
+                    <th>Имя</th>
+                    <th>Пользователь</th>
+                    <th>Загружен</th>
+                    <th>Статус vet</th>
+                    <th>Причина</th>
+                    <th>Домен</th>
+                    <th>MIME</th>
+                    <th>Размер</th>
+                    <th>Трасса</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for file in chat_files %}
+                <tr>
+                    <td class="mono">{{ file.id }}</td>
+                    <td>{{ file.original_name or "—" }}</td>
+                    <td>{{ file.username or "—" }}</td>
+                    <td>{{ file.created_at or "—" }}</td>
+                    <td><span class="status status--{{ file.vet_status|lower }}">{{ file.vet_status }}</span></td>
+                    <td>{{ file.vet_reason or '—' }}</td>
+                    <td>{{ file.data_domain_key or '—' }}</td>
+                    <td>{{ file.mime_type }}</td>
+                    <td>{{ (file.size_bytes / 1024)|round(1) }} КБ</td>
+                    <td>
+                        {% if file.vet_trace_id %}
+                        <a class="link" href="/replay/{{ file.vet_trace_id }}">Реплей</a>
+                        {% else %}
+                        —
+                        {% endif %}
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p class="muted">Файлы чата ещё не загружались.</p>
+    {% endif %}
+</section>
 {% endblock %}

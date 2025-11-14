@@ -386,6 +386,7 @@ chat_sessions = sa.Table(
         nullable=False,
     ),
     sa.Column("title", sa.Text(), nullable=False, server_default=sa.text("'New chat'::text")),
+    sa.Column("persona_key", sa.Text(), nullable=True, server_default=sa.text("'default'::text")),
     sa.Column(
         "created_at",
         sa.DateTime(timezone=True),

@@ -348,7 +348,7 @@ class ToolRegistryStub:
             "chat_file_loader": toolgate_main.ToolRecord(
                 name="chat_file_loader",
                 description="Loads chat file metadata and content",
-                endpoint_url="http://gateway:8080/internal/tools/chat-file/load",
+                endpoint_url="http://gateway/internal/tools/chat-file/load",
                 http_method="POST",
                 request_schema={
                     "type": "object",
@@ -369,7 +369,7 @@ class ToolRegistryStub:
             "chat_file_vet_guard": toolgate_main.ToolRecord(
                 name="chat_file_vet_guard",
                 description="Applies guardrails to chat files",
-                endpoint_url="http://gateway:8080/internal/tools/chat-file/vet",
+                endpoint_url="http://gateway/internal/tools/chat-file/vet",
                 http_method="POST",
                 request_schema={
                     "type": "object",
@@ -390,7 +390,7 @@ class ToolRegistryStub:
             "chat_files_guard": toolgate_main.ToolRecord(
                 name="chat_files_guard",
                 description="Checks vetted status for chat files",
-                endpoint_url="http://gateway:8080/internal/tools/chat-files/guard",
+                endpoint_url="http://gateway/internal/tools/chat-files/guard",
                 http_method="POST",
                 request_schema={
                     "type": "object",
@@ -410,7 +410,7 @@ class ToolRegistryStub:
             "chat_files_loader": toolgate_main.ToolRecord(
                 name="chat_files_loader",
                 description="Loads vetted chat files for downstream analysis",
-                endpoint_url="http://gateway:8080/internal/tools/chat-files/load",
+                endpoint_url="http://gateway/internal/tools/chat-files/load",
                 http_method="POST",
                 request_schema={
                     "type": "object",
@@ -430,7 +430,7 @@ class ToolRegistryStub:
             "chat_file_analysis": toolgate_main.ToolRecord(
                 name="chat_file_analysis",
                 description="Performs guarded analysis for chat attachments",
-                endpoint_url="http://gateway:8080/internal/tools/chat-files/analyze",
+                endpoint_url="http://gateway/internal/tools/chat-files/analyze",
                 http_method="POST",
                 request_schema={
                     "type": "object",
@@ -451,7 +451,7 @@ class ToolRegistryStub:
             "chat_input_guard": toolgate_main.ToolRecord(
                 name="chat_input_guard",
                 description="Guards chat prompts before LLM",
-                endpoint_url="http://gateway:8080/internal/tools/chat-guard/input",
+                endpoint_url="http://gateway/internal/tools/chat-guard/input",
                 http_method="POST",
                 request_schema={
                     "type": "object",
@@ -473,7 +473,7 @@ class ToolRegistryStub:
             "chat_llm": toolgate_main.ToolRecord(
                 name="chat_llm",
                 description="Generates chat responses",
-                endpoint_url="http://gateway:8080/internal/tools/chat-guard/llm",
+                endpoint_url="http://gateway/internal/tools/chat-guard/llm",
                 http_method="POST",
                 request_schema={
                     "type": "object",
@@ -495,7 +495,7 @@ class ToolRegistryStub:
             "chat_output_guard": toolgate_main.ToolRecord(
                 name="chat_output_guard",
                 description="Guards LLM responses",
-                endpoint_url="http://gateway:8080/internal/tools/chat-guard/output",
+                endpoint_url="http://gateway/internal/tools/chat-guard/output",
                 http_method="POST",
                 request_schema={
                     "type": "object",
@@ -682,6 +682,27 @@ class FakeResult:
     def scalars(self) -> "FakeScalarResult":
         return FakeScalarResult(self._rows)
 
+    def _scalar_values(self) -> list[Any]:
+        return FakeScalarResult(self._rows).all()
+
+    def scalar(self) -> Any | None:
+        values = self._scalar_values()
+        return values[0] if values else None
+
+    def scalar_one(self) -> Any:
+        values = self._scalar_values()
+        if len(values) != 1:
+            raise ValueError(f"Expected exactly one row, got {len(values)}")
+        return values[0]
+
+    def scalar_one_or_none(self) -> Any | None:
+        values = self._scalar_values()
+        if not values:
+            return None
+        if len(values) > 1:
+            raise ValueError(f"Expected at most one row, got {len(values)}")
+        return values[0]
+
 
 class FakeScalarResult:
     def __init__(self, rows: list[dict[str, Any]]) -> None:
@@ -703,6 +724,13 @@ class FakeScalarResult:
 
     def __iter__(self) -> Iterator[Any]:
         return iter(self.all())
+
+
+class _IntegrityStub(Exception):
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.pgcode = code
+        self.sqlstate = code
 
 
 class FakeSession:
@@ -837,8 +865,17 @@ class FakeSession:
             entry.setdefault("created_at", datetime.now(timezone.utc))
             actor_id = entry.get("actor_id")
             if isinstance(actor_id, str):
-                entry["actor_id"] = uuid.UUID(actor_id)
+                actor_id = uuid.UUID(actor_id)
+                entry["actor_id"] = actor_id
+            username = entry.get("username")
+            if any(existing.get("username") == username for existing in self._store.users.values()):
+                raise sa_exc.IntegrityError("duplicate user", params=None, orig=_IntegrityStub("23505"))
+            if actor_id is None or str(actor_id) not in self._store.actors:
+                raise sa_exc.IntegrityError("fk_users_actor_id", params=None, orig=_IntegrityStub("23503"))
             user_id = entry["id"]
+            if isinstance(user_id, str):
+                user_id = uuid.UUID(user_id)
+                entry["id"] = user_id
             self._store.users[str(user_id)] = entry
         elif table == "chat_files":
             entry = values.copy()
@@ -973,7 +1010,12 @@ class FakeSession:
     def _handle_delete(self, statement: dml.Delete) -> FakeResult:
         table = statement.table.name
         target = _where_value(statement.whereclause)
-        if not target:
+        removed = 0
+        if target is None:
+            if table == "jobs":
+                removed = len(self._store.jobs)
+                self._store.jobs = []
+                return FakeResult([], rowcount=removed)
             return FakeResult([], rowcount=0)
         column, value = target
         removed = 0
@@ -1031,6 +1073,14 @@ class FakeSession:
             for key in keys_to_remove:
                 self._store.chat_sessions.pop(key, None)
                 removed += 1
+        elif table == "jobs":
+            remaining_jobs: list[dict[str, Any]] = []
+            for entry in self._store.jobs:
+                if entry.get(column) == value:
+                    removed += 1
+                    continue
+                remaining_jobs.append(entry)
+            self._store.jobs = remaining_jobs
         else:
             return FakeResult([], rowcount=0)
         return FakeResult([], rowcount=removed)

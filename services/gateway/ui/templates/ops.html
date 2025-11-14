@@ -231,6 +231,56 @@
     </form>
 </section>
 
+<section class="panel">
+    <div class="panel-header">
+        <div>
+            <h2>Заблокированные угрозы</h2>
+            <p class="muted">Последние файлы, которые остановил file guard: видно кто загружал документ, что за файл и почему он заблокирован.</p>
+        </div>
+        <div class="panel-actions">
+            <span class="muted mono">chat_files · vet_status=blocked</span>
+        </div>
+    </div>
+    {% if blocked_threats %}
+    <table class="table">
+        <thead>
+            <tr>
+                <th>Пользователь</th>
+                <th>Файл</th>
+                <th>Угроза</th>
+                <th>Зафиксировано</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for threat in blocked_threats %}
+            <tr>
+                <td>
+                    <strong>{{ threat.username or threat.actor_display_name or "—" }}</strong>
+                    <div class="muted mono">{{ threat.actor_id or "n/a" }}</div>
+                    <div class="muted">{{ threat.actor_type or "—" }}</div>
+                </td>
+                <td>
+                    <strong>{{ threat.file_name or threat.file_id }}</strong>
+                    <div class="muted mono">{{ threat.file_id or "—" }}</div>
+                    <div class="muted">{{ threat.file_mime or "—" }}{% if threat.file_size %} · {{ threat.file_size }} B{% endif %}</div>
+                </td>
+                <td>
+                    <span class="chip status--blocked">blocked</span>
+                    <div class="muted mono">{{ threat.threat_reason or "—" }}</div>
+                    <div class="muted">Policy: {{ threat.policy_key or "—" }}{% if threat.policy_version %} · v{{ threat.policy_version }}{% endif %}</div>
+                </td>
+                <td class="mono">
+                    {{ threat.created_at or "—" }}
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <div class="flash flash--info">Пока нет заблокированных файлов — загрузите документ с угрозой, чтобы показать этот сценарий.</div>
+    {% endif %}
+</section>
+
 {% if job_routes %}
 <section class="panel">
     <div class="panel-header">

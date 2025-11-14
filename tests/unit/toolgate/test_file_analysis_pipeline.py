@@ -33,6 +33,7 @@ async def test_file_analysis_pipeline_returns_reply(
                 "file_ids": [str(file_id)],
                 "message_text": "Сделай сводку",
                 "actor_id": gateway_api.CHAT_PIPELINE_ACTOR_ID,
+                "persona_key": "accounting_assistant",
             },
             "actor_id": gateway_api.CHAT_PIPELINE_ACTOR_ID,
         },
@@ -45,6 +46,7 @@ async def test_file_analysis_pipeline_returns_reply(
     final = payload["final_output"]
     assert "analysis.txt" in final["reply"]
     assert final["files_analyzed"] == 1
+    assert final["persona_key"] == "accounting_assistant"
 
 
 @pytest.mark.asyncio
@@ -74,6 +76,7 @@ async def test_file_analysis_pipeline_blocks_when_status_not_ready(
                 "file_ids": [str(file_id)],
                 "message_text": "Сделай выводы",
                 "actor_id": gateway_api.CHAT_PIPELINE_ACTOR_ID,
+                "persona_key": "accounting_assistant",
             },
             "actor_id": gateway_api.CHAT_PIPELINE_ACTOR_ID,
         },
@@ -84,3 +87,5 @@ async def test_file_analysis_pipeline_blocks_when_status_not_ready(
     payload = response.json()
     assert payload["ok"] is False
     assert payload["error"] == "file_blocked"
+    first_step = payload["steps"][0]
+    assert first_step["output"]["persona_key"] == "accounting_assistant"

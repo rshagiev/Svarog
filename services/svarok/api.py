@@ -95,6 +95,11 @@ class JobRequeueResponse(BaseModel):
     trace_id: str | None = None
 
 
+class JobsClearResponse(BaseModel):
+    status: str = "ok"
+    deleted: int
+
+
 class QueueOpsTenant(BaseModel):
     tenant_id: str
     pending: int
@@ -715,6 +720,32 @@ async def jobs_requeue(job_id: int, request: Request) -> JobRequeueResponse:
 
     logger.info("job_requeued", job_id=job_id, job_type=job_type, doc_id=doc_id, trace_id=trace_id)
     return JobRequeueResponse(status="pending", id=job_id, trace_id=trace_id)
+
+
+@app.post("/jobs/clear", response_model=JobsClearResponse)
+async def jobs_clear(request: Request) -> JobsClearResponse:
+    session: Session = SessionLocal()
+    deleted_count = 0
+    actor_context = _ui_actor(request)
+    try:
+        with session.begin():
+            job_ids = session.execute(sa.select(models.jobs.c.id)).scalars().all()
+            deleted_count = len(job_ids)
+            session.execute(sa.delete(models.jobs))
+            session.execute(
+                sa.insert(models.audit_log).values(
+                    tenant_id="ops",
+                    actor="ui",
+                    action="jobs_cleared",
+                    obj_type="queue",
+                    obj_id="jobs",
+                    data=audit_data_with_actor({"deleted": deleted_count}, actor_context),
+                )
+            )
+    finally:
+        session.close()
+    logger.info("jobs_queue_cleared", deleted=deleted_count)
+    return JobsClearResponse(deleted=deleted_count)
 
 
 @app.post(

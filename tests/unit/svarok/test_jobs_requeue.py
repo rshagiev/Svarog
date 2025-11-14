@@ -125,6 +125,46 @@ async def test_jobs_requeue_backfills_missing_payload(svarok_client, in_memory_d
 
 
 @pytest.mark.asyncio
+async def test_jobs_clear_wipes_queue_and_logs_audit(svarok_client, in_memory_db):
+    doc_a = uuid.uuid4()
+    doc_b = uuid.uuid4()
+    now = datetime.now(timezone.utc)
+    in_memory_db.jobs.extend(
+        [
+            {
+                "id": 501,
+                "doc_id": doc_a,
+                "job_type": "leshiy_vet",
+                "status": "failed",
+                "payload": {"tenant_id": "demo", "trace_id": str(doc_a)},
+                "created_at": now,
+            },
+            {
+                "id": 502,
+                "doc_id": doc_b,
+                "job_type": "leshiy_vet",
+                "status": "pending",
+                "payload": {"tenant_id": "demo", "trace_id": str(doc_b)},
+                "created_at": now,
+            },
+        ]
+    )
+
+    response = await svarok_client.post("/jobs/clear")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["status"] == "ok"
+    assert payload["deleted"] == 2
+    assert in_memory_db.jobs == []
+    assert in_memory_db.audit_log
+    audit_entry = in_memory_db.audit_log[-1]
+    assert audit_entry["action"] == "jobs_cleared"
+    assert audit_entry["tenant_id"] == "ops"
+    assert audit_entry["data"]["deleted"] == 2
+
+
+@pytest.mark.asyncio
 async def test_ops_queue_requires_admin(svarok_client, in_memory_db):
     in_memory_db.jobs.append(
         {

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from urllib.parse import parse_qs, urlparse
+
 import pytest
 
 from services.gateway import api as gateway_api
@@ -43,3 +45,17 @@ async def test_jobs_requeue_redirects_and_calls_core(gateway_client, svarok_stub
     assert response.status_code == 303
     assert response.headers["location"].startswith("/jobs")
     assert any(call[0] == "POST" and call[1] == "/jobs/55/requeue" for call in svarok_stub.calls)
+
+
+@pytest.mark.asyncio
+async def test_jobs_clear_redirects_with_flash(gateway_client, svarok_stub: SvarokStubFactory):
+    svarok_stub.enqueue("POST", "/jobs/clear", StubResponse(status_code=200, payload={"status": "ok", "deleted": 4}))
+
+    response = await gateway_client.post("/jobs/clear")
+
+    assert response.status_code == 303
+    location = response.headers["location"]
+    parsed = urlparse(location)
+    params = parse_qs(parsed.query)
+    assert params.get("level") == ["success"]
+    assert any(call[0] == "POST" and call[1] == "/jobs/clear" for call in svarok_stub.calls)

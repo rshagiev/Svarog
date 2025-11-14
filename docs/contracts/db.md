@@ -181,6 +181,7 @@
     {"name": "id", "type": "UUID", "nullable": false},
     {"name": "user_id", "type": "UUID", "nullable": false},
     {"name": "title", "type": "TEXT", "nullable": false},
+    {"name": "persona_key", "type": "TEXT", "nullable": true},
     {"name": "created_at", "type": "TIMESTAMP WITH TIME ZONE", "nullable": false},
     {"name": "updated_at", "type": "TIMESTAMP WITH TIME ZONE", "nullable": false},
     {"name": "last_message_at", "type": "TIMESTAMP WITH TIME ZONE", "nullable": true}

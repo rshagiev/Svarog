@@ -28,7 +28,7 @@ PG-first монорепозиторий Сварок. Мини-стек: Python 
 | `TOOLGATE_TOKEN` | сервисный токен для `X-Service-Token` при вызове TOOL-GATE | `dev-toolgate` |
 | `SVAROK_AUTH_SECRET` | секрет для подписи пользовательских токенов (`/auth/login`) | `dev-auth-secret` |
 | `SVAROK_AUTH_TOKEN_TTL` | срок жизни bearer-токена в секундах | `86400` |
-| `CHAT_UPLOAD_DIR` | директория, куда gateway складывает вложения из `/chat/upload` | `./data/chat_uploads` |
+| `CHAT_UPLOAD_DIR` | директория, куда gateway складывает вложения из `/chat/upload` | `./data/chat_uploads` (в docker dev-моде `./data` проброшена в контейнер, поэтому `mkdir -p data/chat_uploads` делаем один раз) |
 | `CHAT_TENANT_ID` | tenant_id, который передаётся в job `chat_message` | `demo` |
 | `CHAT_JOB_TYPE` | job_type для вызова TOOL-GATE из `/chat/send` | `chat_message` |
 | `GATEWAY_TOOLGATE_TIMEOUT` | таймаут HTTP-вызова TOOL-GATE в секундах | `10` |
@@ -91,6 +91,7 @@ curl -H "X-Admin-Token: dev-admin" \
   3. Выполните `POST /auth/login` с `{ "username": "...", "password": "..." }`.
   4. В ответ придёт `{ "ok": true, "access_token": "...", "token_type": "bearer" }`.
   5. Все пользовательские запросы отправляются с заголовком `Authorization: Bearer <token>`.
+- Web-консоль `/admin` закрывает те же операции через UI: введите `X-Admin-Token` (по умолчанию `dev-admin-token`), создайте актор, выпустите связанного user’а и посмотрите свежие события в аудит-логе или trace replay без похода в БД/psql. Там же теперь можно удалять пользователей и мгновенно сбрасывать пароль (PATCH `/admin/users/{id}`) без ручных curl-запросов.
 
 Пример:
 
@@ -103,6 +104,8 @@ curl -X POST http://localhost:8000/auth/login \
 ## Чат-демо поверх TOOL-GATE
 
 - Web UI `/chat` использует тот же bearer-токен, что и API. Без токена ручка возвращает `401`.
+- Обновлённая Chat Console ведёт себя как обычный мессенджер: слева логин и список сессий, справа — история сообщений и поле ввода со скрепкой. Вся vet/policy-логика по-прежнему выполняется на бекенде.
+- В колонке «Мои чаты» можно не только создавать новые диалоги, но и удалять те, что больше не нужны — UI сразу обновляет историю и активный тред.
 - `POST /chat/upload` сохраняет файл в `CHAT_UPLOAD_DIR`, создаёт запись в `chat_files` и сразу ставит задачу `chat_file_vet` (pipeline `file_vet_v1`). Пока vet не завершён, статус `vet_status=uploaded`.
 - Статусы `chat_files`:
   - `uploaded` — файл ожидает пайплайна vetting.

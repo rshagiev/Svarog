@@ -41,14 +41,25 @@ async def test_chat_console_flow(  # noqa: PLR0913
 
     monkeypatch.setattr(gateway_api, "_toolgate_jobs_execute", _call_real_toolgate)
 
+    login_page = await gateway_client.get("/chat")
+    assert login_page.status_code == 200
+    assert 'id="chat-login-form"' in login_page.text
+
     accountant = user_factory(username="accountant-demo", password="secret")
     grant_domain_access(actor_id=accountant["actor_id"], domain_key="accounting")
     accountant_token = await _login(gateway_client, accountant["username"], accountant["password"])
 
+    authed_page = await gateway_client.get("/chat", headers={"Authorization": f"Bearer {accountant_token}"})
+    assert authed_page.status_code == 200
+    assert 'id="chat-thread"' in authed_page.text
+    assert 'class="chat-sidebar"' in authed_page.text
+    assert 'id="chat-attach-btn"' in authed_page.text
+    assert 'id="chat-messages"' in authed_page.text
+
     accountant_session = await gateway_client.post(
         "/chat/sessions",
         headers={"Authorization": f"Bearer {accountant_token}"},
-        json={"title": "Console flow"},
+        json={"title": "Console flow", "persona_key": "accounting_assistant"},
     )
     assert accountant_session.status_code == 201
     accountant_session_id = accountant_session.json()["session"]["id"]
@@ -73,6 +84,7 @@ async def test_chat_console_flow(  # noqa: PLR0913
     send_payload = send_response.json()
     assert send_payload["ok"] is True
     assert send_payload["blocked"] is False
+    assert send_payload["persona_key"] == "accounting_assistant"
     trace_id = send_payload["trace_id"]
     replay_response = await svarok_client.get(f"/replay/{trace_id}")
     assert replay_response.status_code == 200
@@ -85,6 +97,31 @@ async def test_chat_console_flow(  # noqa: PLR0913
     history_messages = history_payload["messages"]
     assert history_messages
     assert any(msg["chat_session_id"] == accountant_session_id for msg in history_messages)
+    assert history_messages[-1]["persona_key"] == "accounting_assistant"
+
+    persona_update = await gateway_client.patch(
+        f"/chat/sessions/{accountant_session_id}",
+        headers={"Authorization": f"Bearer {accountant_token}"},
+        json={"persona_key": "security_analyst"},
+    )
+    assert persona_update.status_code == 200
+    assert persona_update.json()["session"]["persona_key"] == "security_analyst"
+
+    second_send = await gateway_client.post(
+        "/chat/send",
+        json={"message": "Сменил роль", "session_id": accountant_session_id},
+        headers={"Authorization": f"Bearer {accountant_token}"},
+    )
+    assert second_send.status_code == 200
+    second_payload = second_send.json()
+    assert second_payload["persona_key"] == "security_analyst"
+
+    refreshed_history = await gateway_client.get(
+        f"/chat/history?session_id={accountant_session_id}",
+        headers={"Authorization": f"Bearer {accountant_token}"},
+    )
+    refreshed_messages = refreshed_history.json()["messages"]
+    assert refreshed_messages[-1]["persona_key"] == "security_analyst"
 
     admin = user_factory(username="ops-demo", password="secret", actor_type="ops")
     admin_token = await _login(gateway_client, admin["username"], admin["password"])

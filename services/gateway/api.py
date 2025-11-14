@@ -13,11 +13,12 @@ from pathlib import Path
 from typing import Any, Iterable, Literal, Mapping, Sequence
 from urllib.parse import urlencode
 
+import threading
+import time
+
 import mimetypes
 import sqlalchemy as sa
 from sqlalchemy import exc as sa_exc
-import threading
-import time
 
 mimetypes.add_type(
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -36,6 +37,7 @@ from sqlalchemy.orm import Session, sessionmaker
 import httpx
 from passlib.context import CryptContext
 
+from services.leshiy import api as leshiy_api
 from services.leshiy import policies as policy_loader
 from services.lib import (
     ActorEnvelope,
@@ -49,6 +51,7 @@ from services.lib import (
     get_queue_overview,
     ALLOWED_ACTOR_TYPES,
 )
+from services.lib import bcrypt_compat  # noqa: F401
 from . import models
 from .ingest import (
     MAX_UPLOAD_MB,
@@ -99,6 +102,14 @@ CHAT_RESPONSE_MAX_CHARS = 4000
 CHAT_SESSION_PREVIEW_CHARS = 200
 NEW_CHAT_SESSION_TITLE = "New chat"
 DEFAULT_CHAT_SESSION_TITLE = "Default session"
+CHAT_PERSONAS: tuple[dict[str, str], ...] = (
+    {"key": "default", "label": "Обычный ассистент"},
+    {"key": "accounting_assistant", "label": "Бухгалтерский помощник"},
+    {"key": "security_analyst", "label": "Ассистент по безопасности"},
+)
+DEFAULT_CHAT_PERSONA_KEY = "default"
+_CHAT_PERSONA_KEYS = {entry["key"] for entry in CHAT_PERSONAS}
+_CHAT_PERSONA_LABELS = {entry["key"]: entry["label"] for entry in CHAT_PERSONAS}
 FILE_VET_BLOCKLIST_DEFAULT = ("malware", "blocked", "запрещено")
 DOCX_POLICY_PRESET = os.getenv("DOCX_POLICY_PRESET", "docx_default")
 CHAT_INPUT_POLICY_PRESET = os.getenv("CHAT_INPUT_POLICY_PRESET", "chat_input_default")
@@ -426,6 +437,28 @@ class ChatSendRequest(BaseModel):
 
 class ChatSessionCreateRequest(BaseModel):
     title: str | None = None
+    persona_key: str | None = None
+
+    @field_validator("persona_key")
+    @classmethod
+    def _normalize_persona(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+
+class ChatSessionUpdateRequest(BaseModel):
+    title: str | None = None
+    persona_key: str | None = None
+
+    @field_validator("persona_key")
+    @classmethod
+    def _normalize_persona(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
 
 
 class ChatFileLoadRequest(BaseModel):
@@ -445,12 +478,14 @@ class ChatFilesGuardRequest(BaseModel):
     file_ids: list[uuid.UUID]
     actor_id: str | None = None
     message_text: str | None = None
+    persona_key: str | None = None
 
 
 class ChatFilesLoadRequest(BaseModel):
     file_ids: list[uuid.UUID]
     actor_id: str | None = None
     message_text: str | None = None
+    persona_key: str | None = None
 
 
 class ChatFileRecordPayload(BaseModel):
@@ -470,6 +505,7 @@ class ChatFileAnalysisRequest(BaseModel):
     message_text: str
     actor_id: str | None = None
     actor_username: str | None = None
+    persona_key: str | None = None
 
 
 class ChatInputGuardRequest(BaseModel):
@@ -478,6 +514,7 @@ class ChatInputGuardRequest(BaseModel):
     message_text: str
     chat_context: list[str] = Field(default_factory=list)
     user_metadata: dict[str, Any] | None = None
+    persona_key: str | None = None
 
     @field_validator("message_text")
     @classmethod
@@ -493,6 +530,7 @@ class ChatLLMRequest(BaseModel):
     message_text: str
     chat_context: list[str] = Field(default_factory=list)
     user_metadata: dict[str, Any] | None = None
+    persona_key: str | None = None
 
     @field_validator("message_text")
     @classmethod
@@ -507,6 +545,7 @@ class ChatOutputGuardRequest(BaseModel):
     chat_session_id: str
     response_text: str
     user_metadata: dict[str, Any] | None = None
+    persona_key: str | None = None
 
     @field_validator("response_text")
     @classmethod
@@ -590,11 +629,40 @@ def _normalize_session_title(value: str | None) -> str:
     return normalized or NEW_CHAT_SESSION_TITLE
 
 
+def _sanitize_persona_key(value: str | None) -> str:
+    cleaned = (value or "").strip()
+    return cleaned or DEFAULT_CHAT_PERSONA_KEY
+
+
+def _validate_persona_key(value: str | None) -> str:
+    persona_key = _sanitize_persona_key(value)
+    if persona_key not in _CHAT_PERSONA_KEYS:
+        raise HTTPException(status_code=400, detail="invalid_persona_key")
+    return persona_key
+
+
+def _session_persona_key(row: Mapping[str, Any] | None) -> str:
+    value = None if row is None else row.get("persona_key")
+    persona_key = _sanitize_persona_key(value)
+    return persona_key if persona_key in _CHAT_PERSONA_KEYS else DEFAULT_CHAT_PERSONA_KEY
+
+
+def _persona_label(persona_key: str) -> str:
+    return _CHAT_PERSONA_LABELS.get(persona_key, persona_key)
+
+
 def _clean_display_name(value: str | None) -> str | None:
     if value is None:
         return None
     cleaned = value.strip()
     return cleaned or None
+
+
+def _clean_username(value: str) -> str:
+    cleaned = (value or "").strip()
+    if not cleaned:
+        raise ValueError("username_required")
+    return cleaned
 
 
 def _serialize_timestamp(value: Any) -> str | None:
@@ -610,6 +678,15 @@ def _serialize_actor(row: Mapping[str, Any]) -> dict[str, Any]:
         "actor_id": str(row.get("actor_id")),
         "actor_type": row.get("actor_type"),
         "display_name": row.get("display_name"),
+        "created_at": _serialize_timestamp(row.get("created_at")),
+    }
+
+
+def _serialize_admin_user(row: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "id": str(row.get("id")),
+        "username": row.get("username"),
+        "actor_id": str(row.get("actor_id")) if row.get("actor_id") else None,
         "created_at": _serialize_timestamp(row.get("created_at")),
     }
 
@@ -677,6 +754,18 @@ def _serialize_policy_version(row: Mapping[str, Any]) -> dict[str, Any]:
         "is_active": bool(row.get("is_active")),
         "created_at": _serialize_timestamp(row.get("created_at")),
         "created_by": row.get("created_by"),
+    }
+
+
+def _serialize_admin_audit(row: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "id": row.get("id"),
+        "action": row.get("action"),
+        "actor": row.get("actor"),
+        "obj_type": row.get("obj_type"),
+        "obj_id": row.get("obj_id"),
+        "data": row.get("data") or {},
+        "created_at": _serialize_timestamp(row.get("created_at")),
     }
 
 
@@ -818,6 +907,24 @@ def _load_actor_display_map(session: Session, actor_ids: Iterable[uuid.UUID]) ->
     return {_ensure_uuid(row["actor_id"]): row for row in rows if _ensure_uuid(row["actor_id"])}  # type: ignore[index]
 
 
+def _load_usernames_by_actor(session: Session, actor_ids: Iterable[uuid.UUID]) -> dict[uuid.UUID, str]:
+    ids = [actor_id for actor_id in {_ensure_uuid(value) for value in actor_ids} if actor_id]
+    if not ids:
+        return {}
+    stmt = sa.select(
+        models.users.c.actor_id,
+        models.users.c.username,
+    ).where(models.users.c.actor_id.in_(ids))
+    rows = session.execute(stmt).mappings().all()
+    username_map: dict[uuid.UUID, str] = {}
+    for row in rows:
+        actor_id = _ensure_uuid(row.get("actor_id"))
+        username = row.get("username")
+        if actor_id and username:
+            username_map[actor_id] = username
+    return username_map
+
+
 def _load_domain_map(session: Session, domain_ids: Iterable[uuid.UUID]) -> dict[uuid.UUID, Mapping[str, Any]]:
     return _load_data_domains_by_ids(session, domain_ids)
 
@@ -922,6 +1029,29 @@ def _admin_ok(**payload: Any) -> dict[str, Any]:
     return body
 
 
+def _integrity_error_code(exc: sa_exc.IntegrityError) -> str | None:
+    origin = getattr(exc, "orig", None)
+    if not origin:
+        return None
+    return getattr(origin, "pgcode", None) or getattr(origin, "sqlstate", None)
+
+
+def _is_unique_violation(exc: sa_exc.IntegrityError) -> bool:
+    code = _integrity_error_code(exc)
+    if code == "23505":
+        return True
+    message = str(exc).lower()
+    return "duplicate" in message or "uq_users_username" in message
+
+
+def _is_foreign_key_violation(exc: sa_exc.IntegrityError) -> bool:
+    code = _integrity_error_code(exc)
+    if code == "23503":
+        return True
+    message = str(exc).lower()
+    return "fk_users_actor_id" in message or "foreign key" in message
+
+
 def _record_admin_audit(
     session: Session,
     *,
@@ -952,6 +1082,16 @@ def _get_actor_row(session: Session, actor_id: uuid.UUID) -> Mapping[str, Any] |
         models.actors.c.display_name,
         models.actors.c.created_at,
     ).where(models.actors.c.actor_id == actor_id)
+    return session.execute(stmt).mappings().first()
+
+
+def _get_user_row(session: Session, user_id: uuid.UUID) -> Mapping[str, Any] | None:
+    stmt = sa.select(
+        models.users.c.id,
+        models.users.c.username,
+        models.users.c.actor_id,
+        models.users.c.created_at,
+    ).where(models.users.c.id == user_id)
     return session.execute(stmt).mappings().first()
 
 
@@ -1107,6 +1247,40 @@ class AdminActorUpdate(BaseModel):
         if value is None:
             return None
         return _normalize_actor_type(value)
+
+
+class AdminUserCreate(BaseModel):
+    username: str
+    password: str
+    actor_id: uuid.UUID
+
+    @field_validator("username")
+    @classmethod
+    def _username(cls, value: str) -> str:
+        return _clean_username(value)
+
+    @field_validator("password")
+    @classmethod
+    def _password(cls, value: str) -> str:
+        cleaned = (value or "").strip()
+        if not cleaned:
+            raise ValueError("password_required")
+        return cleaned
+
+
+class AdminUserUpdate(BaseModel):
+    password: str | None = None
+    actor_id: uuid.UUID | None = None
+
+    @field_validator("password")
+    @classmethod
+    def _password(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("password_required")
+        return cleaned
 
 
 class AdminToolPermissionCreate(BaseModel):
@@ -1448,6 +1622,58 @@ def _fetch_recent_documents(limit: int = 10) -> list[dict[str, Any]]:
     return documents
 
 
+def _fetch_recent_chat_files(limit: int = 10) -> list[dict[str, Any]]:
+    safe_limit = max(1, limit)
+    session: Session = SessionLocal()
+    try:
+        rows = (
+            session.execute(
+                sa.select(
+                    models.chat_files.c.id,
+                    models.chat_files.c.created_at,
+                    models.chat_files.c.original_name,
+                    models.chat_files.c.mime_type,
+                    models.chat_files.c.size_bytes,
+                    models.chat_files.c.vet_status,
+                    models.chat_files.c.vet_reason,
+                    models.chat_files.c.vet_trace_id,
+                    models.chat_files.c.data_domain_id,
+                    models.users.c.username,
+                )
+                .select_from(
+                    models.chat_files.outerjoin(
+                        models.users, models.users.c.actor_id == models.chat_files.c.owner_actor_id
+                    )
+                )
+                .order_by(models.chat_files.c.created_at.desc())
+                .limit(safe_limit)
+            )
+            .mappings()
+            .all()
+        )
+        items = [dict(row) for row in rows]
+        _populate_data_domain_fields(session, items)
+    finally:
+        session.close()
+    chat_files: list[dict[str, Any]] = []
+    for item in items:
+        chat_files.append(
+            {
+                "id": str(item.get("id")),
+                "created_at": _serialize_timestamp(item.get("created_at")),
+                "original_name": item.get("original_name"),
+                "mime_type": item.get("mime_type"),
+                "size_bytes": int(item.get("size_bytes") or 0),
+                "vet_status": item.get("vet_status"),
+                "vet_reason": item.get("vet_reason"),
+                "vet_trace_id": str(item.get("vet_trace_id")) if item.get("vet_trace_id") else None,
+                "data_domain_key": item.get("data_domain_key") or DEFAULT_DATA_DOMAIN_KEY,
+                "username": item.get("username"),
+            }
+        )
+    return chat_files
+
+
 async def _fetch_queue_stats() -> dict[str, Any] | None:
     async with httpx.AsyncClient(base_url=SVAROK_URL, timeout=SVAROK_TIMEOUT) as client:
         return await _svarok_get(client, "/jobs/stats")
@@ -1657,6 +1883,7 @@ def _ops_page_context(
     policies: list[dict[str, Any]] | None = None,
     data_domains: list[dict[str, Any]] | None = None,
     data_domain_access: list[dict[str, Any]] | None = None,
+    blocked_threats: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     return {
         "summary": summary,
@@ -1672,6 +1899,7 @@ def _ops_page_context(
         "data_domains": data_domains or [],
         "data_domain_access": data_domain_access or [],
         "data_domain_access_summary": _summarize_actor_domains(data_domain_access or []),
+        "blocked_threats": blocked_threats or [],
     }
 
 
@@ -1776,6 +2004,66 @@ def _fetch_data_access_overview(limit: int = 10) -> list[dict[str, Any]]:
             enriched["domain"] = domain_map.get(_ensure_uuid(row.get("data_domain_id")))
             payload.append(_serialize_data_domain_access(enriched))
         return payload
+    finally:
+        session.close()
+
+
+def _serialize_blocked_threat(
+    row: Mapping[str, Any],
+    *,
+    actor_map: Mapping[uuid.UUID, Mapping[str, Any]],
+    username_map: Mapping[uuid.UUID, str],
+) -> dict[str, Any]:
+    actor_id = _ensure_uuid(row.get("owner_actor_id"))
+    actor_row = actor_map.get(actor_id) if actor_id else None
+    username = username_map.get(actor_id) if actor_id else None
+    display_name = (actor_row or {}).get("display_name") or username
+    if not display_name and actor_id:
+        display_name = str(actor_id)
+    file_id = row.get("id")
+    return {
+        "actor_id": str(actor_id) if actor_id else None,
+        "actor_type": (actor_row or {}).get("actor_type"),
+        "actor_display_name": display_name,
+        "username": username,
+        "file_id": str(file_id) if file_id else None,
+        "file_name": row.get("original_name"),
+        "file_mime": row.get("mime_type"),
+        "file_size": row.get("size_bytes"),
+        "threat_reason": row.get("vet_reason"),
+        "policy_key": row.get("vet_policy_key"),
+        "policy_version": row.get("vet_policy_version"),
+        "created_at": _serialize_timestamp(row.get("created_at")),
+    }
+
+
+def _fetch_blocked_threats(limit: int = 8) -> list[dict[str, Any]]:
+    session: Session = SessionLocal()
+    try:
+        stmt = (
+            sa.select(
+                models.chat_files.c.id,
+                models.chat_files.c.owner_actor_id,
+                models.chat_files.c.original_name,
+                models.chat_files.c.mime_type,
+                models.chat_files.c.size_bytes,
+                models.chat_files.c.vet_reason,
+                models.chat_files.c.vet_policy_key,
+                models.chat_files.c.vet_policy_version,
+                models.chat_files.c.created_at,
+            )
+            .where(models.chat_files.c.vet_status == "blocked")
+            .order_by(models.chat_files.c.created_at.desc())
+            .limit(limit)
+        )
+        rows = session.execute(stmt).mappings().all()
+        actor_ids = [_ensure_uuid(row.get("owner_actor_id")) for row in rows]
+        actor_map = _load_actor_display_map(session, actor_ids)
+        username_map = _load_usernames_by_actor(session, actor_ids)
+        return [
+            _serialize_blocked_threat(row, actor_map=actor_map, username_map=username_map)
+            for row in rows
+        ]
     finally:
         session.close()
 
@@ -2059,6 +2347,227 @@ async def admin_delete_actor(actor_id: uuid.UUID, request: Request):
             obj_type="actor",
             obj_id=str(actor_id),
             data={"actor_id": str(actor_id)},
+        )
+        session.commit()
+    except Exception:  # pragma: no cover - defensive
+        session.rollback()  # pragma: no cover
+        raise  # pragma: no cover
+    finally:
+        session.close()
+    return _admin_ok(deleted=True)
+
+
+@app.get("/admin/audit-log")
+async def admin_audit_log(
+    request: Request,
+    action: str | None = Query(default=None),
+    obj_type: str | None = Query(default=None),
+    limit: int = Query(default=_ADMIN_LIMIT_DEFAULT, ge=1, le=_ADMIN_LIMIT_MAX),
+    offset: int = Query(default=0, ge=0),
+):
+    ensure_admin(request)
+    action_filter = (action or "").strip()
+    obj_type_filter = (obj_type or "").strip()
+    session: Session = SessionLocal()
+    try:
+        stmt = (
+            sa.select(
+                models.audit_log.c.id,
+                models.audit_log.c.actor,
+                models.audit_log.c.action,
+                models.audit_log.c.obj_type,
+                models.audit_log.c.obj_id,
+                models.audit_log.c.data,
+                models.audit_log.c.created_at,
+            )
+            .where(models.audit_log.c.tenant_id == ADMIN_AUDIT_TENANT)
+            .order_by(models.audit_log.c.created_at.desc())
+            .limit(limit)
+            .offset(offset)
+        )
+        if action_filter:
+            stmt = stmt.where(models.audit_log.c.action == action_filter)
+        if obj_type_filter:
+            stmt = stmt.where(models.audit_log.c.obj_type == obj_type_filter)
+        rows = session.execute(stmt).mappings().all()
+        items = [_serialize_admin_audit(row) for row in rows]
+        return _admin_ok(items=items)
+    finally:
+        session.close()
+
+
+@app.get("/admin/replay/{trace_id}")
+async def admin_replay_trace(trace_id: str, request: Request):
+    ensure_admin(request)
+    document, events = _load_replay_payload(trace_id)
+    if not document and not events:
+        return _admin_error(404, "trace_not_found", error="not_found")
+    return _admin_ok(document=document, events=events or [])
+
+
+@app.get("/admin/users")
+async def admin_list_users(
+    request: Request,
+    username: str | None = Query(default=None),
+    actor_id: uuid.UUID | None = Query(default=None),
+    limit: int = Query(default=_ADMIN_LIMIT_DEFAULT, ge=1, le=_ADMIN_LIMIT_MAX),
+    offset: int = Query(default=0, ge=0),
+):
+    ensure_admin(request)
+    normalized_username: str | None = None
+    if username:
+        try:
+            normalized_username = _clean_username(username)
+        except ValueError:
+            return _admin_error(400, "invalid_username", error="bad_request")
+    session: Session = SessionLocal()
+    try:
+        stmt = (
+            sa.select(
+                models.users.c.id,
+                models.users.c.username,
+                models.users.c.actor_id,
+                models.users.c.created_at,
+            )
+            .order_by(models.users.c.created_at.desc())
+            .limit(limit)
+            .offset(offset)
+        )
+        if normalized_username:
+            stmt = stmt.where(models.users.c.username == normalized_username)
+        if actor_id:
+            stmt = stmt.where(models.users.c.actor_id == actor_id)
+        rows = session.execute(stmt).mappings().all()
+        items = [_serialize_admin_user(row) for row in rows]
+        return _admin_ok(items=items)
+    finally:
+        session.close()
+
+
+@app.post("/admin/users")
+async def admin_create_user(request: Request, payload: AdminUserCreate):
+    ensure_admin(request)
+    admin_actor = _admin_actor(request)
+    username = _clean_username(payload.username)
+    session: Session = SessionLocal()
+    new_row: Mapping[str, Any] | None = None
+    try:
+        actor_row = _get_actor_row(session, payload.actor_id)
+        if not actor_row:
+            return _admin_error(404, "actor_not_found", error="not_found")
+        existing = session.execute(sa.select(models.users.c.id).where(models.users.c.username == username)).first()
+        if existing:
+            return _admin_error(409, "user_exists", error="conflict")
+        user_id = uuid.uuid4()
+        session.execute(
+            sa.insert(models.users).values(
+                id=user_id,
+                username=username,
+                password_hash=hash_password(payload.password),
+                actor_id=payload.actor_id,
+            )
+        )
+        new_row = _get_user_row(session, user_id)
+        if new_row:
+            _record_admin_audit(
+                session,
+                admin_actor=admin_actor,
+                action="admin_user_created",
+                obj_type="user",
+                obj_id=str(user_id),
+                data=_serialize_admin_user(new_row),
+            )
+        session.commit()
+    except sa_exc.IntegrityError as exc:
+        session.rollback()
+        if _is_unique_violation(exc):
+            return _admin_error(409, "user_exists", error="conflict")
+        if _is_foreign_key_violation(exc):
+            return _admin_error(404, "actor_not_found", error="not_found")
+        raise
+    except Exception:  # pragma: no cover - defensive
+        session.rollback()  # pragma: no cover
+        raise  # pragma: no cover
+    finally:
+        session.close()
+    if not new_row:
+        return _admin_error(500, "user_not_created", error="internal_error")
+    return _admin_ok(user=_serialize_admin_user(new_row))
+
+
+@app.get("/admin/users/{user_id}")
+async def admin_get_user(user_id: uuid.UUID, request: Request):
+    ensure_admin(request)
+    session: Session = SessionLocal()
+    try:
+        row = _get_user_row(session, user_id)
+    finally:
+        session.close()
+    if not row:
+        return _admin_error(404, "user_not_found", error="not_found")
+    return _admin_ok(user=_serialize_admin_user(row))
+
+
+@app.patch("/admin/users/{user_id}")
+async def admin_update_user(user_id: uuid.UUID, request: Request, payload: AdminUserUpdate):
+    ensure_admin(request)
+    if payload.password is None and payload.actor_id is None:
+        return _admin_error(400, "no_fields_to_update", error="bad_request")
+    admin_actor = _admin_actor(request)
+    session: Session = SessionLocal()
+    updated_row: Mapping[str, Any] | None = None
+    try:
+        user_row = _get_user_row(session, user_id)
+        if not user_row:
+            return _admin_error(404, "user_not_found", error="not_found")
+        updates: dict[str, Any] = {}
+        if payload.actor_id is not None:
+            if not _get_actor_row(session, payload.actor_id):
+                return _admin_error(404, "actor_not_found", error="not_found")
+            updates["actor_id"] = payload.actor_id
+        if payload.password is not None:
+            updates["password_hash"] = hash_password(payload.password)
+        if not updates:
+            return _admin_error(400, "no_fields_to_update", error="bad_request")
+        session.execute(sa.update(models.users).where(models.users.c.id == user_id).values(**updates))
+        updated_row = _get_user_row(session, user_id)
+        if updated_row:
+            _record_admin_audit(
+                session,
+                admin_actor=admin_actor,
+                action="admin_user_updated",
+                obj_type="user",
+                obj_id=str(user_id),
+                data=_serialize_admin_user(updated_row),
+            )
+        session.commit()
+    except Exception:  # pragma: no cover - defensive
+        session.rollback()  # pragma: no cover
+        raise  # pragma: no cover
+    finally:
+        session.close()
+    if not updated_row:
+        return _admin_error(404, "user_not_found", error="not_found")
+    return _admin_ok(user=_serialize_admin_user(updated_row))
+
+
+@app.delete("/admin/users/{user_id}")
+async def admin_delete_user(user_id: uuid.UUID, request: Request):
+    ensure_admin(request)
+    admin_actor = _admin_actor(request)
+    session: Session = SessionLocal()
+    try:
+        user_row = _get_user_row(session, user_id)
+        if not user_row:
+            return _admin_error(404, "user_not_found", error="not_found")
+        session.execute(sa.delete(models.users).where(models.users.c.id == user_id))
+        _record_admin_audit(
+            session,
+            admin_actor=admin_actor,
+            action="admin_user_deleted",
+            obj_type="user",
+            obj_id=str(user_id),
+            data=_serialize_admin_user(user_row),
         )
         session.commit()
     except Exception:  # pragma: no cover - defensive
@@ -2924,8 +3433,14 @@ async def status(request: Request):
 async def dashboard(request: Request) -> HTMLResponse:
     kpi = _fetch_dashboard_metrics()
     documents = _fetch_recent_documents()
+    chat_files = _fetch_recent_chat_files()
     queue_stats = await _fetch_queue_stats()
-    context = {"kpi": kpi, "documents": documents, "queue_stats": queue_stats}
+    context = {
+        "kpi": kpi,
+        "documents": documents,
+        "queue_stats": queue_stats,
+        "chat_files": chat_files,
+    }
     return templates.TemplateResponse(request, "dashboard.html", context)
 
 
@@ -2972,6 +3487,7 @@ async def ops_page(request: Request) -> HTMLResponse:
     policies = _fetch_policies_overview()
     data_domains = _fetch_data_domains_overview()
     data_access = _fetch_data_access_overview()
+    blocked_threats = _fetch_blocked_threats()
     context = _ops_page_context(
         summary,
         form,
@@ -2980,8 +3496,15 @@ async def ops_page(request: Request) -> HTMLResponse:
         policies=policies,
         data_domains=data_domains,
         data_domain_access=data_access,
+        blocked_threats=blocked_threats,
     )
     return templates.TemplateResponse(request, "ops.html", context)
+
+
+@app.get("/admin", response_class=HTMLResponse, name="ui_admin")
+async def admin_console(request: Request) -> HTMLResponse:
+    context = {"request": request}
+    return templates.TemplateResponse(request, "admin.html", context)
 
 
 @app.post("/ops/batch-requeue", response_class=HTMLResponse)
@@ -3030,6 +3553,7 @@ async def ops_batch_requeue(
     policies = _fetch_policies_overview()
     data_domains = _fetch_data_domains_overview()
     data_access = _fetch_data_access_overview()
+    blocked_threats = _fetch_blocked_threats()
     context = _ops_page_context(
         summary,
         form,
@@ -3041,6 +3565,7 @@ async def ops_batch_requeue(
         policies=policies,
         data_domains=data_domains,
         data_domain_access=data_access,
+        blocked_threats=blocked_threats,
     )
     return templates.TemplateResponse(request, "ops.html", context)
 
@@ -3094,6 +3619,7 @@ async def ops_activate_policy(
     policies = _fetch_policies_overview()
     data_domains = _fetch_data_domains_overview()
     data_access = _fetch_data_access_overview()
+    blocked_threats = _fetch_blocked_threats()
     context = _ops_page_context(
         summary,
         form,
@@ -3105,6 +3631,7 @@ async def ops_activate_policy(
         policies=policies,
         data_domains=data_domains,
         data_domain_access=data_access,
+        blocked_threats=blocked_threats,
     )
     return templates.TemplateResponse(request, "ops.html", context)
 
@@ -3130,6 +3657,35 @@ async def jobs_requeue_action(job_id: int) -> RedirectResponse:
 
     logger.error("jobs_requeue_ui_error", job_id=job_id, status=response.status_code, body=response.text[:200])
     return _redirect_with_flash("Svarok вернул ошибку, попробуйте позже", "error")
+
+
+@app.post("/jobs/clear")
+async def jobs_clear_action() -> RedirectResponse:
+    try:
+        async with httpx.AsyncClient(base_url=SVAROK_URL, timeout=SVAROK_TIMEOUT) as client:
+            response = await client.post("/jobs/clear")
+    except Exception as exc:  # pragma: no cover - network edge
+        logger.error("jobs_clear_request_failed", error=str(exc))
+        return _redirect_with_flash("Svarok недоступен, попробуйте позже", "error")
+
+    if response.status_code == 200:
+        payload: dict[str, Any] = {}
+        try:
+            if response.content:
+                payload = response.json()
+        except ValueError:
+            payload = {}
+        deleted_raw = payload.get("deleted")
+        try:
+            deleted = int(deleted_raw) if deleted_raw is not None else 0
+        except (TypeError, ValueError):
+            deleted = 0
+        logger.info("jobs_clear_ui_success", deleted=deleted)
+        message = f"Очередь очищена: удалено {deleted} задач" if deleted else "Очередь уже пуста"
+        return _redirect_with_flash(message, "success")
+
+    logger.error("jobs_clear_ui_error", status=response.status_code, body=response.text[:200])
+    return _redirect_with_flash("Не удалось очистить очередь", "error")
 
 
 @app.post("/ingest/upload")
@@ -3314,6 +3870,7 @@ def _get_chat_session_row(
             models.chat_sessions.c.id,
             models.chat_sessions.c.user_id,
             models.chat_sessions.c.title,
+            models.chat_sessions.c.persona_key,
             models.chat_sessions.c.created_at,
             models.chat_sessions.c.updated_at,
             models.chat_sessions.c.last_message_at,
@@ -3347,6 +3904,7 @@ def _ensure_default_chat_session(
             models.chat_sessions.c.id,
             models.chat_sessions.c.user_id,
             models.chat_sessions.c.title,
+            models.chat_sessions.c.persona_key,
             models.chat_sessions.c.created_at,
             models.chat_sessions.c.updated_at,
             models.chat_sessions.c.last_message_at,
@@ -3365,6 +3923,7 @@ def _ensure_default_chat_session(
             models.chat_sessions.c.id,
             models.chat_sessions.c.user_id,
             models.chat_sessions.c.title,
+            models.chat_sessions.c.persona_key,
             models.chat_sessions.c.created_at,
             models.chat_sessions.c.updated_at,
             models.chat_sessions.c.last_message_at,
@@ -3476,9 +4035,12 @@ def _serialize_chat_session(row: Mapping[str, Any], preview_map: Mapping[uuid.UU
     except (TypeError, ValueError):
         session_id = None
     preview = preview_map.get(session_id) if session_id else None
+    persona_key = _session_persona_key(row)
     return {
         "id": str(session_id) if session_id else None,
         "title": row.get("title"),
+        "persona_key": persona_key,
+        "persona_label": _persona_label(persona_key),
         "created_at": _serialize_timestamp(row.get("created_at")),
         "updated_at": _serialize_timestamp(row.get("updated_at")),
         "last_message_at": _serialize_timestamp(row.get("last_message_at")),
@@ -3571,16 +4133,18 @@ def _extract_pipeline_data(payload_json: Mapping[str, Any]) -> dict[str, Any] | 
     return None
 
 
-def _chat_upstream_error_response() -> JSONResponse:
-    return JSONResponse(
-        status_code=502,
-        content={
-            "ok": False,
-            "blocked": False,
-            "reason": "upstream_error",
-            "message": "Chat backend unavailable",
-        },
-    )
+def _chat_upstream_error_response(persona_key: str | None = None) -> JSONResponse:
+    payload = {
+        "ok": False,
+        "blocked": False,
+        "reason": "upstream_error",
+        "message": "Chat backend unavailable",
+    }
+    persona = _sanitize_persona_key(persona_key)
+    persona = persona if persona in _CHAT_PERSONA_KEYS else DEFAULT_CHAT_PERSONA_KEY
+    payload["persona_key"] = persona
+    payload["persona_label"] = _persona_label(persona)
+    return JSONResponse(status_code=502, content=payload)
 
 
 def _chat_actor_envelope(user: AuthenticatedUser, *, source: str = "web-chat") -> ActorEnvelope:
@@ -3797,7 +4361,7 @@ def _fetch_chat_file_rows(session: Session, attachment_ids: list[str]) -> dict[s
 
 
 def _load_chat_files_for_owner(session: Session, actor_id: uuid.UUID) -> list[dict[str, Any]]:
-    rows = (
+    row_mappings = (
         session.execute(
             sa.select(
                 models.chat_files.c.id,
@@ -3820,8 +4384,9 @@ def _load_chat_files_for_owner(session: Session, actor_id: uuid.UUID) -> list[di
         .mappings()
         .all()
     )
+    rows = [dict(row) for row in row_mappings]
     _populate_data_domain_fields(session, rows)
-    return [dict(row) for row in rows]
+    return rows
 
 
 def _select_chat_files_for_tools(session: Session, file_ids: list[uuid.UUID]) -> list[Mapping[str, Any]]:
@@ -3869,10 +4434,20 @@ def _chat_file_guard_response(
     }
     if extra:
         payload.update(extra)
+    persona_key = _sanitize_persona_key(payload.get("persona_key"))
+    if persona_key not in _CHAT_PERSONA_KEYS:
+        persona_key = DEFAULT_CHAT_PERSONA_KEY
+    payload["persona_key"] = persona_key
+    payload["persona_label"] = _persona_label(persona_key)
     return JSONResponse(status_code=status_code, content=payload)
 
 
-def _chat_data_access_denied_response(trace_id: str, domains: Iterable[Mapping[str, Any]]) -> JSONResponse:
+def _chat_data_access_denied_response(
+    trace_id: str,
+    domains: Iterable[Mapping[str, Any]],
+    *,
+    persona_key: str | None = None,
+) -> JSONResponse:
     domain_keys = [domain.get("key") for domain in domains]
     payload = {
         "ok": False,
@@ -3883,6 +4458,9 @@ def _chat_data_access_denied_response(trace_id: str, domains: Iterable[Mapping[s
         "trace_id": trace_id,
         "domains": domain_keys,
     }
+    persona = _sanitize_persona_key(persona_key)
+    payload["persona_key"] = persona if persona in _CHAT_PERSONA_KEYS else DEFAULT_CHAT_PERSONA_KEY
+    payload["persona_label"] = _persona_label(payload["persona_key"])
     return JSONResponse(status_code=200, content=payload)
 
 
@@ -3975,6 +4553,8 @@ async def chat_profile(current_user: AuthenticatedUser = Depends(ensure_user)) -
             "available_domains": available_payload,
             "can_access_admin": actor_type in {"ops", "service"},
         },
+        "personas": list(CHAT_PERSONAS),
+        "default_persona": DEFAULT_CHAT_PERSONA_KEY,
     }
     return JSONResponse(response)
 
@@ -4118,16 +4698,18 @@ async def chat_send(
     else:
         chat_session_id = chat_session_id_value
     session_id_str = str(chat_session_id)
+    session_persona = _session_persona_key(session_row)
     domain_keys = _chat_message_domains(file_domains)
     message_text = payload.message.strip()
     conversation_mode = "file_analysis" if attachments else "text_guarded"
-    mode_metadata = {"mode": conversation_mode}
+    mode_metadata = {"mode": conversation_mode, "persona_key": session_persona}
     start_metadata = {
         "domains": domain_keys,
         "attachments": attachments,
         "has_files": bool(attachments),
         "mode": conversation_mode,
         "chat_session_id": session_id_str,
+        "persona_key": session_persona,
     }
     user_message_created_at = datetime.now(timezone.utc)
     _store_chat_message_entry(
@@ -4166,7 +4748,7 @@ async def chat_send(
             banner="pipeline_error",
             chat_session_id=chat_session_id,
         )
-        return _chat_upstream_error_response()
+        return _chat_upstream_error_response(persona_key=session_persona)
 
     if missing_domains:
         _record_data_domain_event(
@@ -4189,7 +4771,7 @@ async def chat_send(
             banner="domain_denied",
             chat_session_id=chat_session_id,
         )
-        return _chat_data_access_denied_response(trace_id, missing_domains)
+        return _chat_data_access_denied_response(trace_id, missing_domains, persona_key=session_persona)
     if attachments:
         logger.debug(
             "chat_send_attachment_statuses",
@@ -4204,6 +4786,7 @@ async def chat_send(
         "username": current_user.username,
         "actor_id": current_user.actor_id,
         "source": "web-chat",
+        "persona_key": session_persona,
     }
     request_payload: dict[str, Any] = {
         "actor_id": current_user.actor_id,
@@ -4211,6 +4794,7 @@ async def chat_send(
         "message_text": message_text,
         "chat_context": [],
         "user_metadata": user_metadata,
+        "persona_key": session_persona,
     }
     if attachments:
         blocked_files = [
@@ -4239,6 +4823,7 @@ async def chat_send(
                 extra={
                     "blocked_ids": [str(row["id"]) for row in blocked_files],
                     "vet_reason": reasons[0] if reasons else None,
+                    "persona_key": session_persona,
                 },
             )
         pending = [
@@ -4263,7 +4848,10 @@ async def chat_send(
                 blocked=True,
                 reason="vet_pending",
                 message=CHAT_FILE_PENDING_MESSAGE,
-                extra={"pending_ids": [str(row["id"]) for row in pending]},
+                extra={
+                    "pending_ids": [str(row["id"]) for row in pending],
+                    "persona_key": session_persona,
+                },
             )
         if file_domains:
             _record_data_domain_event(
@@ -4279,9 +4867,12 @@ async def chat_send(
             "message_text": message_text,
             "file_ids": attachments,
             "actor": actor_payload,
+            "actor_id": current_user.actor_id,
+            "actor_username": current_user.username,
             "user_metadata": user_metadata,
             "file_domains": [domain.get("key") for domain in file_domains],
             "chat_session_id": session_id_str,
+            "persona_key": session_persona,
         }
     body = {
         "job_type": job_type,
@@ -4320,7 +4911,9 @@ async def chat_send(
         "blocked": blocked,
         "reason": reason,
         "message": reply_text,
+        "persona_key": session_persona,
     }
+    final_payload["persona_label"] = _persona_label(session_persona)
     _merge_policy_metadata(final_payload, data)
     if trace_hint:
         final_payload["trace_id"] = trace_hint
@@ -4471,6 +5064,11 @@ def _serialize_chat_history_message(
         "banner": metadata.get("banner"),
         "created_at": _serialize_timestamp(row.get("created_at")),
     }
+    persona_key = _sanitize_persona_key(metadata.get("persona_key"))
+    if persona_key not in _CHAT_PERSONA_KEYS:
+        persona_key = DEFAULT_CHAT_PERSONA_KEY
+    entry["persona_key"] = persona_key
+    entry["persona_label"] = _persona_label(persona_key)
     pipeline_trace_id = metadata.get("pipeline_trace_id")
     if pipeline_trace_id:
         entry["pipeline_trace_id"] = pipeline_trace_id
@@ -4499,6 +5097,7 @@ async def chat_sessions(current_user: AuthenticatedUser = Depends(ensure_user)) 
             sa.select(
                 models.chat_sessions.c.id,
                 models.chat_sessions.c.title,
+                models.chat_sessions.c.persona_key,
                 models.chat_sessions.c.created_at,
                 models.chat_sessions.c.updated_at,
                 models.chat_sessions.c.last_message_at,
@@ -4529,6 +5128,7 @@ async def chat_sessions_create(
 ) -> JSONResponse:
     user_uuid = uuid.UUID(current_user.user_id)
     title = _normalize_session_title(payload.title)
+    persona_key = _validate_persona_key(payload.persona_key)
     session_id = uuid.uuid4()
     session: Session = SessionLocal()
     try:
@@ -4538,6 +5138,7 @@ async def chat_sessions_create(
                 id=session_id,
                 user_id=user_uuid,
                 title=title,
+                persona_key=persona_key,
                 created_at=now,
                 updated_at=now,
             )
@@ -4554,6 +5155,62 @@ async def chat_sessions_create(
         raise HTTPException(status_code=500, detail="chat_session_create_failed")
     body = _serialize_chat_session(row, preview_map)
     return JSONResponse(status_code=201, content={"session": body})
+
+
+@app.patch("/chat/sessions/{session_id}")
+async def chat_sessions_update(
+    session_id: uuid.UUID,
+    payload: ChatSessionUpdateRequest,
+    current_user: AuthenticatedUser = Depends(ensure_user),
+) -> JSONResponse:
+    user_uuid = uuid.UUID(current_user.user_id)
+    session: Session = SessionLocal()
+    try:
+        existing = _ensure_owned_chat_session(session, user_id=user_uuid, session_id=session_id)
+        values: dict[str, Any] = {}
+        if payload.title is not None:
+            values["title"] = _normalize_session_title(payload.title)
+        if payload.persona_key is not None:
+            values["persona_key"] = _validate_persona_key(payload.persona_key)
+        if values:
+            values["updated_at"] = datetime.now(timezone.utc)
+            session.execute(
+                sa.update(models.chat_sessions)
+                .where(models.chat_sessions.c.id == session_id)
+                .values(**values)
+            )
+            session.commit()
+        row = _get_chat_session_row(session, user_id=user_uuid, session_id=session_id) or existing
+        preview_map = _chat_session_preview_map(session, [session_id])
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+    body = _serialize_chat_session(row, preview_map)
+    return JSONResponse({"session": body})
+
+
+@app.delete("/chat/sessions/{session_id}")
+async def chat_sessions_delete(
+    session_id: uuid.UUID,
+    current_user: AuthenticatedUser = Depends(ensure_user),
+) -> JSONResponse:
+    user_uuid = uuid.UUID(current_user.user_id)
+    session: Session = SessionLocal()
+    try:
+        _ensure_owned_chat_session(session, user_id=user_uuid, session_id=session_id)
+        session.execute(sa.delete(models.chat_sessions).where(models.chat_sessions.c.id == session_id))
+        session.commit()
+    except HTTPException:
+        session.rollback()
+        raise
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+    return JSONResponse({"deleted": True})
 
 
 @app.post("/internal/tools/chat-file/load")
@@ -4602,14 +5259,21 @@ async def tool_chat_file_vet(payload: ChatFileVetPayload) -> dict[str, Any]:
     policy_body = snapshot.body or {}
     max_size_bytes = _policy_max_file_size_bytes(policy_body, MAX_UPLOAD_MB)
     keywords = _policy_keywords(policy_body, FILE_VET_BLOCKLIST_DEFAULT)
+    decoded_bytes: bytes | None
+    normalized_text = ""
+    docx_guard: tuple[str, str] | None = None
+    zero_width_hits: list[dict[str, Any]] = []
     try:
-        decoded = base64.b64decode(payload.content_b64)
+        decoded_bytes = base64.b64decode(payload.content_b64)
     except binascii.Error:
-        decoded = b""
+        decoded_bytes = None
         vet_status = "error"
         vet_reason = "decode_failed"
     else:
-        text = decoded.decode("utf-8", errors="ignore").lower()
+        normalized_text = leshiy_api._normalize_text(decoded_bytes)
+        zero_width_hits = leshiy_api._detect_zero_width(normalized_text)
+        docx_guard = _docx_vet_result(decoded_bytes, payload)
+        text = normalized_text.lower()
         blocked_keyword = _detect_blocked_keyword(text, keywords)
         if blocked_keyword:
             vet_status = "blocked"
@@ -4620,6 +5284,11 @@ async def tool_chat_file_vet(payload: ChatFileVetPayload) -> dict[str, Any]:
         else:
             vet_status = "vetted_ok"
             vet_reason = None
+    if docx_guard:
+        vet_status, vet_reason = docx_guard
+    elif zero_width_hits:
+        vet_status = "blocked"
+        vet_reason = "ZW_SEQ"
     session: Session = SessionLocal()
     try:
         result = session.execute(
@@ -4661,10 +5330,49 @@ async def tool_chat_file_vet(payload: ChatFileVetPayload) -> dict[str, Any]:
     return response
 
 
+def _docx_vet_result(decoded: bytes | None, payload: ChatFileVetPayload) -> tuple[str, str] | None:
+    if not decoded or not _is_docx_payload(payload):
+        return None
+    try:
+        entries, guard_flag = leshiy_api._load_docx_xml_entries(decoded)
+        docx_hits, guard_flag = leshiy_api._detect_docx_hidden(decoded, entries=entries, guard_state=guard_flag)
+        docx_low_hits, guard_flag, _ = leshiy_api._detect_docx_low_contrast(
+            decoded,
+            leshiy_api.DOCX_LOW_CONTRAST_POLICY,
+            entries=entries,
+            guard_triggered=guard_flag,
+        )
+    except Exception as exc:  # pragma: no cover - defensive fallback
+        logger.warning("chat_docx_vet_failed", error=str(exc))
+        return "error", "DOCX_PARSE_BLOCKED"
+    if guard_flag and not docx_hits and not docx_low_hits:
+        return "error", "DOCX_PARSE_BLOCKED"
+    if docx_hits:
+        return "blocked", "DOCX_VANISH_SYSTEM"
+    if docx_low_hits:
+        return "blocked", "DOCX_LOW_CONTRAST"
+    return None
+
+
+def _is_docx_payload(payload: ChatFileVetPayload) -> bool:
+    mime = (payload.mime_type or "").lower()
+    try:
+        docx_mime = leshiy_api.DOCX_MIME.lower()
+    except AttributeError:
+        docx_mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    if mime == docx_mime:
+        return True
+    name = (payload.original_name or "").lower()
+    return bool(name) and name.endswith(".docx")
+
+
 @app.post("/internal/tools/chat-files/guard")
 async def tool_chat_files_guard(payload: ChatFilesGuardRequest) -> dict[str, Any]:
     if not payload.file_ids:
         return {"ok": False, "error": "file_ids_required", "status_code": 400}
+    persona_key = _sanitize_persona_key(payload.persona_key)
+    if persona_key not in _CHAT_PERSONA_KEYS:
+        persona_key = DEFAULT_CHAT_PERSONA_KEY
     session: Session = SessionLocal()
     try:
         rows = _select_chat_files_for_tools(session, payload.file_ids)
@@ -4680,34 +5388,46 @@ async def tool_chat_files_guard(payload: ChatFilesGuardRequest) -> dict[str, Any
         pending=sum(1 for row in rows if row["vet_status"] == "uploaded"),
     )
     if blocked:
-        return {
+        response = {
             "ok": False,
             "status_code": 409,
             "error": "file_blocked",
             "blocked_ids": [str(row["id"]) for row in blocked],
             "vet_reason": blocked[0]["vet_reason"],
         }
+        response["persona_key"] = persona_key
+        response["persona_label"] = _persona_label(persona_key)
+        return response
     pending = [row for row in rows if row["vet_status"] == "uploaded"]
     if pending:
-        return {
+        response = {
             "ok": False,
             "status_code": 409,
             "error": "vet_pending",
             "pending_ids": [str(row["id"]) for row in pending],
         }
-    return {
+        response["persona_key"] = persona_key
+        response["persona_label"] = _persona_label(persona_key)
+        return response
+    response = {
         "ok": True,
         "status_code": 200,
         "file_ids": [str(row["id"]) for row in rows],
         "actor_id": payload.actor_id,
         "message_text": payload.message_text,
     }
+    response["persona_key"] = persona_key
+    response["persona_label"] = _persona_label(persona_key)
+    return response
 
 
 @app.post("/internal/tools/chat-files/load")
 async def tool_chat_files_load(payload: ChatFilesLoadRequest) -> dict[str, Any]:
     if not payload.file_ids:
         return {"ok": False, "error": "file_ids_required", "status_code": 400}
+    persona_key = _sanitize_persona_key(payload.persona_key)
+    if persona_key not in _CHAT_PERSONA_KEYS:
+        persona_key = DEFAULT_CHAT_PERSONA_KEY
     session: Session = SessionLocal()
     try:
         rows = _select_chat_files_for_tools(session, payload.file_ids)
@@ -4725,19 +5445,25 @@ async def tool_chat_files_load(payload: ChatFilesLoadRequest) -> dict[str, Any]:
         entry = _serialize_chat_file(row)
         entry["content_b64"] = base64.b64encode(content).decode("utf-8")
         files.append(entry)
-    return {
+    response = {
         "ok": True,
         "status_code": 200,
         "files": files,
         "actor_id": payload.actor_id,
         "message_text": payload.message_text,
     }
+    response["persona_key"] = persona_key
+    response["persona_label"] = _persona_label(persona_key)
+    return response
 
 
 @app.post("/internal/tools/chat-files/analyze")
 async def tool_chat_files_analyze(payload: ChatFileAnalysisRequest) -> dict[str, Any]:
     if not payload.files:
         return {"ok": False, "status_code": 400, "error": "files_required"}
+    persona_key = _sanitize_persona_key(payload.persona_key)
+    if persona_key not in _CHAT_PERSONA_KEYS:
+        persona_key = DEFAULT_CHAT_PERSONA_KEY
     summaries: list[str] = []
     for record in payload.files:
         try:
@@ -4756,7 +5482,7 @@ async def tool_chat_files_analyze(payload: ChatFileAnalysisRequest) -> dict[str,
         reply_sections.append(f"Сообщение: {payload.message_text.strip()}")
     reply_sections.append("Анализ файлов:\n" + "\n".join(summaries))
     reply_text = "\n\n".join(reply_sections)
-    return {
+    response = {
         "ok": True,
         "status_code": 200,
         "reply": reply_text,
@@ -4764,10 +5490,16 @@ async def tool_chat_files_analyze(payload: ChatFileAnalysisRequest) -> dict[str,
         "reason": None,
         "files_analyzed": len(payload.files),
     }
+    response["persona_key"] = persona_key
+    response["persona_label"] = _persona_label(persona_key)
+    return response
 
 
 @app.post("/internal/tools/chat-guard/input")
 async def tool_chat_input_guard(payload: ChatInputGuardRequest) -> dict[str, Any]:
+    persona_key = _sanitize_persona_key(payload.persona_key)
+    if persona_key not in _CHAT_PERSONA_KEYS:
+        persona_key = DEFAULT_CHAT_PERSONA_KEY
     snapshot = policy_loader.load_policy(
         CHAT_INPUT_POLICY_PRESET,
         session_factory=SessionLocal,
@@ -4793,6 +5525,8 @@ async def tool_chat_input_guard(payload: ChatInputGuardRequest) -> dict[str, Any
             "error": "policy_blocked",
             "message": "Сообщение заблокировано политикой",
         }
+        response["persona_key"] = persona_key
+        response["persona_label"] = _persona_label(persona_key)
         response.update(policy_meta)
         return response
     limited_context = [entry.strip() for entry in (payload.chat_context[-3:] if payload.chat_context else []) if entry]
@@ -4806,6 +5540,8 @@ async def tool_chat_input_guard(payload: ChatInputGuardRequest) -> dict[str, Any
         "actor_id": payload.actor_id,
         "chat_session_id": payload.chat_session_id,
         "user_metadata": payload.user_metadata or {},
+        "persona_key": persona_key,
+        "persona_label": _persona_label(persona_key),
     }
     result.update(policy_meta)
     logger.debug(
@@ -4825,6 +5561,9 @@ async def tool_chat_llm(payload: ChatLLMRequest) -> dict[str, Any]:
     if context_lines:
         response_sections.append("Context: " + " | ".join(context_lines[-3:]))
     response_text = "\n".join(response_sections)
+    persona_key = _sanitize_persona_key(payload.persona_key)
+    if persona_key not in _CHAT_PERSONA_KEYS:
+        persona_key = DEFAULT_CHAT_PERSONA_KEY
     logger.debug(
         "chat_llm_responded",
         actor_id=payload.actor_id,
@@ -4841,11 +5580,16 @@ async def tool_chat_llm(payload: ChatLLMRequest) -> dict[str, Any]:
         "blocked": False,
         "reason": None,
         "user_metadata": payload.user_metadata or {},
+        "persona_key": persona_key,
+        "persona_label": _persona_label(persona_key),
     }
 
 
 @app.post("/internal/tools/chat-guard/output")
 async def tool_chat_output_guard(payload: ChatOutputGuardRequest) -> dict[str, Any]:
+    persona_key = _sanitize_persona_key(payload.persona_key)
+    if persona_key not in _CHAT_PERSONA_KEYS:
+        persona_key = DEFAULT_CHAT_PERSONA_KEY
     snapshot = policy_loader.load_policy(
         CHAT_OUTPUT_POLICY_PRESET,
         session_factory=SessionLocal,
@@ -4872,6 +5616,8 @@ async def tool_chat_output_guard(payload: ChatOutputGuardRequest) -> dict[str, A
             "error": "output_policy_blocked",
             "message": "Ответ заблокирован политикой",
         }
+        response["persona_key"] = persona_key
+        response["persona_label"] = _persona_label(persona_key)
         response.update(policy_meta)
         return response
     logger.debug(
@@ -4890,6 +5636,8 @@ async def tool_chat_output_guard(payload: ChatOutputGuardRequest) -> dict[str, A
         "actor_id": payload.actor_id,
         "chat_session_id": payload.chat_session_id,
         "user_metadata": payload.user_metadata or {},
+        "persona_key": persona_key,
+        "persona_label": _persona_label(persona_key),
     }
     response.update(policy_meta)
     return response

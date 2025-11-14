@@ -7,7 +7,7 @@ import pytest
 from services.gateway import api as gateway_api
 
 
-def _pipeline_request(message: str) -> dict[str, object]:
+def _pipeline_request(message: str, persona: str = "security_analyst") -> dict[str, object]:
     return {
         "trace_id": str(uuid.uuid4()),
         "tenant_id": gateway_api.CHAT_TENANT_ID,
@@ -17,6 +17,7 @@ def _pipeline_request(message: str) -> dict[str, object]:
             "message_text": message,
             "chat_context": ["контекст 1"],
             "user_metadata": {"username": "tester"},
+            "persona_key": persona,
         },
         "actor_id": gateway_api.CHAT_PIPELINE_ACTOR_ID,
     }
@@ -36,6 +37,7 @@ async def test_chat_guarded_pipeline_happy_path(toolgate_sync_client) -> None:
     final = body["final_output"]
     assert final["ok"] is True
     assert "дай краткий ответ" in final["final_text"]
+    assert final["persona_key"] == "security_analyst"
 
 
 @pytest.mark.asyncio

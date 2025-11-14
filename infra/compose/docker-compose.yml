@@ -38,6 +38,8 @@ services:
       FILE_VET_POLICY_PRESET: ${FILE_VET_POLICY_PRESET:-file_vet_default}
     ports:
       - "${GATEWAY_PORT:-8000}:80"
+    volumes:
+      - ../../data:/app/data
     depends_on:
       - postgres
       - leshiy

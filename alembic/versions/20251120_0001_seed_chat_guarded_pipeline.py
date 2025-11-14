@@ -22,7 +22,7 @@ CHAT_TEXT_TOOLS = [
     {
         "name": "chat_input_guard",
         "description": "Validates and normalizes chat prompts",
-        "endpoint_url": "http://gateway:8080/internal/tools/chat-guard/input",
+        "endpoint_url": "http://gateway/internal/tools/chat-guard/input",
         "http_method": "POST",
         "request_schema": {
             "type": "object",
@@ -43,7 +43,7 @@ CHAT_TEXT_TOOLS = [
     {
         "name": "chat_llm",
         "description": "LLM-backed response generator for chat",
-        "endpoint_url": "http://gateway:8080/internal/tools/chat-guard/llm",
+        "endpoint_url": "http://gateway/internal/tools/chat-guard/llm",
         "http_method": "POST",
         "request_schema": {
             "type": "object",
@@ -64,7 +64,7 @@ CHAT_TEXT_TOOLS = [
     {
         "name": "chat_output_guard",
         "description": "Guards LLM responses before returning to the user",
-        "endpoint_url": "http://gateway:8080/internal/tools/chat-guard/output",
+        "endpoint_url": "http://gateway/internal/tools/chat-guard/output",
         "http_method": "POST",
         "request_schema": {
             "type": "object",
