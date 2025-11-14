@@ -92,7 +92,7 @@ async def test_chat_sessions_create_denies_persona_without_access(
 
 
 @pytest.mark.asyncio
-async def test_chat_sessions_create_requires_allowed_default_persona(
+async def test_chat_sessions_create_falls_back_to_allowed_persona(
     gateway_client,
     user_factory,
     persona_access_factory,
@@ -107,10 +107,10 @@ async def test_chat_sessions_create_requires_allowed_default_persona(
         json={"title": "Default persona"},
     )
 
-    assert response.status_code == 403
-    payload = response.json()
-    assert payload["error"] == gateway_api.PERSONA_ACCESS_DENIED_REASON
-    assert payload["persona_key"] == gateway_api.DEFAULT_CHAT_PERSONA_KEY
+    assert response.status_code == 201
+    session_body = response.json()["session"]
+    assert session_body["persona_key"] == "security_analyst"
+    assert "безопас" in session_body["persona_label"].lower()
 
 
 @pytest.mark.asyncio

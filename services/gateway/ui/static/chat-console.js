@@ -312,11 +312,14 @@ function resolveDefaultDomainKey() {
 }
 
 async function refreshConsole() {
-    await Promise.all([loadProfile(), initializeSessions()]).catch((error) => {
+    try {
+        await loadProfile();
+        await initializeSessions();
+    } catch (error) {
         addBanner("error", "Сессия недействительна", error.message || "Повторите вход");
         clearToken();
         showLogin();
-    });
+    }
 }
 
 async function loadProfile() {

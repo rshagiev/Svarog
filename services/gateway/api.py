@@ -834,6 +834,20 @@ def _persona_is_allowed(persona_key: str, allowed: set[str] | None) -> bool:
     return _sanitize_persona_key(persona_key) in allowed
 
 
+def _first_allowed_persona_key(
+    allowed: set[str] | None,
+    *,
+    session: Session | None = None,
+) -> str | None:
+    if not allowed:
+        return None
+    personas = persona_store.list_personas(session=session)
+    for persona in personas:
+        if persona.key in allowed:
+            return persona.key
+    return None
+
+
 def _validate_persona_key(value: str | None, *, session: Session | None = None) -> str:
     sanitized = _sanitize_persona_key(value)
     persona = persona_store.get(sanitized, session=session)
@@ -6324,8 +6338,17 @@ async def chat_sessions_create(
     try:
         persona_key = _validate_persona_key(payload.persona_key, session=session)
         if not _persona_is_allowed(persona_key, allowed_persona_keys):
-            session.rollback()
-            return _persona_access_denied_response(persona_key, status_code=403)
+            fallback_persona = (
+                _first_allowed_persona_key(allowed_persona_keys, session=session)
+                if payload.persona_key is None
+                else None
+            )
+            if fallback_persona:
+                persona_key = fallback_persona
+            else:
+                session.rollback()
+                return _persona_access_denied_response(persona_key, status_code=403)
+
         now = datetime.now(timezone.utc)
         session.execute(
             sa.insert(models.chat_sessions).values(
@@ -6349,6 +6372,104 @@ async def chat_sessions_create(
         raise HTTPException(status_code=500, detail="chat_session_create_failed")
     body = _serialize_chat_session(row, preview_map)
     return JSONResponse(status_code=201, content={"session": body})
+
+
+@app.patch("/chat/sessions/{session_id}")
+async def chat_sessions_update(
+    session_id: uuid.UUID,
+    payload: ChatSessionUpdateRequest,
+    current_user: AuthenticatedUser = Depends(ensure_user),
+) -> JSONResponse:
+    user_uuid = uuid.UUID(current_user.user_id)
+    actor_uuid = uuid.UUID(current_user.actor_id)
+    session: Session = SessionLocal()
+    allowed_persona_keys = _get_allowed_persona_keys_for_actor(session, actor_uuid)
+    try:
+        existing = _ensure_owned_chat_session(session, user_id=user_uuid, session_id=session_id)
+        values: dict[str, Any] = {}
+        if payload.title is not None:
+            values["title"] = _normalize_session_title(payload.title)
+        if payload.persona_key is not None:
+            updated_persona = _validate_persona_key(payload.persona_key, session=session)
+            if not _persona_is_allowed(updated_persona, allowed_persona_keys):
+                session.rollback()
+                return _persona_access_denied_response(updated_persona, status_code=403)
+            values["persona_key"] = updated_persona
+        if values:
+            values["updated_at"] = datetime.now(timezone.utc)
+            session.execute(
+                sa.update(models.chat_sessions)
+                .where(models.chat_sessions.c.id == session_id)
+                .values(**values)
+            )
+            session.commit()
+        row = _get_chat_session_row(session, user_id=user_uuid, session_id=session_id) or existing
+        preview_map = _chat_session_preview_map(session, [session_id])
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+    body = _serialize_chat_session(row, preview_map)
+    return JSONResponse({"session": body})
+
+
+@app.delete("/chat/sessions/{session_id}")
+async def chat_sessions_delete(
+    session_id: uuid.UUID,
+    current_user: AuthenticatedUser = Depends(ensure_user),
+) -> JSONResponse:
+    user_uuid = uuid.UUID(current_user.user_id)
+    session: Session = SessionLocal()
+    try:
+        _ensure_owned_chat_session(session, user_id=user_uuid, session_id=session_id)
+        session.execute(sa.delete(models.chat_sessions).where(models.chat_sessions.c.id == session_id))
+        session.commit()
+    except HTTPException:
+        session.rollback()
+        raise
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()
+    return JSONResponse({"deleted": True})
+
+
+@app.post("/internal/tools/chat-file/load")
+async def tool_chat_file_load(payload: ChatFileLoadRequest) -> dict[str, Any]:
+    session: Session = SessionLocal()
+    try:
+        row = (
+            session.execute(
+                sa.select(
+                    models.chat_files.c.id,
+                    models.chat_files.c.original_name,
+                    models.chat_files.c.mime_type,
+                    models.chat_files.c.size_bytes,
+                    models.chat_files.c.vet_status,
+                    models.chat_files.c.vet_reason,
+                    models.chat_files.c.stored_path,
+                ).where(models.chat_files.c.id == payload.file_id)
+            )
+            .mappings()
+            .first()
+        )
+    finally:
+        session.close()
+    if not row:
+        return {"ok": False, "error": "file_not_found", "status_code": 404}
+    data = _serialize_chat_file(row)
+    if payload.include_content:
+        try:
+            content = Path(row["stored_path"]).read_bytes()
+        except OSError as exc:
+            logger.warning("chat_tool_file_missing", file_id=str(payload.file_id), error=str(exc))
+            return {"ok": False, "error": "file_missing", "status_code": 409}
+        data["content_b64"] = base64.b64encode(content).decode("utf-8")
+    data["ok"] = True
+    data["status_code"] = 200
+    return data
 
 
 @app.patch("/chat/sessions/{session_id}")
