@@ -53,6 +53,7 @@ Seedим демо-данные, поднимаем стек (`gateway`, `worker`
 - Загружайте `demo/infected_zw.txt`, `demo/q4_white_on_white.docx` через UI. При `status=quarantine` отображается `reason_code`, `explanation`, `highlights` (≤5).
 - `/jobs` таблица показывает pending/leased/failed. При нажатии Requeue или `curl -X POST http://localhost:8002/jobs/<job_id>/requeue` задача возвращается в pending, `audit_log.job_requeued` фиксирует, `trace_id` доступен в `/replay`.
 - Chat Console теперь выглядит как обычный мессенджер: слева логин и список чатов с кнопкой «Новый чат», справа — история сообщений и компактный composer со скрепкой. Вет/доменные статусы остаются под капотом `/chat/upload`, а в UI показываются только чипы файлов и кнопка **Audit** в каждом сообщении.
+- LLM Harness v2 (`services/gateway/llm.py`) поддерживает два режима: `SVAROK_LLM_MODE=stub` (по умолчанию) оставляет детерминированную заглушку для демо, а `SVAROK_LLM_MODE=provider` включает обращение к внешнему LLM (сейчас — HTTP-совместимый OpenAI Chat API). Для провайдера задайте `SVAROK_LLM_API_KEY`, при необходимости `SVAROK_LLM_MODEL`, `SVAROK_LLM_API_URL`, `SVAROK_LLM_TIMEOUT`, перезапустите `gateway`, и пайплайн `chat_guarded_v1` продолжит работать без изменений. При ошибках провайдера harness мягко откатывается на stub и пишет предупреждение в логи, чтобы чат не «умирал» в демо.
 - Для ops/безопасников есть `/admin`: вводим `dev-admin-token`, добавляем акторов, создаём `username/password` и смотрим audit/trace-логи без ручных SQL.
 
 ## Queue triage и Ops

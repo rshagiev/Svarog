@@ -115,6 +115,82 @@ async def test_ops_page_renders_summary(gateway_client, svarok_stub, monkeypatch
     assert "enabled" in response.text
 
 
+def test_summarize_actor_domains_handles_duplicates():
+    rows = [
+        {"actor_id": "actor-1", "actor_display_name": "Demo", "actor_type": "human", "data_domain_key": "generic"},
+        {"actor_id": "actor-1", "actor_display_name": "Demo", "actor_type": "human", "data_domain_key": "accounting"},
+        {"actor_id": None, "data_domain_key": "ignored"},
+    ]
+
+    summary = gateway_api._summarize_actor_domains(rows)
+
+    assert len(summary) == 1
+    assert summary[0]["actor_id"] == "actor-1"
+    assert set(summary[0]["domains"]) == {"generic", "accounting"}
+
+
+def test_ops_page_context_includes_llm_mode():
+    context = gateway_api._ops_page_context(
+        summary={"counts": {}},
+        form={"tenant": "demo"},
+        pipelines=[],
+        job_routes=[],
+        policies=[],
+        data_domains=[],
+        data_domain_access=[],
+        blocked_threats=[],
+        llm_mode="provider",
+    )
+
+    assert context["summary"] == {"counts": {}}
+    assert context["form"]["tenant"] == "demo"
+    assert context["llm_mode"] == "provider"
+
+
+def test_event_data_payload_truncates_examples():
+    payload = {"examples": list(range(10)), "value": 42}
+
+    result = gateway_api._event_data_payload(payload)
+
+    assert result["examples"] == [0, 1, 2, 3, 4]
+    assert result["value"] == 42
+
+
+def test_ops_headers_include_tokens(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(gateway_api, "ADMIN_TOKEN", "admin-test")
+    monkeypatch.setattr(gateway_api, "OPS_ACTOR_ID", "ops-actor")
+
+    headers = gateway_api._ops_headers()
+
+    assert headers["X-Admin-Token"] == "admin-test"
+    assert headers["X-Ops-Actor"] == "ops-actor"
+
+
+@pytest.mark.asyncio
+async def test_ops_page_shows_llm_status_block(
+    gateway_client,
+    svarok_stub,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setenv("SVAROK_LLM_MODE", "provider")
+    summary_payload = {
+        "counts": {"pending": 1, "leased": 0, "failed": 0, "failed_poison": 0, "completed": 2},
+        "queue_depth_total": 1,
+        "oldest_pending_age_seconds": 5,
+        "top_tenants": [],
+        "tenant": None,
+    }
+    svarok_stub.enqueue("GET", "/ops/queue", StubResponse(payload=summary_payload))
+
+    response = await gateway_client.get("/ops")
+
+    assert response.status_code == 200, response.text
+    assert "LLM режим" in response.text
+    assert "подключена реальная модель" in response.text
+    assert "Проверить LLM" in response.text
+    assert "/admin/llm/health" in response.text
+
+
 @pytest.mark.asyncio
 async def test_ops_page_supports_tenant_query(gateway_client, svarok_stub):
     summary_payload = {

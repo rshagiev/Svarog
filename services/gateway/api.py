@@ -60,6 +60,12 @@ from .ingest import (
     ingest_document,
     limit_highlights,
 )
+from services.gateway.llm import (
+    ChatLLMMessage as HarnessChatLLMMessage,
+    ChatLLMRequest as HarnessChatLLMRequest,
+    LLMMode,
+    run_chat_llm,
+)
 
 app = FastAPI(title="Svarok Gateway", version="0.1.0")
 logger = get_logger("gateway")
@@ -352,6 +358,13 @@ def _ops_headers() -> dict[str, str]:
     if actor:
         headers["X-Ops-Actor"] = actor
     return headers
+
+
+def _get_llm_mode_from_env() -> str:
+    raw = (os.getenv("SVAROK_LLM_MODE") or "").strip().lower()
+    if raw == LLMMode.PROVIDER.value:
+        return LLMMode.PROVIDER.value
+    return LLMMode.STUB.value
 
 
 def _ops_form_defaults() -> dict[str, Any]:
@@ -1884,6 +1897,7 @@ def _ops_page_context(
     data_domains: list[dict[str, Any]] | None = None,
     data_domain_access: list[dict[str, Any]] | None = None,
     blocked_threats: list[dict[str, Any]] | None = None,
+    llm_mode: str | None = None,
 ) -> dict[str, Any]:
     return {
         "summary": summary,
@@ -1900,6 +1914,7 @@ def _ops_page_context(
         "data_domain_access": data_domain_access or [],
         "data_domain_access_summary": _summarize_actor_domains(data_domain_access or []),
         "blocked_threats": blocked_threats or [],
+        "llm_mode": llm_mode or _get_llm_mode_from_env(),
     }
 
 
@@ -3345,6 +3360,32 @@ async def admin_health(request: Request):
     return _admin_ok(db="up", tools_count=tools_count)
 
 
+@app.get("/admin/llm/health")
+async def admin_llm_health(request: Request) -> dict[str, Any]:
+    ensure_admin(request)
+    llm_request = HarnessChatLLMRequest(
+        persona_key="generic",
+        messages=[HarnessChatLLMMessage(role="user", content="LLM health-check ping")],
+        trace_id="llm_health_check",
+        actor_id=_admin_actor(request),
+    )
+    response = run_chat_llm(llm_request)
+    raw_mode = response.llm_mode.value if isinstance(response.llm_mode, LLMMode) else str(response.llm_mode or "")
+    normalized_mode = raw_mode if raw_mode in (LLMMode.STUB.value, LLMMode.PROVIDER.value) else LLMMode.STUB.value
+    payload: dict[str, Any] = {
+        "mode": normalized_mode,
+        "ok": response.ok,
+        "provider_ok": bool(response.provider_used and response.ok),
+        "used_fallback": bool(response.used_fallback),
+        "snippet": (response.content or "")[:80],
+    }
+    if response.error:
+        payload["error"] = response.error
+    if response.provider_error:
+        payload["provider_error"] = response.provider_error
+    return payload
+
+
 @app.get("/health", response_model=HealthResponse)
 async def health() -> HealthResponse:  # pragma: no cover - trivial
     return HealthResponse()
@@ -3488,6 +3529,7 @@ async def ops_page(request: Request) -> HTMLResponse:
     data_domains = _fetch_data_domains_overview()
     data_access = _fetch_data_access_overview()
     blocked_threats = _fetch_blocked_threats()
+    llm_mode = _get_llm_mode_from_env()
     context = _ops_page_context(
         summary,
         form,
@@ -3497,6 +3539,7 @@ async def ops_page(request: Request) -> HTMLResponse:
         data_domains=data_domains,
         data_domain_access=data_access,
         blocked_threats=blocked_threats,
+        llm_mode=llm_mode,
     )
     return templates.TemplateResponse(request, "ops.html", context)
 
@@ -3554,6 +3597,7 @@ async def ops_batch_requeue(
     data_domains = _fetch_data_domains_overview()
     data_access = _fetch_data_access_overview()
     blocked_threats = _fetch_blocked_threats()
+    llm_mode = _get_llm_mode_from_env()
     context = _ops_page_context(
         summary,
         form,
@@ -3566,6 +3610,7 @@ async def ops_batch_requeue(
         data_domains=data_domains,
         data_domain_access=data_access,
         blocked_threats=blocked_threats,
+        llm_mode=llm_mode,
     )
     return templates.TemplateResponse(request, "ops.html", context)
 
@@ -3620,6 +3665,7 @@ async def ops_activate_policy(
     data_domains = _fetch_data_domains_overview()
     data_access = _fetch_data_access_overview()
     blocked_threats = _fetch_blocked_threats()
+    llm_mode = _get_llm_mode_from_env()
     context = _ops_page_context(
         summary,
         form,
@@ -3632,6 +3678,7 @@ async def ops_activate_policy(
         data_domains=data_domains,
         data_domain_access=data_access,
         blocked_threats=blocked_threats,
+        llm_mode=llm_mode,
     )
     return templates.TemplateResponse(request, "ops.html", context)
 
@@ -5554,25 +5601,58 @@ async def tool_chat_input_guard(payload: ChatInputGuardRequest) -> dict[str, Any
 
 
 @app.post("/internal/tools/chat-guard/llm")
-async def tool_chat_llm(payload: ChatLLMRequest) -> dict[str, Any]:
+async def tool_chat_llm(request: Request, payload: ChatLLMRequest) -> dict[str, Any]:
+    trace_id = request.headers.get("X-Trace-Id")
     sanitized_prompt = _truncate_chat_text(payload.message_text)
     context_lines = [entry.strip() for entry in payload.chat_context if entry.strip()]
-    response_sections: list[str] = [f"Echo: {sanitized_prompt}"]
-    if context_lines:
-        response_sections.append("Context: " + " | ".join(context_lines[-3:]))
-    response_text = "\n".join(response_sections)
     persona_key = _sanitize_persona_key(payload.persona_key)
     if persona_key not in _CHAT_PERSONA_KEYS:
         persona_key = DEFAULT_CHAT_PERSONA_KEY
+    harness_request = HarnessChatLLMRequest(
+        persona_key=persona_key or "generic",
+        messages=[HarnessChatLLMMessage(role="user", content=sanitized_prompt)],
+        trace_id=trace_id,
+        chat_session_id=payload.chat_session_id,
+        actor_id=payload.actor_id,
+    )
+    harness_response = run_chat_llm(harness_request)
+    if not harness_response.ok:
+        error_reason = harness_response.error or "LLM временно недоступна. Обратитесь к администратору."
+        logger.warning(
+            "chat_llm_response_error",
+            actor_id=payload.actor_id,
+            chat_session_id=payload.chat_session_id,
+            trace_id=trace_id,
+            reason=error_reason,
+        )
+        return {
+            "ok": False,
+            "status_code": 200,
+            "blocked": False,
+            "reason": error_reason,
+            "error": error_reason,
+            "answer": error_reason,
+            "response_text": error_reason,
+            "actor_id": payload.actor_id,
+            "chat_session_id": payload.chat_session_id,
+            "chat_context": context_lines[-3:],
+            "user_metadata": payload.user_metadata or {},
+            "persona_key": persona_key,
+            "persona_label": _persona_label(persona_key),
+        }
+    response_text = harness_response.content
     logger.debug(
         "chat_llm_responded",
         actor_id=payload.actor_id,
         chat_session_id=payload.chat_session_id,
         prompt_len=len(sanitized_prompt),
+        trace_id=trace_id,
+        persona_key=persona_key,
     )
     return {
         "ok": True,
         "status_code": 200,
+        "answer": response_text,
         "response_text": response_text,
         "actor_id": payload.actor_id,
         "chat_session_id": payload.chat_session_id,

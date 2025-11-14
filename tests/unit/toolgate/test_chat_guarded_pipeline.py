@@ -7,6 +7,11 @@ import pytest
 from services.gateway import api as gateway_api
 
 
+@pytest.fixture(autouse=True)
+def _force_stub_llm(monkeypatch):
+    monkeypatch.setenv("SVAROK_LLM_MODE", "stub")
+
+
 def _pipeline_request(message: str, persona: str = "security_analyst") -> dict[str, object]:
     return {
         "trace_id": str(uuid.uuid4()),
@@ -36,6 +41,8 @@ async def test_chat_guarded_pipeline_happy_path(toolgate_sync_client) -> None:
     assert body["ok"] is True
     final = body["final_output"]
     assert final["ok"] is True
+    assert final["final_text"]
+    assert final["final_text"].startswith("[")
     assert "дай краткий ответ" in final["final_text"]
     assert final["persona_key"] == "security_analyst"
 

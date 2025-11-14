@@ -1,7 +1,7 @@
 ================================================================================
 PROJECT CONTEXT: Svarok G1 • PG-first ingestion & detections platform
 ================================================================================
-Dump created (UTC): 2025-11-13T19:24:20Z
+Dump created (UTC): 2025-11-14T12:07:39Z
 Mode: architectural
 Docs: excluded
 
@@ -13,7 +13,7 @@ Top-level directories (files count):
   demo: 7
   infra: 2
   .pytest_cache: 6
-  tests: 139
+  tests: 162
   docs: 45
   .dev: 1
   afqk: 1
@@ -21,19 +21,19 @@ Top-level directories (files count):
   configs: 8
   scripts: 25
   .github: 2
-  alembic: 48
-  data: 0
-  services: 97
+  alembic: 58
+  data: 49
+  services: 102
 
 Ingestion stack summary:
   services/: 15 modules
   scripts/*.py: 12
-  tests/test_*.py: 64
+  tests/test_*.py: 75
 
 Git meta:
   branch: main
-  head:   58f18ba8be0eec766a44822078a398d38248d364
-  tag/desc: 58f18ba
+  head:   8f1ed12043bf778423eacd342d892da902dc7972
+  tag/desc: 8f1ed12
   status:
     ## main
      M SVAROK_DUMP.txt
@@ -138,6 +138,11 @@ Alembic:
     20251120_0002_seed_chat_message_route.py
     20251121_0001_policies_and_versions.py
     20251121_0002_seed_default_policies.py
+    20251122_0001_data_domains_and_access.py
+    20251123_0001_chat_console_persistence.py
+    20251124_0001_chat_sessions.py
+    20251125_0001_chat_session_personas.py
+    20251126_0001_fix_gateway_tool_endpoints.py
     __pycache__
 
   Revision graph (revision <- down_revision):
@@ -154,7 +159,7 @@ STAGE=local
 SVAROK_PORT=8081
 
 Infra & tooling overview:
-  docker-compose: infra/compose/docker-compose.yml (size=4482 bytes)
+  docker-compose: infra/compose/docker-compose.yml (size=4524 bytes)
   makefile targets tracked in Makefile (size=3634 bytes)
   alembic.ini present (size=606 bytes)
   scripts/*.sh:
@@ -223,15 +228,15 @@ Make targets:
 
 Service matrix:
   dozor        | py:   3 | sloc:    19 | related tests:  0
-  gateway      | py:   4 | sloc:  4222 | related tests:  1
+  gateway      | py:   4 | sloc:  6569 | related tests:  1
   klyuchnik    | py:   3 | sloc:    19 | related tests:  0
   leshiy       | py:   4 | sloc:  1031 | related tests:  0
-  lib          | py:   8 | sloc:   667 | related tests:  0
+  lib          | py:   9 | sloc:   720 | related tests:  0
   malinovka    | py:   3 | sloc:    19 | related tests:  0
   mara         | py:   3 | sloc:    19 | related tests:  0
   privratnik   | py:   3 | sloc:    19 | related tests:  0
   sokol        | py:   3 | sloc:    19 | related tests:  0
-  svarok       | py:   4 | sloc:  1146 | related tests:  1
+  svarok       | py:   4 | sloc:  1177 | related tests:  1
   test_echo    | py:   2 | sloc:    23 | related tests:  1
   toolgate     | py:   2 | sloc:  1447 | related tests:  4
   worker       | py:   2 | sloc:   688 | related tests:  5
@@ -250,9 +255,12 @@ Detection & policy surface:
   Detector modules:
 
 Test suites overview:
-  total python tests: 64
+  total python tests: 75
   tests/e2e:
+    tests/e2e/test_chat_console_flow.py
+    tests/e2e/test_chat_console_sessions_backend_flow.py
     tests/e2e/test_chat_file_analysis_flow.py
+    tests/e2e/test_chat_file_domain_access_flow.py
     tests/e2e/test_chat_file_vet_flow.py
     tests/e2e/test_chat_flow.py
     tests/e2e/test_chat_text_guarded_flow.py
@@ -272,16 +280,23 @@ Test suites overview:
     tests/unit/gateway/conftest.py
     tests/unit/gateway/svarok_stub.py
     tests/unit/gateway/test_admin_actors.py
+    tests/unit/gateway/test_admin_data_domains.py
     tests/unit/gateway/test_admin_job_routes.py
     tests/unit/gateway/test_admin_pipelines.py
     tests/unit/gateway/test_admin_policies.py
     tests/unit/gateway/test_admin_tool_permissions.py
+    tests/unit/gateway/test_admin_ui_console.py
+    tests/unit/gateway/test_admin_users.py
     tests/unit/gateway/test_api_helpers.py
     tests/unit/gateway/test_api_ingest_errors.py
+    tests/unit/gateway/test_api_validators.py
     tests/unit/gateway/test_auth.py
+    tests/unit/gateway/test_chat_file_vet.py
     tests/unit/gateway/test_chat_guards.py
+    tests/unit/gateway/test_chat_history_api.py
     tests/unit/gateway/test_chat_send.py
-    tests/unit/gateway/test_chat_ui.py
+    tests/unit/gateway/test_chat_sessions_api.py
+    tests/unit/gateway/test_chat_ui_console.py
     tests/unit/gateway/test_chat_upload.py
     tests/unit/gateway/test_ingest_helper.py
     tests/unit/gateway/test_status_rate_limit.py
@@ -294,6 +309,7 @@ Test suites overview:
     tests/unit/leshiy/test_policies_module.py
     tests/unit/leshiy/test_policies.py
     tests/unit/leshiy/test_zero_width_rules.py
+    tests/unit/lib/test_bcrypt_compat.py
     tests/unit/lib/test_queue_metrics.py
     tests/unit/migrations/test_jobs_tenant_trace_migration.py
     tests/unit/migrations/test_toolgate_registry_migration.py
@@ -690,7 +706,7 @@ PG-first монорепозиторий Сварок. Мини-стек: Python 
 | `TOOLGATE_TOKEN` | сервисный токен для `X-Service-Token` при вызове TOOL-GATE | `dev-toolgate` |
 | `SVAROK_AUTH_SECRET` | секрет для подписи пользовательских токенов (`/auth/login`) | `dev-auth-secret` |
 | `SVAROK_AUTH_TOKEN_TTL` | срок жизни bearer-токена в секундах | `86400` |
-| `CHAT_UPLOAD_DIR` | директория, куда gateway складывает вложения из `/chat/upload` | `./data/chat_uploads` |
+| `CHAT_UPLOAD_DIR` | директория, куда gateway складывает вложения из `/chat/upload` | `./data/chat_uploads` (в docker dev-моде `./data` проброшена в контейнер, поэтому `mkdir -p data/chat_uploads` делаем один раз) |
 | `CHAT_TENANT_ID` | tenant_id, который передаётся в job `chat_message` | `demo` |
 | `CHAT_JOB_TYPE` | job_type для вызова TOOL-GATE из `/chat/send` | `chat_message` |
 | `GATEWAY_TOOLGATE_TIMEOUT` | таймаут HTTP-вызова TOOL-GATE в секундах | `10` |
@@ -753,6 +769,7 @@ curl -H "X-Admin-Token: dev-admin" \
   3. Выполните `POST /auth/login` с `{ "username": "...", "password": "..." }`.
   4. В ответ придёт `{ "ok": true, "access_token": "...", "token_type": "bearer" }`.
   5. Все пользовательские запросы отправляются с заголовком `Authorization: Bearer <token>`.
+- Web-консоль `/admin` закрывает те же операции через UI: введите `X-Admin-Token` (по умолчанию `dev-admin-token`), создайте актор, выпустите связанного user’а и посмотрите свежие события в аудит-логе или trace replay без похода в БД/psql. Там же теперь можно удалять пользователей и мгновенно сбрасывать пароль (PATCH `/admin/users/{id}`) без ручных curl-запросов.
 
 Пример:
 
@@ -765,6 +782,8 @@ curl -X POST http://localhost:8000/auth/login \
 ## Чат-демо поверх TOOL-GATE
 
 - Web UI `/chat` использует тот же bearer-токен, что и API. Без токена ручка возвращает `401`.
+- Обновлённая Chat Console ведёт себя как обычный мессенджер: слева логин и список сессий, справа — история сообщений и поле ввода со скрепкой. Вся vet/policy-логика по-прежнему выполняется на бекенде.
+- В колонке «Мои чаты» можно не только создавать новые диалоги, но и удалять те, что больше не нужны — UI сразу обновляет историю и активный тред.
 - `POST /chat/upload` сохраняет файл в `CHAT_UPLOAD_DIR`, создаёт запись в `chat_files` и сразу ставит задачу `chat_file_vet` (pipeline `file_vet_v1`). Пока vet не завершён, статус `vet_status=uploaded`.
 - Статусы `chat_files`:
   - `uploaded` — файл ожидает пайплайна vetting.
@@ -817,9 +836,6 @@ curl -X POST http://localhost:8000/auth/login \
 - Core API расширен маршрутами `GET /jobs/stats`, `GET /jobs/recent` и `POST /jobs/{job_id}/requeue` (Svarok). `kpi_jobs_realtime` отображает queued/leased/failed и лаг старейшего pending.
 - В UI (`/` → «Очередь», `/jobs`) выводятся KPI очереди и две таблицы («Failed», «Pending») с живым `run_at/attempts/fail_reason`. Каждая строка содержит кнопку «Requeue», которая вызывает Svarok и показывает флэш-статус.
 - `/jobs` дружелюбно обрабатывает 409/5xx: сообщение вверху страницы, ссылка возвращает на страницу очереди.
-- Ручной requeue обнуляет попытки, сбрасывает lease/worker/fail_reason и создаёт аудит `job_requeued` (actor=`ui`, obj_type=`job`).
-- Страница `/ops` в Gateway проксирует Ops API (`/ops/queue`, `/ops/jobs/requeue-failed`, `/ops/doc/<doc_id>/download`): топ-арендаторы, Dry-run → Apply батчевого requeue и кнопка скачивания карантинных документов.
-- Для глубокого triage используйте Ops API (`/ops/queue`, `/ops/job/{id}/requeue`, `/ops/jobs/requeue-failed`) — подробности в разделе Backpressure & Ops и runbook `docs/runbooks/backpressure_triage.md`.
 
 [TRUNCATED TO 160 LINES]
 
@@ -881,6 +897,8 @@ Seedим демо-данные, поднимаем стек (`gateway`, `worker`
 - `make demo-ui` открывает `http://localhost:8000/` с KPI и списком последних документов (status, reason_code, risk_score, trace_id).
 - Загружайте `demo/infected_zw.txt`, `demo/q4_white_on_white.docx` через UI. При `status=quarantine` отображается `reason_code`, `explanation`, `highlights` (≤5).
 - `/jobs` таблица показывает pending/leased/failed. При нажатии Requeue или `curl -X POST http://localhost:8002/jobs/<job_id>/requeue` задача возвращается в pending, `audit_log.job_requeued` фиксирует, `trace_id` доступен в `/replay`.
+- Chat Console теперь выглядит как обычный мессенджер: слева логин и список чатов с кнопкой «Новый чат», справа — история сообщений и компактный composer со скрепкой. Вет/доменные статусы остаются под капотом `/chat/upload`, а в UI показываются только чипы файлов и кнопка **Audit** в каждом сообщении.
+- Для ops/безопасников есть `/admin`: вводим `dev-admin-token`, добавляем акторов, создаём `username/password` и смотрим audit/trace-логи без ручных SQL.
 
 ## Queue triage и Ops
 1. `make dev-up` (или `make reload`), затем `make demo-jobs` — docker-compose поднимает стек, `configs` seed’ит задачу `failed` с `fail_reason=demo_forced_failure`. Результат: строка `failed` на `/jobs`/UI.
@@ -891,6 +909,18 @@ Seedим демо-данные, поднимаем стек (`gateway`, `worker`
    - `POST http://localhost:8080/ops/jobs/requeue-failed?limit=50&include_poison=true` → `BatchRequeueResponse` (`job_ids`, `trace_ids`, `requeued`).
    - `GET http://localhost:8080/ops/doc/<doc_id>/download` → `Content-Disposition: attachment` (`status in {quarantine, failed}`).
 4. Для triage см. `docs/runbooks/backpressure_triage.md` (backpressure, queue depth/oldest age, requeue, download). `docs/ops/console.md` описывает API, `docs/ops/metrics.md` — метрики, `docs/ops/slo.md` — цели SLA.
+
+## Data domain guard (chat)
+1. Через Admin API добавьте домен (если нужно) и выдайте `allow` актору-бухгалтеру:
+   ```bash
+   curl -H "X-Admin-Token: $SVAROK_ADMIN_TOKEN" \
+     -d '{"actor_id":"<accountant_actor_id>","data_domain_id":"<accounting_domain_id>","effect":"allow"}' \
+     http://localhost:8000/admin/data-access
+   ```
+2. Зайдите под бухгалтером, загрузите файл `/chat/upload` с `data_domain_key=accounting`, дождитесь vet (`worker_runner`).
+3. `/chat/send` с этим файлом проходит `file_analysis_guarded_v1`, а `/ops` в секции *Data domains* показывает, что `accounting` привязан к бухгалтеру.
+4. Зайдите под оператором без доступа, загрузите файл с тем же доменом и вызовите `/chat/send` — Gateway мгновенно вернёт `{"ok":false,"reason":"data_access_denied","trace_id":...}`.
+5. Откройте `/replay/<trace_id>`: появится событие `data_domain_access_denied` с `domains: ["accounting"]`, что подтверждает, что доменные ограничения сработали до запуска пайплайна.
 
 [TRUNCATED TO 160 LINES]
 
@@ -1534,13 +1564,15 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
-from typing import Any, Literal, Mapping
+from typing import Any, Iterable, Literal, Mapping, Sequence
 from urllib.parse import urlencode
+
+import threading
+import time
 
 import mimetypes
 import sqlalchemy as sa
-import threading
-import time
+from sqlalchemy import exc as sa_exc
 
 mimetypes.add_type(
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -1559,6 +1591,7 @@ from sqlalchemy.orm import Session, sessionmaker
 import httpx
 from passlib.context import CryptContext
 
+from services.leshiy import api as leshiy_api
 from services.leshiy import policies as policy_loader
 from services.lib import (
     ActorEnvelope,
@@ -1572,6 +1605,7 @@ from services.lib import (
     get_queue_overview,
     ALLOWED_ACTOR_TYPES,
 )
+from services.lib import bcrypt_compat  # noqa: F401
 from . import models
 from .ingest import (
     MAX_UPLOAD_MB,
@@ -1597,6 +1631,13 @@ CHAT_FILE_ANALYSIS_JOB_TYPE = os.getenv("CHAT_FILE_ANALYSIS_JOB_TYPE", "chat_fil
 CHAT_FILE_BLOCKED_MESSAGE = os.getenv("CHAT_FILE_BLOCKED_MESSAGE", "Файл заблокирован политиками")
 CHAT_FILE_PENDING_MESSAGE = os.getenv("CHAT_FILE_PENDING_MESSAGE", "Файл ещё проверяется, попробуйте позже")
 CHAT_PIPELINE_ACTOR_ID = os.getenv("CHAT_PIPELINE_ACTOR_ID", "64656d6f-2d61-646d-696e-000000000000")
+DEFAULT_DATA_DOMAIN_KEY = (os.getenv("DEFAULT_DATA_DOMAIN_KEY", "generic") or "generic").strip().lower() or "generic"
+CHAT_FILE_DOMAIN_DENIED_MESSAGE = os.getenv(
+    "CHAT_FILE_DOMAIN_DENIED_MESSAGE",
+    "У вас нет доступа к данным этого домена",
+)
+DATA_DOMAIN_ALLOW_EFFECT = "allow"
+DATA_DOMAIN_DENIED_REASON = "data_access_denied"
 CHAT_TEXT_INPUT_BLOCKLIST_DEFAULT = (
     "blocked",
     "forbidden",
@@ -1612,6 +1653,17 @@ CHAT_TEXT_OUTPUT_BLOCKLIST_DEFAULT = (
     "утечка",
 )
 CHAT_RESPONSE_MAX_CHARS = 4000
+CHAT_SESSION_PREVIEW_CHARS = 200
+NEW_CHAT_SESSION_TITLE = "New chat"
+DEFAULT_CHAT_SESSION_TITLE = "Default session"
+CHAT_PERSONAS: tuple[dict[str, str], ...] = (
+    {"key": "default", "label": "Обычный ассистент"},
+    {"key": "accounting_assistant", "label": "Бухгалтерский помощник"},
+    {"key": "security_analyst", "label": "Ассистент по безопасности"},
+)
+DEFAULT_CHAT_PERSONA_KEY = "default"
+_CHAT_PERSONA_KEYS = {entry["key"] for entry in CHAT_PERSONAS}
+_CHAT_PERSONA_LABELS = {entry["key"]: entry["label"] for entry in CHAT_PERSONAS}
 FILE_VET_BLOCKLIST_DEFAULT = ("malware", "blocked", "запрещено")
 DOCX_POLICY_PRESET = os.getenv("DOCX_POLICY_PRESET", "docx_default")
 CHAT_INPUT_POLICY_PRESET = os.getenv("CHAT_INPUT_POLICY_PRESET", "chat_input_default")
@@ -1660,217 +1712,282 @@ class PolicyActivationError(Exception):
         self.reason = reason
 
 
-@dataclass
-class AuthenticatedUser:
-    user_id: str
-    actor_id: str
-    username: str
-
-
-def _base64url_encode(data: bytes) -> str:
-    return base64.urlsafe_b64encode(data).decode("utf-8").rstrip("=")
-
-
-def _base64url_decode(value: str) -> bytes:
-    padding = "=" * (-len(value) % 4)
-    return base64.urlsafe_b64decode(value + padding)
-
-
-def hash_password(plain: str) -> str:
-    if not plain or not plain.strip():
-        raise ValueError("password_required")
-    return _pwd_context.hash(plain)
-
-
 
 [TRUNCATED TO 160 LINES]
 
 [CONTRACT MAP (class/def)]:
-123:class AdminAuthError(Exception):
-127:class AuthTokenError(Exception):
-131:class PolicyActivationError(Exception):
-134:    def __init__(self, reason: str) -> None:
-146:def _base64url_encode(data: bytes) -> str:
-150:def _base64url_decode(value: str) -> bytes:
-155:def hash_password(plain: str) -> str:
-161:def verify_password(plain: str, hashed: str) -> bool:
-170:def create_auth_token(user: Mapping[str, Any]) -> str:
-186:def decode_auth_token(token: str) -> dict[str, Any]:
-210:def _extract_bearer_token(header_value: str | None) -> str:
-219:def ensure_user(request: Request) -> AuthenticatedUser:
-256:def ensure_admin(request: Request) -> None:
-266:def _admin_actor(request: Request) -> str:
-272:async def _handle_admin_auth_error(request: Request, exc: AdminAuthError) -> JSONResponse:  # noqa: ARG001
-277:    def __init__(self, rate_per_sec: float, burst: int, ttl_seconds: int = 120) -> None:
-284:    def _prune(self, now: float) -> None:
-289:    def allow(self, key: str) -> bool:
-314:def _ops_headers() -> dict[str, str]:
-325:def _ops_form_defaults() -> dict[str, Any]:
-334:def _toolgate_headers() -> dict[str, str]:
-339:async def _toolgate_jobs_execute(body: dict[str, Any]) -> httpx.Response:
-344:class HealthResponse(BaseModel):
-350:class QueueTenant(BaseModel):
-357:class StatusResponse(BaseModel):
-369:class AuthLoginRequest(BaseModel):
-375:    def _username_required(cls, value: str) -> str:
-382:    def _password_required(cls, value: str) -> str:
-388:class ChatSendRequest(BaseModel):
-394:    def _message_required(cls, value: str) -> str:
-401:    def _default_attachments(cls, value: list[str] | None) -> list[str]:
-405:class ChatFileLoadRequest(BaseModel):
-410:class ChatFileVetPayload(BaseModel):
-418:class ChatFilesGuardRequest(BaseModel):
-424:class ChatFilesLoadRequest(BaseModel):
-430:class ChatFileRecordPayload(BaseModel):
-438:class PolicyActivateRequest(BaseModel):
-442:class ChatFileAnalysisRequest(BaseModel):
-449:class ChatInputGuardRequest(BaseModel):
-458:    def _message_required(cls, value: str) -> str:
-464:class ChatLLMRequest(BaseModel):
-473:    def _llm_message_required(cls, value: str) -> str:
-479:class ChatOutputGuardRequest(BaseModel):
-487:    def _response_required(cls, value: str) -> str:
-493:class IngestRequest(BaseModel):
-503:    def _validate_actor_id(cls, value: str | None) -> str | None:  # noqa: D401
-510:    def _validate_actor_type(cls, value: str | None) -> str | None:  # noqa: D401
-519:class IngestResponse(BaseModel):
-525:def _normalize_actor_type(value: str) -> str:
-532:def _normalize_tool_name(value: str) -> str:
-539:def _normalize_job_type(value: str) -> str:
-546:def _normalize_route_kind(value: str | None) -> str:
-553:def _normalize_pipeline_name(value: str | None) -> str | None:
-562:def _clean_display_name(value: str | None) -> str | None:
-569:def _serialize_timestamp(value: Any) -> str | None:
-577:def _serialize_actor(row: Mapping[str, Any]) -> dict[str, Any]:
-586:def _serialize_permission(row: Mapping[str, Any]) -> dict[str, Any]:
-596:def _serialize_job_route(row: Mapping[str, Any]) -> dict[str, Any]:
-608:def _serialize_pipeline(row: Mapping[str, Any]) -> dict[str, Any]:
-619:def _serialize_pipeline_step(row: Mapping[str, Any]) -> dict[str, Any]:
-631:def _serialize_policy(row: Mapping[str, Any]) -> dict[str, Any]:
-642:def _serialize_policy_version(row: Mapping[str, Any]) -> dict[str, Any]:
-652:def _admin_error(status_code: int, reason: str, *, error: str) -> JSONResponse:
-656:def _admin_ok(**payload: Any) -> dict[str, Any]:
-662:def _record_admin_audit(
-685:def _get_actor_row(session: Session, actor_id: uuid.UUID) -> Mapping[str, Any] | None:
-695:def _get_permission_row(session: Session, permission_id: int) -> Mapping[str, Any] | None:
-706:def _get_job_route_row(session: Session, job_type: str) -> Mapping[str, Any] | None:
-719:def _activate_policy_version_record(
-789:def _pipeline_overview_query() -> sa.Select[tuple[Any, ...]]:
-810:def _load_pipeline_overview(session: Session) -> list[Mapping[str, Any]]:
-815:def _tool_exists(session: Session, tool_name: str) -> bool:
-821:def _pipeline_exists(session: Session, pipeline_name: str) -> bool:
-827:class AdminActorCreate(BaseModel):
-833:    def _actor_type(cls, value: str) -> str:
-837:class AdminActorUpdate(BaseModel):
-843:    def _actor_type(cls, value: str | None) -> str | None:
-849:class AdminToolPermissionCreate(BaseModel):
-856:    def _tool_name(cls, value: str) -> str:
-861:    def _effect(cls, value: str) -> str:
-868:class AdminToolPermissionUpdate(BaseModel):
-873:    def _effect(cls, value: str) -> str:
-880:class AdminJobRouteCreate(BaseModel):
-889:    def _job_type(cls, value: str) -> str:
-894:    def _route_kind(cls, value: str) -> str:
-899:    def _tool_name(cls, value: str | None) -> str | None:
-906:    def _pipeline_name(cls, value: str | None) -> str | None:
-910:    def _validate_target(self) -> "AdminJobRouteCreate":
-922:class AdminJobRouteUpdate(BaseModel):
-930:    def _route_kind(cls, value: str | None) -> str | None:
-937:    def _tool_name(cls, value: str | None) -> str | None:
-944:    def _pipeline_name(cls, value: str | None) -> str | None:
-949:def _fallback_actor_id(tenant_id: str, source: str) -> str:
-955:def _build_ingest_actor(payload: IngestRequest) -> ActorEnvelope:
-965:def _detect_mime(upload: UploadFile) -> str:
-976:def _format_generated_at(value: Any) -> tuple[str, str]:
-1006:def _fetch_dashboard_metrics() -> dict[str, Any] | None:
-1036:def _queue_payload_for_status(row: dict[str, Any] | None, overview: QueueOverview) -> tuple[int, list[QueueTenant], int | None]:
-1051:def _recent_document_ids(session: Session, limit: int) -> list[uuid.UUID]:
-1087:def _fallback_recent_doc_ids(session: Session, limit: int) -> list[uuid.UUID]:
-1110:def _fetch_recent_documents(limit: int = 10) -> list[dict[str, Any]]:
-1161:async def _fetch_queue_stats() -> dict[str, Any] | None:
-1166:def _parse_queue_entries(value: Any, fallback: list[dict[str, Any]]) -> list[dict[str, Any]]:
-1183:def _build_queue_tenants(entries: list[dict[str, Any]]) -> list[QueueTenant]:
-1197:def _coerce_int(value: Any, default: int | None = None) -> int | None:
-1206:def _queue_header_snapshot(tenant_id: str) -> QueueHeaderMetrics:
-1214:def make_ingest_response(
-1235:def _throttled_response(error: IngestThrottledError, tenant_id: str) -> JSONResponse:
-1249:async def _svarok_get(
-1271:def _response_detail(response: httpx.Response | None) -> str:
-1294:async def _svarok_post(
-1324:def _redirect_with_flash(message: str, level: str) -> RedirectResponse:
-1329:def _event_data_payload(payload: dict[str, Any] | None) -> dict[str, Any]:
-1337:def _ops_page_context(
-1362:async def _fetch_ops_summary(tenant: str | None = None) -> dict[str, Any] | None:
-1368:def _fetch_pipelines_overview() -> list[dict[str, Any]]:
-1377:def _fetch_policies_overview() -> list[dict[str, Any]]:
-1406:def _fetch_job_routes_overview() -> list[dict[str, Any]]:
-1427:def _lookup_doc_uuid(session: Session, trace_uuid: uuid.UUID) -> uuid.UUID:
-1441:def _resolve_doc_id_from_trace(trace_id: str) -> str:
-1459:def _load_replay_payload(trace_id: str) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
-1528:async def admin_list_actors(
-1564:async def admin_create_actor(request: Request, payload: AdminActorCreate):
-1603:async def admin_get_actor(actor_id: uuid.UUID, request: Request):
-1616:async def admin_update_actor(actor_id: uuid.UUID, request: Request, payload: AdminActorUpdate):
-1653:async def admin_delete_actor(actor_id: uuid.UUID, request: Request):
-1683:async def admin_list_tool_permissions(
-1716:async def admin_create_tool_permission(request: Request, payload: AdminToolPermissionCreate):
-1790:async def admin_update_tool_permission(permission_id: int, request: Request, payload: AdminToolPermissionUpdate):
-1824:async def admin_delete_tool_permission(permission_id: int, request: Request):
-1854:async def admin_list_job_routes(
-1913:async def admin_create_job_route(request: Request, payload: AdminJobRouteCreate):
-1967:async def admin_update_job_route(job_type: str, request: Request, payload: AdminJobRouteUpdate):
-2038:async def admin_delete_job_route(job_type: str, request: Request):
-2076:async def admin_list_pipelines(request: Request):
-2087:async def admin_list_pipeline_steps(request: Request, pipeline_id: uuid.UUID):
-2118:async def admin_list_policies(request: Request):
-2149:async def admin_list_policy_versions(request: Request, policy_id: str):
-2186:async def admin_activate_policy_version(
-2222:async def admin_health(request: Request):
-2240:async def health() -> HealthResponse:  # pragma: no cover - trivial
-2244:async def _probe_internal_service(client: httpx.AsyncClient, service: str) -> dict[str, Any]:  # pragma: no cover - diagnostics
-2261:async def health_cluster() -> dict[str, Any]:  # pragma: no cover - diagnostics endpoint
-2276:def metrics() -> Response:  # pragma: no cover - exercised via Prometheus
-2281:async def status(request: Request):
-2324:async def dashboard(request: Request) -> HTMLResponse:
-2333:async def ingest_form(request: Request) -> HTMLResponse:
-2342:async def jobs_page(request: Request) -> HTMLResponse:
-2364:async def ops_page(request: Request) -> HTMLResponse:
-2378:async def ops_batch_requeue(
-2435:async def ops_activate_policy(
-2495:async def jobs_requeue_action(job_id: int) -> RedirectResponse:
-2518:async def ingest_upload(
-2557:async def ingest(payload: IngestRequest) -> JSONResponse:
-2595:async def replay_page(trace_id: str, request: Request) -> HTMLResponse:
-2602:async def ops_doc_download(
-2647:def _normalize_uuid_list(values: list[str]) -> list[uuid.UUID]:
-2657:def _ensure_owned_attachments(session: Session, attachment_ids: list[str], actor_id: str) -> list[str]:
-2681:def _detect_blocked_keyword(text: str, keywords: tuple[str, ...]) -> str | None:
-2689:def _truncate_chat_text(value: str, *, limit: int | None = None) -> str:
-2700:def _policy_metadata(snapshot: policy_loader.LoadedPolicy) -> dict[str, Any]:
-2709:def _policy_keywords(body: Mapping[str, Any], fallback: tuple[str, ...]) -> tuple[str, ...]:
-2718:def _policy_truncate_length(body: Mapping[str, Any], default: int) -> int:
-2727:def _policy_max_file_size_bytes(body: Mapping[str, Any], fallback_mb: int) -> int:
-2737:def _merge_policy_metadata(target: dict[str, Any], source: Mapping[str, Any] | None) -> None:
-2746:def _extract_pipeline_data(payload_json: Mapping[str, Any]) -> dict[str, Any] | None:
-2766:def _chat_upstream_error_response() -> JSONResponse:
-2778:def _chat_actor_envelope(user: AuthenticatedUser, *, source: str = "web-chat") -> ActorEnvelope:
-2787:def _enqueue_chat_file_vet_job(session: Session, *, file_id: uuid.UUID, owner: AuthenticatedUser) -> str:
-2820:def _fetch_chat_file_rows(session: Session, attachment_ids: list[str]) -> dict[str, Mapping[str, Any]]:
-2846:def _select_chat_files_for_tools(session: Session, file_ids: list[uuid.UUID]) -> list[Mapping[str, Any]]:
-2872:def _chat_file_guard_response(
-2893:async def auth_login(payload: AuthLoginRequest) -> JSONResponse:
-2917:async def chat_upload(
-2970:async def chat_send(
-3094:def _serialize_chat_file(row: Mapping[str, Any]) -> dict[str, Any]:
-3106:async def tool_chat_file_load(payload: ChatFileLoadRequest) -> dict[str, Any]:
-3142:async def tool_chat_file_vet(payload: ChatFileVetPayload) -> dict[str, Any]:
-3204:async def tool_chat_files_guard(payload: ChatFilesGuardRequest) -> dict[str, Any]:
-3247:async def tool_chat_files_load(payload: ChatFilesLoadRequest) -> dict[str, Any]:
-3277:async def tool_chat_files_analyze(payload: ChatFileAnalysisRequest) -> dict[str, Any]:
-3309:async def tool_chat_input_guard(payload: ChatInputGuardRequest) -> dict[str, Any]:
-3360:async def tool_chat_llm(payload: ChatLLMRequest) -> dict[str, Any]:
-3388:async def tool_chat_output_guard(payload: ChatOutputGuardRequest) -> dict[str, Any]:
-3439:async def chat_page(request: Request, current_user: AuthenticatedUser = Depends(ensure_user)) -> HTMLResponse:
+145:class AdminAuthError(Exception):
+149:class AuthTokenError(Exception):
+153:class PolicyActivationError(Exception):
+156:    def __init__(self, reason: str) -> None:
+168:def _base64url_encode(data: bytes) -> str:
+172:def _base64url_decode(value: str) -> bytes:
+177:def hash_password(plain: str) -> str:
+183:def verify_password(plain: str, hashed: str) -> bool:
+192:def create_auth_token(user: Mapping[str, Any]) -> str:
+208:def decode_auth_token(token: str) -> dict[str, Any]:
+232:def _extract_bearer_token(header_value: str | None) -> str:
+241:def ensure_user(request: Request) -> AuthenticatedUser:
+278:def maybe_user(request: Request) -> AuthenticatedUser | None:
+288:def ensure_admin(request: Request) -> None:
+298:def _admin_actor(request: Request) -> str:
+304:async def _handle_admin_auth_error(request: Request, exc: AdminAuthError) -> JSONResponse:  # noqa: ARG001
+309:    def __init__(self, rate_per_sec: float, burst: int, ttl_seconds: int = 120) -> None:
+316:    def _prune(self, now: float) -> None:
+321:    def allow(self, key: str) -> bool:
+346:def _ops_headers() -> dict[str, str]:
+357:def _ops_form_defaults() -> dict[str, Any]:
+366:def _toolgate_headers() -> dict[str, str]:
+371:async def _toolgate_jobs_execute(body: dict[str, Any]) -> httpx.Response:
+376:class HealthResponse(BaseModel):
+382:class QueueTenant(BaseModel):
+389:class StatusResponse(BaseModel):
+401:class AuthLoginRequest(BaseModel):
+407:    def _username_required(cls, value: str) -> str:
+414:    def _password_required(cls, value: str) -> str:
+420:class ChatSendRequest(BaseModel):
+427:    def _message_required(cls, value: str) -> str:
+434:    def _default_attachments(cls, value: list[str] | None) -> list[str]:
+438:class ChatSessionCreateRequest(BaseModel):
+444:    def _normalize_persona(cls, value: str | None) -> str | None:
+451:class ChatSessionUpdateRequest(BaseModel):
+457:    def _normalize_persona(cls, value: str | None) -> str | None:
+464:class ChatFileLoadRequest(BaseModel):
+469:class ChatFileVetPayload(BaseModel):
+477:class ChatFilesGuardRequest(BaseModel):
+484:class ChatFilesLoadRequest(BaseModel):
+491:class ChatFileRecordPayload(BaseModel):
+499:class PolicyActivateRequest(BaseModel):
+503:class ChatFileAnalysisRequest(BaseModel):
+511:class ChatInputGuardRequest(BaseModel):
+521:    def _message_required(cls, value: str) -> str:
+527:class ChatLLMRequest(BaseModel):
+537:    def _llm_message_required(cls, value: str) -> str:
+543:class ChatOutputGuardRequest(BaseModel):
+552:    def _response_required(cls, value: str) -> str:
+558:class IngestRequest(BaseModel):
+568:    def _validate_actor_id(cls, value: str | None) -> str | None:  # noqa: D401
+575:    def _validate_actor_type(cls, value: str | None) -> str | None:  # noqa: D401
+584:class IngestResponse(BaseModel):
+590:def _normalize_actor_type(value: str) -> str:
+597:def _normalize_tool_name(value: str) -> str:
+604:def _normalize_job_type(value: str) -> str:
+611:def _normalize_route_kind(value: str | None) -> str:
+618:def _normalize_pipeline_name(value: str | None) -> str | None:
+627:def _normalize_session_title(value: str | None) -> str:
+632:def _sanitize_persona_key(value: str | None) -> str:
+637:def _validate_persona_key(value: str | None) -> str:
+644:def _session_persona_key(row: Mapping[str, Any] | None) -> str:
+650:def _persona_label(persona_key: str) -> str:
+654:def _clean_display_name(value: str | None) -> str | None:
+661:def _clean_username(value: str) -> str:
+668:def _serialize_timestamp(value: Any) -> str | None:
+676:def _serialize_actor(row: Mapping[str, Any]) -> dict[str, Any]:
+685:def _serialize_admin_user(row: Mapping[str, Any]) -> dict[str, Any]:
+694:def _serialize_permission(row: Mapping[str, Any]) -> dict[str, Any]:
+704:def _serialize_job_route(row: Mapping[str, Any]) -> dict[str, Any]:
+716:def _serialize_pipeline(row: Mapping[str, Any]) -> dict[str, Any]:
+727:def _serialize_pipeline_step(row: Mapping[str, Any]) -> dict[str, Any]:
+739:def _serialize_policy(row: Mapping[str, Any]) -> dict[str, Any]:
+750:def _serialize_policy_version(row: Mapping[str, Any]) -> dict[str, Any]:
+760:def _serialize_admin_audit(row: Mapping[str, Any]) -> dict[str, Any]:
+772:def _normalize_data_domain_key(value: str | None) -> str:
+777:def _ensure_uuid(value: Any | None) -> uuid.UUID | None:
+788:def _load_data_domain_by_key(session: Session, key: str) -> Mapping[str, Any] | None:
+799:def _load_data_domains_by_ids(session: Session, domain_ids: Iterable[uuid.UUID]) -> dict[uuid.UUID, Mapping[str, Any]]:
+823:def _populate_data_domain_fields(session: Session, rows: Iterable[dict[str, Any]]) -> None:
+843:def _actor_domain_access_ids(session: Session, actor_id: uuid.UUID) -> set[uuid.UUID]:
+854:def _unique_file_domains(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+866:def _ensure_default_domain_binding(session: Session, actor_id: uuid.UUID) -> uuid.UUID | None:
+897:def _load_actor_display_map(session: Session, actor_ids: Iterable[uuid.UUID]) -> dict[uuid.UUID, Mapping[str, Any]]:
+910:def _load_usernames_by_actor(session: Session, actor_ids: Iterable[uuid.UUID]) -> dict[uuid.UUID, str]:
+928:def _load_domain_map(session: Session, domain_ids: Iterable[uuid.UUID]) -> dict[uuid.UUID, Mapping[str, Any]]:
+932:def _record_data_domain_event(
+964:def _serialize_data_domain(row: Mapping[str, Any]) -> dict[str, Any]:
+974:def _serialize_data_domain_access(row: Mapping[str, Any]) -> dict[str, Any]:
+990:def _get_data_access_row(session: Session, access_id: uuid.UUID) -> Mapping[str, Any] | None:
+1009:def _get_data_access_id(session: Session, actor_id: uuid.UUID, domain_id: uuid.UUID) -> uuid.UUID | None:
+1022:def _admin_error(status_code: int, reason: str, *, error: str) -> JSONResponse:
+1026:def _admin_ok(**payload: Any) -> dict[str, Any]:
+1032:def _integrity_error_code(exc: sa_exc.IntegrityError) -> str | None:
+1039:def _is_unique_violation(exc: sa_exc.IntegrityError) -> bool:
+1047:def _is_foreign_key_violation(exc: sa_exc.IntegrityError) -> bool:
+1055:def _record_admin_audit(
+1078:def _get_actor_row(session: Session, actor_id: uuid.UUID) -> Mapping[str, Any] | None:
+1088:def _get_user_row(session: Session, user_id: uuid.UUID) -> Mapping[str, Any] | None:
+1098:def _get_permission_row(session: Session, permission_id: int) -> Mapping[str, Any] | None:
+1109:def _get_job_route_row(session: Session, job_type: str) -> Mapping[str, Any] | None:
+1122:def _activate_policy_version_record(
+1192:def _pipeline_overview_query() -> sa.Select[tuple[Any, ...]]:
+1213:def _load_pipeline_overview(session: Session) -> list[Mapping[str, Any]]:
+1218:def _tool_exists(session: Session, tool_name: str) -> bool:
+1224:def _pipeline_exists(session: Session, pipeline_name: str) -> bool:
+1230:class AdminActorCreate(BaseModel):
+1236:    def _actor_type(cls, value: str) -> str:
+1240:class AdminActorUpdate(BaseModel):
+1246:    def _actor_type(cls, value: str | None) -> str | None:
+1252:class AdminUserCreate(BaseModel):
+1259:    def _username(cls, value: str) -> str:
+1264:    def _password(cls, value: str) -> str:
+1271:class AdminUserUpdate(BaseModel):
+1277:    def _password(cls, value: str | None) -> str | None:
+1286:class AdminToolPermissionCreate(BaseModel):
+1293:    def _tool_name(cls, value: str) -> str:
+1298:    def _effect(cls, value: str) -> str:
+1305:class AdminToolPermissionUpdate(BaseModel):
+1310:    def _effect(cls, value: str) -> str:
+1317:class DataDomainCreate(BaseModel):
+1323:    def _domain_key(cls, value: str) -> str:
+1330:class DataDomainAccessCreate(BaseModel):
+1337:    def _effect(cls, value: str) -> str:
+1344:class AdminJobRouteCreate(BaseModel):
+1353:    def _job_type(cls, value: str) -> str:
+1358:    def _route_kind(cls, value: str) -> str:
+1363:    def _tool_name(cls, value: str | None) -> str | None:
+1370:    def _pipeline_name(cls, value: str | None) -> str | None:
+1374:    def _validate_target(self) -> "AdminJobRouteCreate":
+1386:class AdminJobRouteUpdate(BaseModel):
+1394:    def _route_kind(cls, value: str | None) -> str | None:
+1401:    def _tool_name(cls, value: str | None) -> str | None:
+1408:    def _pipeline_name(cls, value: str | None) -> str | None:
+1413:def _fallback_actor_id(tenant_id: str, source: str) -> str:
+1419:def _build_ingest_actor(payload: IngestRequest) -> ActorEnvelope:
+1429:def _detect_mime(upload: UploadFile) -> str:
+1440:def _format_generated_at(value: Any) -> tuple[str, str]:
+1470:def _fetch_dashboard_metrics() -> dict[str, Any] | None:
+1500:def _queue_payload_for_status(row: dict[str, Any] | None, overview: QueueOverview) -> tuple[int, list[QueueTenant], int | None]:
+1515:def _recent_document_ids(session: Session, limit: int) -> list[uuid.UUID]:
+1551:def _fallback_recent_doc_ids(session: Session, limit: int) -> list[uuid.UUID]:
+1574:def _fetch_recent_documents(limit: int = 10) -> list[dict[str, Any]]:
+1625:def _fetch_recent_chat_files(limit: int = 10) -> list[dict[str, Any]]:
+1677:async def _fetch_queue_stats() -> dict[str, Any] | None:
+1682:def _parse_queue_entries(value: Any, fallback: list[dict[str, Any]]) -> list[dict[str, Any]]:
+1699:def _build_queue_tenants(entries: list[dict[str, Any]]) -> list[QueueTenant]:
+1713:def _coerce_int(value: Any, default: int | None = None) -> int | None:
+1722:def _queue_header_snapshot(tenant_id: str) -> QueueHeaderMetrics:
+1730:def make_ingest_response(
+1751:def _throttled_response(error: IngestThrottledError, tenant_id: str) -> JSONResponse:
+1765:async def _svarok_get(
+1787:def _response_detail(response: httpx.Response | None) -> str:
+1810:async def _svarok_post(
+1840:def _redirect_with_flash(message: str, level: str) -> RedirectResponse:
+1845:def _event_data_payload(payload: dict[str, Any] | None) -> dict[str, Any]:
+1853:def _summarize_actor_domains(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+1874:def _ops_page_context(
+1906:async def _fetch_ops_summary(tenant: str | None = None) -> dict[str, Any] | None:
+1912:def _fetch_pipelines_overview() -> list[dict[str, Any]]:
+1921:def _fetch_policies_overview() -> list[dict[str, Any]]:
+1950:def _fetch_data_domains_overview() -> list[dict[str, Any]]:
+1983:def _fetch_data_access_overview(limit: int = 10) -> list[dict[str, Any]]:
+2011:def _serialize_blocked_threat(
+2040:def _fetch_blocked_threats(limit: int = 8) -> list[dict[str, Any]]:
+2071:def _fetch_job_routes_overview() -> list[dict[str, Any]]:
+2092:def _lookup_doc_uuid(session: Session, trace_uuid: uuid.UUID) -> uuid.UUID:
+2106:def _resolve_doc_id_from_trace(trace_id: str) -> str:
+2124:def _load_replay_payload(trace_id: str) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+2193:async def admin_list_actors(
+2229:async def admin_create_actor(request: Request, payload: AdminActorCreate):
+2281:async def admin_get_actor(actor_id: uuid.UUID, request: Request):
+2294:async def admin_update_actor(actor_id: uuid.UUID, request: Request, payload: AdminActorUpdate):
+2331:async def admin_delete_actor(actor_id: uuid.UUID, request: Request):
+2361:async def admin_audit_log(
+2400:async def admin_replay_trace(trace_id: str, request: Request):
+2409:async def admin_list_users(
+2448:async def admin_create_user(request: Request, payload: AdminUserCreate):
+2499:async def admin_get_user(user_id: uuid.UUID, request: Request):
+2512:async def admin_update_user(user_id: uuid.UUID, request: Request, payload: AdminUserUpdate):
+2555:async def admin_delete_user(user_id: uuid.UUID, request: Request):
+2582:async def admin_list_tool_permissions(
+2615:async def admin_create_tool_permission(request: Request, payload: AdminToolPermissionCreate):
+2689:async def admin_update_tool_permission(permission_id: int, request: Request, payload: AdminToolPermissionUpdate):
+2723:async def admin_delete_tool_permission(permission_id: int, request: Request):
+2753:async def admin_list_data_domains(request: Request):
+2788:async def admin_create_data_domain(request: Request, payload: DataDomainCreate):
+2832:async def admin_list_data_access(
+2885:async def admin_upsert_data_access(request: Request, payload: DataDomainAccessCreate):
+2932:async def admin_delete_data_access(access_id: str, request: Request):
+2963:async def admin_list_job_routes(
+3022:async def admin_create_job_route(request: Request, payload: AdminJobRouteCreate):
+3076:async def admin_update_job_route(job_type: str, request: Request, payload: AdminJobRouteUpdate):
+3147:async def admin_delete_job_route(job_type: str, request: Request):
+3185:async def admin_list_pipelines(request: Request):
+3196:async def admin_list_pipeline_steps(request: Request, pipeline_id: uuid.UUID):
+3227:async def admin_list_policies(request: Request):
+3258:async def admin_list_policy_versions(request: Request, policy_id: str):
+3295:async def admin_activate_policy_version(
+3331:async def admin_health(request: Request):
+3349:async def health() -> HealthResponse:  # pragma: no cover - trivial
+3353:async def _probe_internal_service(client: httpx.AsyncClient, service: str) -> dict[str, Any]:  # pragma: no cover - diagnostics
+3370:async def health_cluster() -> dict[str, Any]:  # pragma: no cover - diagnostics endpoint
+3385:def metrics() -> Response:  # pragma: no cover - exercised via Prometheus
+3390:async def status(request: Request):
+3433:async def dashboard(request: Request) -> HTMLResponse:
+3448:async def ingest_form(request: Request) -> HTMLResponse:
+3457:async def jobs_page(request: Request) -> HTMLResponse:
+3479:async def ops_page(request: Request) -> HTMLResponse:
+3505:async def admin_console(request: Request) -> HTMLResponse:
+3511:async def ops_batch_requeue(
+3574:async def ops_activate_policy(
+3640:async def jobs_requeue_action(job_id: int) -> RedirectResponse:
+3663:async def jobs_clear_action() -> RedirectResponse:
+3692:async def ingest_upload(
+3731:async def ingest(payload: IngestRequest) -> JSONResponse:
+3769:async def replay_page(trace_id: str, request: Request) -> HTMLResponse:
+3776:async def ops_doc_download(
+3821:def _normalize_uuid_list(values: list[str]) -> list[uuid.UUID]:
+3831:def _ensure_owned_attachments(session: Session, attachment_ids: list[str], actor_id: str) -> list[str]:
+3855:def _chat_session_ordering() -> list[Any]:
+3862:def _get_chat_session_row(
+3885:def _ensure_owned_chat_session(
+3897:def _ensure_default_chat_session(
+3958:def _touch_chat_session(chat_session_id: uuid.UUID, *, last_message_at: datetime | None = None) -> None:
+3978:def _session_preview_text(text: str | None) -> str | None:
+3989:def _chat_session_preview_map(
+4031:def _serialize_chat_session(row: Mapping[str, Any], preview_map: Mapping[uuid.UUID, str | None]) -> dict[str, Any]:
+4051:def _detect_blocked_keyword(text: str, keywords: tuple[str, ...]) -> str | None:
+4059:def _truncate_chat_text(value: str, *, limit: int | None = None) -> str:
+4070:def _policy_metadata(snapshot: policy_loader.LoadedPolicy) -> dict[str, Any]:
+4079:def _policy_keywords(body: Mapping[str, Any], fallback: tuple[str, ...]) -> tuple[str, ...]:
+4088:def _policy_truncate_length(body: Mapping[str, Any], default: int) -> int:
+4097:def _policy_max_file_size_bytes(body: Mapping[str, Any], fallback_mb: int) -> int:
+4107:def _merge_policy_metadata(target: dict[str, Any], source: Mapping[str, Any] | None) -> None:
+4116:def _extract_pipeline_data(payload_json: Mapping[str, Any]) -> dict[str, Any] | None:
+4136:def _chat_upstream_error_response(persona_key: str | None = None) -> JSONResponse:
+4150:def _chat_actor_envelope(user: AuthenticatedUser, *, source: str = "web-chat") -> ActorEnvelope:
+4159:def _store_chat_message_entry(
+4193:def _record_chat_message_event(
+4220:def _chat_message_domains(domains: Iterable[Mapping[str, Any]]) -> list[str]:
+4231:def _policy_metadata_from_payload(payload: Mapping[str, Any] | None) -> dict[str, Any]:
+4242:def _complete_chat_message(
+4289:def _enqueue_chat_file_vet_job(session: Session, *, file_id: uuid.UUID, owner: AuthenticatedUser) -> str:
+4327:def _fetch_chat_file_rows(session: Session, attachment_ids: list[str]) -> dict[str, Mapping[str, Any]]:
+4363:def _load_chat_files_for_owner(session: Session, actor_id: uuid.UUID) -> list[dict[str, Any]]:
+4392:def _select_chat_files_for_tools(session: Session, file_ids: list[uuid.UUID]) -> list[Mapping[str, Any]]:
+4420:def _chat_file_guard_response(
+4445:def _chat_data_access_denied_response(
+4468:async def auth_login(payload: AuthLoginRequest) -> JSONResponse:
+4492:async def chat_profile(current_user: AuthenticatedUser = Depends(ensure_user)) -> JSONResponse:
+4563:async def chat_upload(
+4656:async def chat_send(
+4736:    def _emit_upstream_error() -> JSONResponse:
+4973:async def chat_history(
+5025:def _serialize_chat_file(row: Mapping[str, Any]) -> dict[str, Any]:
+5044:def _serialize_chat_history_message(
+5092:async def chat_sessions(current_user: AuthenticatedUser = Depends(ensure_user)) -> JSONResponse:
+5125:async def chat_sessions_create(
+5161:async def chat_sessions_update(
+5195:async def chat_sessions_delete(
+5217:async def tool_chat_file_load(payload: ChatFileLoadRequest) -> dict[str, Any]:
+5253:async def tool_chat_file_vet(payload: ChatFileVetPayload) -> dict[str, Any]:
+5333:def _docx_vet_result(decoded: bytes | None, payload: ChatFileVetPayload) -> tuple[str, str] | None:
+5357:def _is_docx_payload(payload: ChatFileVetPayload) -> bool:
+5370:async def tool_chat_files_guard(payload: ChatFilesGuardRequest) -> dict[str, Any]:
+5425:async def tool_chat_files_load(payload: ChatFilesLoadRequest) -> dict[str, Any]:
+5461:async def tool_chat_files_analyze(payload: ChatFileAnalysisRequest) -> dict[str, Any]:
+5499:async def tool_chat_input_guard(payload: ChatInputGuardRequest) -> dict[str, Any]:
+5557:async def tool_chat_llm(payload: ChatLLMRequest) -> dict[str, Any]:
+5589:async def tool_chat_output_guard(payload: ChatOutputGuardRequest) -> dict[str, Any]:
+5647:async def chat_page(request: Request) -> HTMLResponse:
 
 FILE: services/leshiy/api.py
 --------------------------------------------------------------------------------
@@ -2171,6 +2288,11 @@ class JobRequeueResponse(BaseModel):
     trace_id: str | None = None
 
 
+class JobsClearResponse(BaseModel):
+    status: str = "ok"
+    deleted: int
+
+
 class QueueOpsTenant(BaseModel):
     tenant_id: str
     pending: int
@@ -2229,11 +2351,6 @@ def _limit_highlights(highlights: list[dict[str, Any]] | None, limit: int = 5) -
                 "text": entry.get("text", ""),
                 "offset": entry.get("offset", 0),
                 "length": entry.get("length", len(entry.get("text", "") or "")),
-                "type": entry.get("type", "unknown"),
-            }
-        )
-        if len(result) >= limit:
-            break
 
 [TRUNCATED TO 160 LINES]
 
@@ -2245,41 +2362,43 @@ def _limit_highlights(highlights: list[dict[str, Any]] | None, limit: int = 5) -
 81:class JobsRecentResponse(BaseModel):
 85:class JobStatusFilter(str, Enum):
 92:class JobRequeueResponse(BaseModel):
-98:class QueueOpsTenant(BaseModel):
-105:class QueueOpsResponse(BaseModel):
-113:class BatchRequeueResponse(BaseModel):
-120:class BatchRequeueDryRunResponse(BaseModel):
-126:def _actor_payload(actor_id: str, actor_type: str) -> dict[str, str]:
-133:def _ops_actor(request: Request | None = None) -> dict[str, str]:
-138:def _ui_actor(request: Request | None = None) -> dict[str, str]:
-143:def _require_admin(x_admin_token: str | None = Header(default=None, alias="X-Admin-Token")) -> None:
-148:def _limit_highlights(highlights: list[dict[str, Any]] | None, limit: int = 5) -> list[dict[str, Any]]:
-164:def _event_data_payload(payload: dict[str, Any] | None) -> dict[str, Any]:
-172:def _isoformat(value: Any) -> str | None:
-180:def _load_job_for_requeue(
-211:def _prepare_job_payload(session: Session, row: dict[str, Any]) -> tuple[dict[str, Any], str, str]:
-229:def _apply_requeue_update(session: Session, job_id: int, payload: dict[str, Any]) -> None:
-246:def _insert_requeue_audit(
-272:def _fetch_requeue_candidates(
-301:def _count_requeue_candidates(
-339:def _status_clause(statuses: tuple[str, ...]) -> sa.ClauseElement:
-347:def _record_requeue_attempt(
-374:def _queue_tenant_payload(tenant_id: str, pending: int, leased: int) -> QueueOpsTenant:
-378:def _parse_since_value(raw: str) -> datetime | None:
-391:async def health() -> dict[str, Any]:  # pragma: no cover - trivial
-396:def metrics() -> Response:  # pragma: no cover - trivial
-401:async def list_policies() -> list[dict[str, Any]]:
-434:async def replay(trace_id: str) -> ReplayResponse:
-513:async def jobs_stats() -> JobStatsResponse:
-540:async def jobs_recent(
-600:async def ops_queue_summary(
-628:async def ops_dashboard(request: Request, tenant: str | None = Query(default=None)) -> HTMLResponse:
-651:async def ops_dashboard_action(
-690:async def jobs_requeue(job_id: int, request: Request) -> JobRequeueResponse:
-725:async def ops_job_requeue(job_id: int, request: Request) -> JobRequeueResponse:
-760:async def ops_jobs_requeue_failed(
-778:async def _ops_jobs_requeue_failed_impl(
-901:async def ops_doc_download(doc_id: uuid.UUID, request: Request) -> Response:
+98:class JobsClearResponse(BaseModel):
+103:class QueueOpsTenant(BaseModel):
+110:class QueueOpsResponse(BaseModel):
+118:class BatchRequeueResponse(BaseModel):
+125:class BatchRequeueDryRunResponse(BaseModel):
+131:def _actor_payload(actor_id: str, actor_type: str) -> dict[str, str]:
+138:def _ops_actor(request: Request | None = None) -> dict[str, str]:
+143:def _ui_actor(request: Request | None = None) -> dict[str, str]:
+148:def _require_admin(x_admin_token: str | None = Header(default=None, alias="X-Admin-Token")) -> None:
+153:def _limit_highlights(highlights: list[dict[str, Any]] | None, limit: int = 5) -> list[dict[str, Any]]:
+169:def _event_data_payload(payload: dict[str, Any] | None) -> dict[str, Any]:
+177:def _isoformat(value: Any) -> str | None:
+185:def _load_job_for_requeue(
+216:def _prepare_job_payload(session: Session, row: dict[str, Any]) -> tuple[dict[str, Any], str, str]:
+234:def _apply_requeue_update(session: Session, job_id: int, payload: dict[str, Any]) -> None:
+251:def _insert_requeue_audit(
+277:def _fetch_requeue_candidates(
+306:def _count_requeue_candidates(
+344:def _status_clause(statuses: tuple[str, ...]) -> sa.ClauseElement:
+352:def _record_requeue_attempt(
+379:def _queue_tenant_payload(tenant_id: str, pending: int, leased: int) -> QueueOpsTenant:
+383:def _parse_since_value(raw: str) -> datetime | None:
+396:async def health() -> dict[str, Any]:  # pragma: no cover - trivial
+401:def metrics() -> Response:  # pragma: no cover - trivial
+406:async def list_policies() -> list[dict[str, Any]]:
+439:async def replay(trace_id: str) -> ReplayResponse:
+518:async def jobs_stats() -> JobStatsResponse:
+545:async def jobs_recent(
+605:async def ops_queue_summary(
+633:async def ops_dashboard(request: Request, tenant: str | None = Query(default=None)) -> HTMLResponse:
+656:async def ops_dashboard_action(
+695:async def jobs_requeue(job_id: int, request: Request) -> JobRequeueResponse:
+726:async def jobs_clear(request: Request) -> JobsClearResponse:
+756:async def ops_job_requeue(job_id: int, request: Request) -> JobRequeueResponse:
+791:async def ops_jobs_requeue_failed(
+809:async def _ops_jobs_requeue_failed_impl(
+932:async def ops_doc_download(doc_id: uuid.UUID, request: Request) -> Response:
 
 FILE: infra/compose/docker-compose.yml
 --------------------------------------------------------------------------------
@@ -2323,6 +2442,8 @@ services:
       FILE_VET_POLICY_PRESET: ${FILE_VET_POLICY_PRESET:-file_vet_default}
     ports:
       - "${GATEWAY_PORT:-8000}:80"
+    volumes:
+      - ../../data:/app/data
     depends_on:
       - postgres
       - leshiy
@@ -3200,6 +3321,52 @@ users = sa.Table(
     sa.UniqueConstraint("username", name="uq_users_username"),
 )
 
+data_domains = sa.Table(
+    "data_domains",
+    metadata,
+    sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True, nullable=False, server_default=sa.text("gen_random_uuid()")),
+    sa.Column("key", sa.Text(), nullable=False, unique=True),
+    sa.Column("description", sa.Text(), nullable=True),
+    sa.Column(
+        "created_at",
+        sa.DateTime(timezone=True),
+        server_default=sa.func.now(),
+        nullable=False,
+    ),
+)
+
+data_domain_access = sa.Table(
+    "data_domain_access",
+    metadata,
+    sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True, nullable=False, server_default=sa.text("gen_random_uuid()")),
+    sa.Column(
+        "actor_id",
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("actors.actor_id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    sa.Column(
+        "data_domain_id",
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("data_domains.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    sa.Column("effect", sa.Text(), nullable=False, server_default=sa.text("'allow'")),
+    sa.Column(
+        "created_at",
+        sa.DateTime(timezone=True),
+        server_default=sa.func.now(),
+        nullable=False,
+    ),
+    sa.UniqueConstraint("actor_id", "data_domain_id", name="uq_data_domain_access_actor_domain"),
+    sa.CheckConstraint("effect = 'allow'", name="ck_data_domain_access_effect"),
+)
+
+sa.Index(
+    "ix_data_domain_access_domain",
+    data_domain_access.c.data_domain_id,
+)
+
 chat_files = sa.Table(
     "chat_files",
     metadata,
@@ -3210,12 +3377,23 @@ chat_files = sa.Table(
         sa.ForeignKey("actors.actor_id", ondelete="CASCADE"),
         nullable=False,
     ),
+    sa.Column(
+        "data_domain_id",
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("data_domains.id", ondelete="SET NULL"),
+        nullable=True,
+    ),
     sa.Column("original_name", sa.Text(), nullable=False),
     sa.Column("stored_path", sa.Text(), nullable=False),
     sa.Column("mime_type", sa.Text(), nullable=False),
     sa.Column("size_bytes", sa.BigInteger(), nullable=False),
     sa.Column("vet_status", sa.Text(), nullable=False, server_default=sa.text("'uploaded'")),
     sa.Column("vet_reason", sa.Text(), nullable=True),
+    sa.Column("vet_policy_key", sa.Text(), nullable=True),
+    sa.Column("vet_policy_version", sa.Integer(), nullable=True),
+    sa.Column("vet_policy_version_id", postgresql.UUID(as_uuid=True), nullable=True),
+    sa.Column("vet_policy_source", sa.Text(), nullable=True),
+    sa.Column("vet_trace_id", postgresql.UUID(as_uuid=True), nullable=True),
     sa.Column(
         "created_at",
         sa.DateTime(timezone=True),
@@ -3232,6 +3410,87 @@ sa.Index(
 sa.Index(
     "ix_chat_files_vet_status",
     chat_files.c.vet_status,
+)
+
+chat_sessions = sa.Table(
+    "chat_sessions",
+    metadata,
+    sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True, nullable=False),
+    sa.Column(
+        "user_id",
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    sa.Column("title", sa.Text(), nullable=False, server_default=sa.text("'New chat'::text")),
+    sa.Column("persona_key", sa.Text(), nullable=True, server_default=sa.text("'default'::text")),
+    sa.Column(
+        "created_at",
+        sa.DateTime(timezone=True),
+        server_default=sa.func.now(),
+        nullable=False,
+    ),
+    sa.Column(
+        "updated_at",
+        sa.DateTime(timezone=True),
+        server_default=sa.func.now(),
+        nullable=False,
+    ),
+    sa.Column("last_message_at", sa.DateTime(timezone=True), nullable=True),
+)
+sa.Index(
+    "ix_chat_sessions_user_created_at",
+    chat_sessions.c.user_id,
+    chat_sessions.c.created_at,
+)
+
+chat_messages = sa.Table(
+    "chat_messages",
+    metadata,
+    sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True, nullable=False),
+    sa.Column(
+        "owner_actor_id",
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("actors.actor_id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    sa.Column("role", sa.Text(), nullable=False),
+    sa.Column("message_text", sa.Text(), nullable=False),
+    sa.Column(
+        "attachments",
+        postgresql.JSONB(astext_type=sa.Text()),
+        nullable=False,
+        server_default=sa.text("'[]'::jsonb"),
+    ),
+    sa.Column(
+        "metadata",
+        postgresql.JSONB(astext_type=sa.Text()),
+        nullable=False,
+        server_default=sa.text("'{}'::jsonb"),
+    ),
+    sa.Column("trace_id", postgresql.UUID(as_uuid=True), nullable=True),
+    sa.Column(
+        "chat_session_id",
+        postgresql.UUID(as_uuid=True),
+        sa.ForeignKey("chat_sessions.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    sa.Column(
+        "created_at",
+        sa.DateTime(timezone=True),
+        server_default=sa.func.now(),
+        nullable=False,
+    ),
+)
+sa.Index(
+    "ix_chat_messages_owner_created_at",
+    chat_messages.c.owner_actor_id,
+    chat_messages.c.created_at,
+)
+sa.Index(
+    "ix_chat_messages_session_created_at",
+    chat_messages.c.chat_session_id,
+    chat_messages.c.created_at,
 )
 
 FILE: services/klyuchnik/models.py
@@ -3549,6 +3808,62 @@ def iter_audit_actions() -> Iterable[str]:
 
 
 __all__ = ["get_audit_actions", "iter_audit_actions"]
+
+FILE: services/lib/bcrypt_compat.py
+--------------------------------------------------------------------------------
+from __future__ import annotations
+
+import types
+
+import bcrypt
+
+_PATCH_FLAG = "_svarok_bcrypt_patched"
+_MAX_BCRYPT_BYTES = 72
+_ORIGINAL_HASH_ATTR = "_svarok_original_hashpw"
+_ORIGINAL_CHECK_ATTR = "_svarok_original_checkpw"
+
+
+def _ensure_bytes(value):
+    if isinstance(value, str):
+        return value.encode("utf-8")
+    if isinstance(value, memoryview):
+        return value.tobytes()
+    return value
+
+
+def _truncate(secret: bytes | str | memoryview | bytearray) -> bytes:
+    data = _ensure_bytes(secret)
+    if data is None:
+        return data
+    if isinstance(data, bytearray):
+        data = bytes(data)
+    if len(data) <= _MAX_BCRYPT_BYTES:
+        return data
+    return data[:_MAX_BCRYPT_BYTES]
+
+
+if not hasattr(bcrypt, _ORIGINAL_HASH_ATTR):
+    setattr(bcrypt, _ORIGINAL_HASH_ATTR, bcrypt.hashpw)
+if not hasattr(bcrypt, _ORIGINAL_CHECK_ATTR):
+    setattr(bcrypt, _ORIGINAL_CHECK_ATTR, bcrypt.checkpw)
+
+if not getattr(bcrypt, _PATCH_FLAG, False):
+    def _compat_hashpw(password, salt):
+        original = getattr(bcrypt, _ORIGINAL_HASH_ATTR)
+        return original(_truncate(password), salt)
+
+    def _compat_checkpw(password, hashed):
+        original = getattr(bcrypt, _ORIGINAL_CHECK_ATTR)
+        return original(_truncate(password), hashed)
+
+    bcrypt.hashpw = _compat_hashpw  # type: ignore[assignment]
+    bcrypt.checkpw = _compat_checkpw  # type: ignore[assignment]
+
+    if not hasattr(bcrypt, "__about__"):
+        version = getattr(bcrypt, "__version__", "unknown")
+        bcrypt.__about__ = types.SimpleNamespace(__version__=version)
+
+    setattr(bcrypt, _PATCH_FLAG, True)
 
 FILE: services/lib/build.py
 --------------------------------------------------------------------------------

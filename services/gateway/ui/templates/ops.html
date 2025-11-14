@@ -11,6 +11,30 @@
             <button class="btn ghost" type="button" onclick="window.location.reload()">Обновить</button>
         </div>
     </div>
+    <div class="llm-status-card" id="llm-status-card" data-llm-mode="{{ llm_mode or 'stub' }}">
+        <div class="llm-status-column">
+            <span class="llm-status-label">LLM режим</span>
+            <div class="llm-mode-row">
+                <strong class="llm-mode-value">{{ (llm_mode or 'stub')|upper }}</strong>
+                {% if (llm_mode or 'stub') == "provider" %}
+                    <span class="llm-mode-chip llm-mode-chip--provider">подключена реальная модель</span>
+                {% else %}
+                    <span class="llm-mode-chip llm-mode-chip--stub">работаем через заглушку</span>
+                {% endif %}
+            </div>
+        </div>
+        <div class="llm-health-column">
+            <span class="llm-status-label">Последний health-check</span>
+            <div class="llm-health-status llm-health-status--unknown" id="llm-health-status">ещё не запускался</div>
+            <p class="muted mono" id="llm-health-snippet">—</p>
+        </div>
+        <div class="llm-status-actions">
+            <button class="btn small" type="button" id="llm-refresh-btn">Проверить LLM</button>
+            <button class="btn ghost small" type="button" id="llm-change-token">Сменить токен</button>
+            <span class="llm-status-note">Используем /admin/llm/health под X-Admin-Token.</span>
+            <div class="muted mono" id="llm-health-meta">mode={{ llm_mode or 'stub' }}</div>
+        </div>
+    </div>
     <div class="summary">
         <div>
             <span class="summary-label">Мониторим</span>
@@ -554,4 +578,128 @@
         </div>
     </form>
 </section>
+<script>
+(function () {
+    const TOKEN_STORAGE_KEY = "svarokAdminToken";
+    const card = document.getElementById("llm-status-card");
+    if (!card) {
+        return;
+    }
+    const refreshBtn = document.getElementById("llm-refresh-btn");
+    const changeBtn = document.getElementById("llm-change-token");
+    const indicator = document.getElementById("llm-health-status");
+    const snippetEl = document.getElementById("llm-health-snippet");
+    const metaEl = document.getElementById("llm-health-meta");
+    const classes = {
+        ok: "llm-health-status--ok",
+        fallback: "llm-health-status--fallback",
+        error: "llm-health-status--error",
+        unknown: "llm-health-status--unknown",
+    };
+
+    function setIndicator(state, label) {
+        if (!indicator) {
+            return;
+        }
+        const cssClass = classes[state] || classes.unknown;
+        indicator.className = `llm-health-status ${cssClass}`;
+        indicator.textContent = label;
+    }
+
+    function setSnippet(value) {
+        if (snippetEl) {
+            snippetEl.textContent = value && value.trim() ? value : "—";
+        }
+    }
+
+    function setMeta(text) {
+        if (metaEl) {
+            metaEl.textContent = text;
+        }
+    }
+
+    async function promptToken(existing) {
+        const next = window.prompt("Введите X-Admin-Token", existing || "");
+        if (next === null) {
+            return existing || "";
+        }
+        const normalized = next.trim();
+        if (!normalized) {
+            localStorage.removeItem(TOKEN_STORAGE_KEY);
+            return "";
+        }
+        localStorage.setItem(TOKEN_STORAGE_KEY, normalized);
+        return normalized;
+    }
+
+    async function ensureToken(forcePrompt = false) {
+        let token = localStorage.getItem(TOKEN_STORAGE_KEY) || "";
+        if (!token || forcePrompt) {
+            token = await promptToken(token);
+        }
+        return token.trim();
+    }
+
+    async function runHealth(forcePrompt = false) {
+        if (!refreshBtn) {
+            return;
+        }
+        setIndicator("unknown", forcePrompt ? "обновляем токен…" : "проверяем…");
+        refreshBtn.disabled = true;
+        try {
+            const token = await ensureToken(forcePrompt);
+            if (!token) {
+                setIndicator("error", "нет X-Admin-Token");
+                setMeta("token отсутствует");
+                return;
+            }
+            const response = await fetch("/admin/llm/health", {
+                method: "GET",
+                headers: {
+                    "X-Admin-Token": token,
+                    "Accept": "application/json",
+                },
+                cache: "no-store",
+            });
+            if (!response.ok) {
+                throw new Error(`HTTP ${response.status}`);
+            }
+            const payload = await response.json();
+            if (payload.ok && !payload.used_fallback) {
+                setIndicator("ok", "ok");
+            } else if (payload.ok && payload.used_fallback) {
+                setIndicator("fallback", "fallback · stub");
+            } else {
+                setIndicator("error", "error");
+            }
+            setSnippet(payload.snippet || "");
+            setMeta(`mode=${payload.mode}; provider_ok=${payload.provider_ok}; fallback=${payload.used_fallback}`);
+        } catch (error) {
+            console.error("LLM health check failed", error);
+            setIndicator("error", "ошибка запроса");
+            setMeta((error && error.message) || "request_failed");
+        } finally {
+            refreshBtn.disabled = false;
+        }
+    }
+
+    refreshBtn?.addEventListener("click", () => runHealth(false));
+    changeBtn?.addEventListener("click", async () => {
+        const token = await ensureToken(true);
+        if (token) {
+            setMeta("token обновлён");
+            runHealth(false);
+        } else {
+            setIndicator("unknown", "токен сброшен");
+            setSnippet("—");
+            setMeta("token удалён");
+        }
+    });
+
+    setMeta(`mode=${card.dataset.llmMode || "stub"}`);
+    if (localStorage.getItem(TOKEN_STORAGE_KEY)) {
+        runHealth(false);
+    }
+})();
+</script>
 {% endblock %}
