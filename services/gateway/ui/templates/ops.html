@@ -652,6 +652,79 @@
 <div class="flash flash--info">Пока нет ни одного pipeline — `/admin/pipelines` вернёт пустой список.</div>
 {% endif %}
 
+<section class="panel" id="chat-audit-panel">
+    <div class="panel-header">
+        <div>
+            <h2>Chat Audit Explorer</h2>
+            <p class="muted">Фильтруем `chat_message` / `persona` / `domain` события через /admin/chat-audit и быстро отвечаем на вопрос «что делал этот актор?».</p>
+        </div>
+        <div class="panel-actions">
+            <span class="muted mono">GET /admin/chat-audit</span>
+        </div>
+    </div>
+    <form class="form chat-audit-form" id="chat-audit-form">
+        <label>
+            Actor ID
+            <span class="muted">UUID актора, который вы расследуете.</span>
+            <input type="text" name="actor_id" placeholder="8b6c...">
+        </label>
+        <label>
+            Chat session ID
+            <span class="muted">Если нужно сфокусироваться на конкретной сессии.</span>
+            <input type="text" name="chat_session_id" placeholder="38a2...">
+        </label>
+        <label>
+            Persona key
+            <span class="muted">Фильтр по персонам (опционально).</span>
+            <select name="persona_key">
+                <option value="">Все персоны</option>
+                {% for persona in chat_personas %}
+                    <option value="{{ persona.key }}">{{ persona.label or persona.key }} ({{ persona.key }})</option>
+                {% endfor %}
+            </select>
+        </label>
+        <label>
+            Event type
+            <span class="muted">Например, `guard_blocked` или `data_domain_access_denied`.</span>
+            <select name="event_type">
+                <option value="">Все события</option>
+                {% for event_type in chat_audit_event_types %}
+                    <option value="{{ event_type }}">{{ event_type }}</option>
+                {% endfor %}
+            </select>
+        </label>
+        <label>
+            Limit
+            <span class="muted">1..500; по умолчанию {{ chat_audit_default_limit }}.</span>
+            <input type="number" name="limit" min="1" max="500" value="{{ chat_audit_default_limit }}">
+        </label>
+        <div class="form-actions">
+            <button class="btn" type="submit">Обновить</button>
+        </div>
+    </form>
+    <div class="flash flash--error" id="chat-audit-error" hidden></div>
+    <div class="table-wrapper">
+        <table class="table chat-audit-table">
+            <thead>
+                <tr>
+                    <th>Время</th>
+                    <th>Actor</th>
+                    <th>Persona</th>
+                    <th>Session</th>
+                    <th>Событие</th>
+                    <th>Домены</th>
+                    <th>Детали</th>
+                </tr>
+            </thead>
+            <tbody id="chat-audit-table-body">
+                <tr id="chat-audit-empty">
+                    <td colspan="7" class="muted">Событий ещё нет — заполните фильтр и нажмите «Обновить».</td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+</section>
+
 <section class="panel narrow">
     <div class="panel-header">
         <div>
@@ -680,14 +753,16 @@
 (function () {
     const TOKEN_STORAGE_KEY = "svarokAdminToken";
     const card = document.getElementById("llm-status-card");
-    if (!card) {
-        return;
-    }
     const refreshBtn = document.getElementById("llm-refresh-btn");
     const changeBtn = document.getElementById("llm-change-token");
     const indicator = document.getElementById("llm-health-status");
     const snippetEl = document.getElementById("llm-health-snippet");
     const metaEl = document.getElementById("llm-health-meta");
+    const chatAuditForm = document.getElementById("chat-audit-form");
+    const chatAuditBody = document.getElementById("chat-audit-table-body");
+    const chatAuditEmptyRow = document.getElementById("chat-audit-empty");
+    const chatAuditError = document.getElementById("chat-audit-error");
+    const chatAuditSubmit = chatAuditForm?.querySelector('button[type="submit"]');
     const classes = {
         ok: "llm-health-status--ok",
         fallback: "llm-health-status--fallback",
@@ -781,22 +856,205 @@
         }
     }
 
+    function setChatAuditError(message) {
+        if (!chatAuditError) {
+            return;
+        }
+        if (!message) {
+            chatAuditError.hidden = true;
+            chatAuditError.textContent = "";
+        } else {
+            chatAuditError.hidden = false;
+            chatAuditError.textContent = message;
+        }
+    }
+
+    function formatDate(value) {
+        if (!value) {
+            return "—";
+        }
+        try {
+            const parsed = new Date(value);
+            if (!Number.isNaN(parsed.getTime())) {
+                return parsed.toLocaleString();
+            }
+        } catch (error) {
+            return value;
+        }
+        return value;
+    }
+
+    function shortId(value) {
+        if (!value) {
+            return "—";
+        }
+        const str = String(value);
+        if (str.length <= 10) {
+            return str;
+        }
+        return `${str.slice(0, 8)}…`;
+    }
+
+    function renderDetailValue(value) {
+        if (value === null || value === undefined || value === "") {
+            return "—";
+        }
+        if (Array.isArray(value)) {
+            return value.map(renderDetailValue).join(", ");
+        }
+        if (typeof value === "object") {
+            try {
+                return JSON.stringify(value);
+            } catch (error) {
+                return String(value);
+            }
+        }
+        return String(value);
+    }
+
+    function summarizeDetails(details) {
+        if (!details || typeof details !== "object") {
+            return "—";
+        }
+        const priority = ["reason", "error", "banner", "blocked", "policy_key", "trace_id"];
+        const parts = [];
+        for (const key of priority) {
+            if (details[key] !== undefined && details[key] !== null && details[key] !== "") {
+                parts.push(`${key}: ${renderDetailValue(details[key])}`);
+            }
+        }
+        if (!parts.length) {
+            Object.keys(details)
+                .filter((key) => key !== "message_text")
+                .slice(0, 3)
+                .forEach((key) => {
+                    parts.push(`${key}: ${renderDetailValue(details[key])}`);
+                });
+        }
+        return parts.length ? parts.join(" · ") : "—";
+    }
+
+    function addCell(row, value) {
+        const cell = document.createElement("td");
+        cell.textContent = value === null || value === undefined || value === "" ? "—" : value;
+        row.appendChild(cell);
+    }
+
+    function renderChatAuditRows(items) {
+        if (!chatAuditBody) {
+            return;
+        }
+        chatAuditBody.innerHTML = "";
+        if (!items || !items.length) {
+            if (chatAuditEmptyRow) {
+                chatAuditEmptyRow.hidden = false;
+            }
+            return;
+        }
+        if (chatAuditEmptyRow) {
+            chatAuditEmptyRow.hidden = true;
+        }
+        items.forEach((item) => {
+            const row = document.createElement("tr");
+            addCell(row, formatDate(item.created_at));
+            addCell(row, item.actor_label || item.actor_id || "—");
+            addCell(row, item.persona_key || "—");
+            addCell(row, shortId(item.chat_session_id));
+            addCell(row, item.event_type || "—");
+            addCell(row, item.data_domains && item.data_domains.length ? item.data_domains.join(", ") : "—");
+            addCell(row, summarizeDetails(item.details));
+            chatAuditBody.appendChild(row);
+        });
+    }
+
+    async function runChatAudit() {
+        if (!chatAuditForm) {
+            return;
+        }
+        setChatAuditError("");
+        if (chatAuditSubmit) {
+            chatAuditSubmit.disabled = true;
+        }
+        try {
+            const token = await ensureToken(false);
+            if (!token) {
+                setChatAuditError("Нужен X-Admin-Token");
+                return;
+            }
+            const formData = new FormData(chatAuditForm);
+            const params = new URLSearchParams();
+            const actor = (formData.get("actor_id") || "").toString().trim();
+            if (actor) {
+                params.set("actor_id", actor);
+            }
+            const sessionId = (formData.get("chat_session_id") || "").toString().trim();
+            if (sessionId) {
+                params.set("chat_session_id", sessionId);
+            }
+            const persona = (formData.get("persona_key") || "").toString().trim();
+            if (persona) {
+                params.set("persona_key", persona);
+            }
+            const eventType = (formData.get("event_type") || "").toString().trim();
+            if (eventType) {
+                params.set("event_type", eventType);
+            }
+            const limitRaw = (formData.get("limit") || "").toString().trim();
+            const limitValue = limitRaw || chatAuditForm.elements.namedItem("limit")?.value || "";
+            if (limitValue) {
+                params.set("limit", limitValue);
+            }
+            const response = await fetch(`/admin/chat-audit?${params.toString()}`, {
+                method: "GET",
+                headers: {
+                    "X-Admin-Token": token,
+                    "Accept": "application/json",
+                },
+                cache: "no-store",
+            });
+            if (!response.ok) {
+                throw new Error(`HTTP ${response.status}`);
+            }
+            const payload = await response.json();
+            if (!payload.ok) {
+                throw new Error(payload.reason || payload.error || "request_failed");
+            }
+            renderChatAuditRows(payload.items || []);
+        } catch (error) {
+            console.error("Chat audit fetch failed", error);
+            setChatAuditError("Не удалось загрузить события");
+        } finally {
+            if (chatAuditSubmit) {
+                chatAuditSubmit.disabled = false;
+            }
+        }
+    }
+
+    chatAuditForm?.addEventListener("submit", (event) => {
+        event.preventDefault();
+        runChatAudit();
+    });
+
     refreshBtn?.addEventListener("click", () => runHealth(false));
     changeBtn?.addEventListener("click", async () => {
         const token = await ensureToken(true);
         if (token) {
-            setMeta("token обновлён");
-            runHealth(false);
-        } else {
+            if (card) {
+                setMeta("token обновлён");
+                runHealth(false);
+            }
+        } else if (card) {
             setIndicator("unknown", "токен сброшен");
             setSnippet("—");
             setMeta("token удалён");
         }
     });
 
-    setMeta(`mode=${card.dataset.llmMode || "stub"}`);
-    if (localStorage.getItem(TOKEN_STORAGE_KEY)) {
-        runHealth(false);
+    if (card) {
+        setMeta(`mode=${card.dataset.llmMode || "stub"}`);
+        if (localStorage.getItem(TOKEN_STORAGE_KEY)) {
+            runHealth(false);
+        }
     }
 })();
 </script>

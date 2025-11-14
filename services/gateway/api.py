@@ -133,6 +133,49 @@ _ADMIN_LIMIT_DEFAULT = 100
 _ADMIN_LIMIT_MAX = 500
 _ADMIN_EFFECT_VALUES = {"allow", "deny"}
 _ROUTE_KIND_VALUES = {"tool", "pipeline"}
+_CHAT_AUDIT_LIMIT_DEFAULT = 100
+_CHAT_AUDIT_LIMIT_MAX = 500
+_CHAT_AUDIT_FETCH_LIMIT = 500
+_CHAT_AUDIT_ACTIONS = {
+    "chat_message_started",
+    "chat_message_finished",
+    "persona_access_denied",
+    "data_domain_access_denied",
+    "data_domain_access_granted",
+}
+_CHAT_AUDIT_BANNER_EVENT_MAP = {
+    "guard_blocked": "guard_blocked",
+    "file_blocked": "file_vet_blocked",
+    "vet_pending": "file_vet_pending",
+}
+_CHAT_AUDIT_EVENT_TYPES = frozenset(_CHAT_AUDIT_ACTIONS | set(_CHAT_AUDIT_BANNER_EVENT_MAP.values()))
+_CHAT_AUDIT_DETAIL_KEYS = {
+    "reason",
+    "blocked",
+    "banner",
+    "domains",
+    "file_domains",
+    "file_ids",
+    "attachments",
+    "blocked_ids",
+    "pending_ids",
+    "has_files",
+    "mode",
+    "status_code",
+    "job_type",
+    "tool_name",
+    "error",
+    "policy_key",
+    "policy_version",
+    "policy_version_id",
+    "policy_source",
+    "persona_key",
+    "keyword",
+    "vet_reason",
+    "actor_id",
+    "data_domain_key",
+}
+_CHAT_AUDIT_TENANT_IDS = tuple(sorted({CHAT_TENANT_ID, CHAT_FILE_TENANT_ID}))
 
 _BASE_DIR = Path(__file__).resolve().parent
 _UI_DIR = _BASE_DIR / "ui"
@@ -172,6 +215,29 @@ class AuthenticatedUser:
     user_id: str
     actor_id: str
     username: str
+
+
+@dataclass
+class AuditFilter:
+    actor_id: uuid.UUID | None = None
+    chat_session_id: uuid.UUID | None = None
+    persona_key: str | None = None
+    event_types: list[str] | None = None
+    limit: int = _CHAT_AUDIT_LIMIT_DEFAULT
+
+
+@dataclass
+class AuditEntry:
+    id: Any
+    created_at: datetime | None
+    actor_id: str | None
+    actor_label: str | None
+    chat_session_id: str | None
+    persona_key: str | None
+    event_type: str
+    data_domains: list[str]
+    policy_key: str | None
+    details: dict[str, Any]
 
 
 def _base64url_encode(data: bytes) -> str:
@@ -931,6 +997,21 @@ def _serialize_admin_audit(row: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _serialize_chat_audit_entry(entry: AuditEntry) -> dict[str, Any]:
+    return {
+        "id": str(entry.id) if entry.id is not None else None,
+        "created_at": _serialize_timestamp(entry.created_at),
+        "actor_id": entry.actor_id,
+        "actor_label": entry.actor_label or entry.actor_id,
+        "chat_session_id": entry.chat_session_id,
+        "persona_key": entry.persona_key,
+        "event_type": entry.event_type,
+        "data_domains": entry.data_domains,
+        "policy_key": entry.policy_key,
+        "details": entry.details,
+    }
+
+
 def _normalize_data_domain_key(value: str | None) -> str:
     normalized = (value or "").strip().lower()
     return normalized or DEFAULT_DATA_DOMAIN_KEY
@@ -1078,6 +1159,22 @@ def _load_usernames_by_actor(session: Session, actor_ids: Iterable[uuid.UUID]) -
         models.users.c.username,
     ).where(models.users.c.actor_id.in_(ids))
     rows = session.execute(stmt).mappings().all()
+    if not rows and ids:
+        fallback_rows: list[Mapping[str, Any]] = []
+        for actor_id in ids:
+            row = (
+                session.execute(
+                    sa.select(models.users.c.actor_id, models.users.c.username).where(
+                        models.users.c.actor_id == actor_id
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            if row:
+                fallback_rows.append(row)
+        if fallback_rows:
+            rows = fallback_rows
     username_map: dict[uuid.UUID, str] = {}
     for row in rows:
         actor_id = _ensure_uuid(row.get("actor_id"))
@@ -1106,6 +1203,209 @@ def _load_persona_map(session: Session, persona_keys: Iterable[str]) -> dict[str
     )
     rows = session.execute(stmt).mappings().all()
     return {row["key"]: row for row in rows if row.get("key")}
+
+
+def _collect_actor_labels(session: Session, actor_values: Iterable[Any]) -> dict[str, str]:
+    normalized: dict[str, uuid.UUID] = {}
+    for value in actor_values:
+        if value is None:
+            continue
+        actor_str = str(value).strip()
+        if not actor_str or actor_str in normalized:
+            continue
+        actor_uuid = _ensure_uuid(actor_str)
+        if actor_uuid:
+            normalized[actor_str] = actor_uuid
+    if not normalized:
+        return {}
+    actor_ids = list(normalized.values())
+    usernames = _load_usernames_by_actor(session, actor_ids)
+    display_map: dict[uuid.UUID, str] = {}
+    if actor_ids:
+        stmt = (
+            sa.select(models.actors.c.actor_id, models.actors.c.display_name)
+            .where(models.actors.c.actor_id.in_(actor_ids))
+        )
+        rows = session.execute(stmt).mappings().all()
+        if not rows:
+            rows = []
+            for actor_id in actor_ids:
+                row = (
+                    session.execute(
+                        sa.select(models.actors.c.actor_id, models.actors.c.display_name).where(
+                            models.actors.c.actor_id == actor_id
+                        )
+                    )
+                    .mappings()
+                    .first()
+                )
+                if row:
+                    rows.append(row)
+        for row in rows:
+            actor_uuid = _ensure_uuid(row.get("actor_id"))
+            display_name = (row.get("display_name") or "").strip()
+            if actor_uuid and display_name:
+                display_map[actor_uuid] = display_name
+    labels: dict[str, str] = {}
+    for actor_str, actor_uuid in normalized.items():
+        label = usernames.get(actor_uuid) or display_map.get(actor_uuid)
+        if label:
+            labels[actor_str] = label
+    return labels
+
+
+def _normalize_optional_persona(value: str | None) -> str | None:
+    if not value:
+        return None
+    return _sanitize_persona_key(value)
+
+
+def _extract_chat_audit_persona(data: Mapping[str, Any] | None) -> str | None:
+    if not isinstance(data, Mapping):
+        return None
+    persona_value = data.get("persona_key") or data.get("persona")
+    if not persona_value:
+        return None
+    return _sanitize_persona_key(str(persona_value))
+
+
+def _extract_chat_session_id(data: Mapping[str, Any] | None) -> str | None:
+    if not isinstance(data, Mapping):
+        return None
+    value = data.get("chat_session_id") or data.get("session_id")
+    if not value:
+        return None
+    return str(value)
+
+
+def _extract_data_domains(data: Mapping[str, Any] | None) -> list[str]:
+    if not isinstance(data, Mapping):
+        return []
+    domains: list[str] = []
+    for key in ("domains", "data_domains", "file_domains"):
+        values = data.get(key)
+        if not isinstance(values, (list, tuple, set)):
+            continue
+        for value in values:
+            item = str(value).strip()
+            if item and item not in domains:
+                domains.append(item)
+    return domains
+
+
+def _coerce_audit_detail_value(value: Any) -> Any:
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    if isinstance(value, uuid.UUID):
+        return str(value)
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, (list, tuple, set)):
+        return [_coerce_audit_detail_value(item) for item in value]
+    if isinstance(value, Mapping):
+        return {str(key): _coerce_audit_detail_value(val) for key, val in value.items()}
+    return str(value)
+
+
+def _summarize_chat_audit_details(action: str, data: Mapping[str, Any] | None, trace_id: Any) -> dict[str, Any]:
+    summary: dict[str, Any] = {}
+    if trace_id:
+        summary["trace_id"] = str(trace_id)
+    if not isinstance(data, Mapping):
+        return summary
+    for key in _CHAT_AUDIT_DETAIL_KEYS:
+        if key not in data:
+            continue
+        value = data.get(key)
+        if value is None:
+            continue
+        summary[key] = _coerce_audit_detail_value(value)
+    attachments = data.get("attachments")
+    if isinstance(attachments, (list, tuple, set)):
+        summary["attachments_count"] = len(list(attachments))
+    if "persona_key" in summary:
+        summary["persona_key"] = _sanitize_persona_key(str(summary["persona_key"]))
+    return summary
+
+
+def _resolve_chat_audit_event_type(action: str, data: Mapping[str, Any] | None) -> str:
+    if isinstance(data, Mapping):
+        banner = str(data.get("banner") or "").strip().lower()
+        derived = _CHAT_AUDIT_BANNER_EVENT_MAP.get(banner)
+        if derived:
+            return derived
+    return action
+
+
+def fetch_chat_audit_entries(session: Session, flt: AuditFilter) -> list[AuditEntry]:
+    tenant_ids = [tenant for tenant in _CHAT_AUDIT_TENANT_IDS if tenant]
+    if not tenant_ids:
+        return []
+    stmt = (
+        sa.select(
+            models.audit_log.c.id,
+            models.audit_log.c.tenant_id,
+            models.audit_log.c.actor,
+            models.audit_log.c.action,
+            models.audit_log.c.obj_type,
+            models.audit_log.c.obj_id,
+            models.audit_log.c.data,
+            models.audit_log.c.created_at,
+        )
+        .where(models.audit_log.c.tenant_id.in_(tenant_ids))
+        .where(models.audit_log.c.action.in_(_CHAT_AUDIT_ACTIONS))
+        .order_by(models.audit_log.c.created_at.desc())
+        .limit(_CHAT_AUDIT_FETCH_LIMIT)
+    )
+    rows = session.execute(stmt).mappings().all()
+    if not rows:
+        return []
+    sorted_rows = sorted(
+        rows,
+        key=lambda row: row.get("created_at") or datetime.min.replace(tzinfo=timezone.utc),
+        reverse=True,
+    )
+    actor_labels = _collect_actor_labels(session, [row.get("actor") for row in sorted_rows])
+    actor_filter = str(flt.actor_id) if flt.actor_id else None
+    session_filter = str(flt.chat_session_id) if flt.chat_session_id else None
+    persona_filter = _normalize_optional_persona(flt.persona_key)
+    event_filter = set(flt.event_types or [])
+    safe_limit = max(1, min(flt.limit or _CHAT_AUDIT_LIMIT_DEFAULT, _CHAT_AUDIT_LIMIT_MAX))
+    entries: list[AuditEntry] = []
+    for row in sorted_rows:
+        action = row.get("action")
+        if action not in _CHAT_AUDIT_ACTIONS:
+            continue
+        payload = row.get("data") if isinstance(row.get("data"), Mapping) else {}
+        event_type = _resolve_chat_audit_event_type(action or "", payload)
+        if event_filter and event_type not in event_filter:
+            continue
+        actor_value = row.get("actor")
+        actor_str = str(actor_value).strip() if actor_value else None
+        if actor_filter and actor_str != actor_filter:
+            continue
+        persona_value = _extract_chat_audit_persona(payload)
+        if persona_filter and persona_value != persona_filter:
+            continue
+        session_value = _extract_chat_session_id(payload)
+        if session_filter and session_value != session_filter:
+            continue
+        entry = AuditEntry(
+            id=row.get("id"),
+            created_at=row.get("created_at"),
+            actor_id=actor_str,
+            actor_label=actor_labels.get(actor_str or ""),
+            chat_session_id=session_value,
+            persona_key=persona_value,
+            event_type=event_type,
+            data_domains=_extract_data_domains(payload),
+            policy_key=payload.get("policy_key"),
+            details=_summarize_chat_audit_details(action or "", payload, row.get("obj_id")),
+        )
+        entries.append(entry)
+        if len(entries) >= safe_limit:
+            break
+    return entries
 
 
 def _record_data_domain_event(
@@ -2166,6 +2466,8 @@ def _ops_page_context(
         "llm_mode": llm_mode or _get_llm_mode_from_env(),
         "chat_personas": personas or [],
         "persona_access": persona_access or [],
+        "chat_audit_event_types": sorted(_CHAT_AUDIT_EVENT_TYPES),
+        "chat_audit_default_limit": _CHAT_AUDIT_LIMIT_DEFAULT,
     }
 
 
@@ -2702,6 +3004,44 @@ async def admin_delete_actor(actor_id: uuid.UUID, request: Request):
     finally:
         session.close()
     return _admin_ok(deleted=True)
+
+
+@app.get("/admin/chat-audit")
+async def admin_chat_audit(
+    request: Request,
+    actor_id: str | None = Query(default=None),
+    chat_session_id: str | None = Query(default=None),
+    persona_key: str | None = Query(default=None),
+    event_type: list[str] | None = Query(default=None),
+    limit: int = Query(default=_CHAT_AUDIT_LIMIT_DEFAULT, ge=1, le=_CHAT_AUDIT_LIMIT_MAX),
+):
+    ensure_admin(request)
+    actor_uuid = _ensure_uuid(actor_id)
+    if actor_id and not actor_uuid:
+        return _admin_error(400, "invalid_actor_id", error="bad_request")
+    session_uuid = _ensure_uuid(chat_session_id)
+    if chat_session_id and not session_uuid:
+        return _admin_error(400, "invalid_chat_session_id", error="bad_request")
+    persona_filter = _normalize_optional_persona(persona_key)
+    normalized_events: list[str] = []
+    for raw in event_type or []:
+        normalized = (raw or "").strip()
+        if normalized and normalized in _CHAT_AUDIT_EVENT_TYPES:
+            normalized_events.append(normalized)
+    audit_filter = AuditFilter(
+        actor_id=actor_uuid,
+        chat_session_id=session_uuid,
+        persona_key=persona_filter,
+        event_types=normalized_events or None,
+        limit=limit,
+    )
+    session: Session = SessionLocal()
+    try:
+        entries = fetch_chat_audit_entries(session, audit_filter)
+    finally:
+        session.close()
+    items = [_serialize_chat_audit_entry(entry) for entry in entries]
+    return _admin_ok(items=items)
 
 
 @app.get("/admin/audit-log")
@@ -4877,6 +5217,7 @@ def _chat_upstream_error_response(persona_key: str | None = None) -> JSONRespons
         "ok": False,
         "blocked": False,
         "reason": "upstream_error",
+        "error": "upstream_error",
         "message": "Chat backend unavailable",
     }
     persona_value, persona = _resolve_persona(persona_key)

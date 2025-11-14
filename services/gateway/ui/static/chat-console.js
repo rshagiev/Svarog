@@ -859,6 +859,42 @@ function hideError(container) {
     }
 }
 
+function extractErrorMessage(payload) {
+    if (!payload) {
+        return "request_failed";
+    }
+    if (typeof payload === "string") {
+        return payload || "request_failed";
+    }
+    if (payload.error) {
+        return payload.error;
+    }
+    const detail = payload.detail;
+    if (typeof detail === "string") {
+        return detail;
+    }
+    if (Array.isArray(detail)) {
+        const combined = detail
+            .map((entry) => (entry && (entry.msg || entry.type)) || "")
+            .filter(Boolean)
+            .join("; ");
+        if (combined) {
+            return combined;
+        }
+    } else if (detail && typeof detail === "object") {
+        if (detail.msg || detail.type) {
+            return detail.msg || detail.type;
+        }
+    }
+    if (payload.message) {
+        return payload.message;
+    }
+    if (payload.reason) {
+        return payload.reason;
+    }
+    return "request_failed";
+}
+
 async function apiRequest(path, { method = "GET", body, headers = {}, isForm = false } = {}) {
     if (!state.token) {
         throw new Error("auth_required");
@@ -879,9 +915,10 @@ async function apiRequest(path, { method = "GET", body, headers = {}, isForm = f
     const isJson = contentType.includes("json");
     const payload = isJson ? await response.json() : await response.text();
     if (!response.ok) {
-        const message = (payload && payload.error) || payload?.detail || "request_failed";
+        const message = extractErrorMessage(payload);
         const error = new Error(message);
         error.status = response.status;
+        error.payload = payload;
         throw error;
     }
     return payload;

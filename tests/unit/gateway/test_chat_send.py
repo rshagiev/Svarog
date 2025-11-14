@@ -577,6 +577,8 @@ async def test_chat_send_upstream_error(gateway_client, user_factory, monkeypatc
     body = response.json()
     assert body["ok"] is False
     assert body["reason"] == "upstream_error"
+    assert body["error"] == "upstream_error"
+    assert body["message"] == "Chat backend unavailable"
     assert body["persona_key"] == gateway_api.DEFAULT_CHAT_PERSONA_KEY
 
 

@@ -38,6 +38,12 @@
 - Секция **Chat personas** берёт данные из `GET /admin/personas` (key, label, system_prompt_preview, `input/output/file_policy_key`, usage count) — разворачиваем `<details>`, чтобы показать промты/override-политики.
 - Секция **Persona access** использует `GET /admin/persona-access` и показывает actor_id/display_name/type, persona_label/key и эффект. Так проще отследить, кому выдали бухгалтерскую роль, а кому — security.
 
+### Chat Audit Explorer (`/admin/chat-audit`)
+- `/ops` теперь содержит панель **Chat Audit Explorer**: форма собирает `actor_id`, `chat_session_id`, `persona_key`, `event_type`, `limit` и делает `GET /admin/chat-audit` с `X-Admin-Token`. Всё read-only и не влияет на пайплайны.
+- Поддерживаемые `event_type`: базовые `chat_message_started/finished`, `persona_access_denied`, `data_domain_access_{granted,denied}` и агрегаты `guard_blocked`, `file_vet_blocked`, `file_vet_pending` (они вычисляются по `banner` → guard/file вет блоки).
+- Ответ отсортирован по `created_at desc`, `limit` по умолчанию 100 (максимум 500). UI показывает время, actor label, persona, усечённый session_id, список доменов и компактное описание (`reason`, `policy_key`, `trace_id`, `blocked`), чтобы оператору не приходилось лезть в сырые json.
+- Из `details` намеренно удалены `message_text`/ответы пользователя: остаются только reason codes, policy metadata, IDs и статусы guard'ов/ветов. Это безопасно для демонстраций/расследований в Ops.
+
 ### Catalog `/admin/personas`
 - `GET /admin/personas` — список всех персон (key, label, описание, системный промт, overrides и `session_count`). Используется UI `/ops`.
 - `POST /admin/personas` — создать новую роль (требует `key`, `label`, `system_prompt`, опциональные `*_policy_key`). Возвращает созданную запись.
