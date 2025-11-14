@@ -53,6 +53,7 @@ Seedим демо-данные, поднимаем стек (`gateway`, `worker`
 - Загружайте `demo/infected_zw.txt`, `demo/q4_white_on_white.docx` через UI. При `status=quarantine` отображается `reason_code`, `explanation`, `highlights` (≤5).
 - `/jobs` таблица показывает pending/leased/failed. При нажатии Requeue или `curl -X POST http://localhost:8002/jobs/<job_id>/requeue` задача возвращается в pending, `audit_log.job_requeued` фиксирует, `trace_id` доступен в `/replay`.
 - Chat Console теперь выглядит как обычный мессенджер: слева логин и список чатов с кнопкой «Новый чат», справа — история сообщений и компактный composer со скрепкой. Вет/доменные статусы остаются под капотом `/chat/upload`, а в UI показываются только чипы файлов и кнопка **Audit** в каждом сообщении.
+- В хедере консоли есть селектор **Persona**: данные подтягиваются из `/chat/profile → personas`, можно быстро переключаться между generic/accounting/security и показать, как метка чата и guards меняются в зависимости от роли (системный промт, override-политики).
 - LLM Harness v2 (`services/gateway/llm.py`) поддерживает два режима: `SVAROK_LLM_MODE=stub` (по умолчанию) оставляет детерминированную заглушку для демо, а `SVAROK_LLM_MODE=provider` включает обращение к внешнему LLM (сейчас — HTTP-совместимый OpenAI Chat API). Для провайдера задайте `SVAROK_LLM_API_KEY`, при необходимости `SVAROK_LLM_MODEL`, `SVAROK_LLM_API_URL`, `SVAROK_LLM_TIMEOUT`, перезапустите `gateway`, и пайплайн `chat_guarded_v1` продолжит работать без изменений. При ошибках провайдера harness мягко откатывается на stub и пишет предупреждение в логи, чтобы чат не «умирал» в демо.
 - Для ops/безопасников есть `/admin`: вводим `dev-admin-token`, добавляем акторов, создаём `username/password` и смотрим audit/trace-логи без ручных SQL.
 
@@ -65,6 +66,7 @@ Seedим демо-данные, поднимаем стек (`gateway`, `worker`
    - `POST http://localhost:8080/ops/jobs/requeue-failed?limit=50&include_poison=true` → `BatchRequeueResponse` (`job_ids`, `trace_ids`, `requeued`).
    - `GET http://localhost:8080/ops/doc/<doc_id>/download` → `Content-Disposition: attachment` (`status in {quarantine, failed}`).
 4. Для triage см. `docs/runbooks/backpressure_triage.md` (backpressure, queue depth/oldest age, requeue, download). `docs/ops/console.md` описывает API, `docs/ops/metrics.md` — метрики, `docs/ops/slo.md` — цели SLA.
+5. В секции *Chat personas* на `/ops` можно показать каталог ролей (данные `GET /admin/personas`), раскрыть системный промт и override-политики. Тут же имеет смысл продемонстрировать `POST/PATCH /admin/personas` (через `curl` или Postman) и то, что селектор чата/guard-инструменты мгновенно подхватывают изменения.
 
 ## Data domain guard (chat)
 1. Через Admin API добавьте домен (если нужно) и выдайте `allow` актору-бухгалтеру:

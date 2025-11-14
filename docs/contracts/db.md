@@ -196,6 +196,24 @@
 }
 ```
 
+### Таблица `chat_personas`
+```json
+{
+  "columns": [
+    {"name": "key", "type": "TEXT", "nullable": false},
+    {"name": "label", "type": "TEXT", "nullable": false},
+    {"name": "description", "type": "TEXT", "nullable": true},
+    {"name": "system_prompt", "type": "TEXT", "nullable": false},
+    {"name": "input_policy_key", "type": "TEXT", "nullable": true},
+    {"name": "output_policy_key", "type": "TEXT", "nullable": true},
+    {"name": "file_policy_key", "type": "TEXT", "nullable": true},
+    {"name": "created_at", "type": "TIMESTAMP WITH TIME ZONE", "nullable": false}
+  ],
+  "primary_key": ["key"]
+}
+```
+> `chat_sessions.persona_key` логически ссылается на `chat_personas.key` и определяет, какой системный промт и override-политики будут использованы guard-инструментами и LLM harness.
+
 ### Таблица `chat_messages`
 ```json
 {

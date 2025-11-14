@@ -69,6 +69,7 @@ class InMemoryDB:
     users: dict[str, dict[str, Any]] = field(default_factory=dict)
     chat_files: dict[str, dict[str, Any]] = field(default_factory=dict)
     chat_messages: list[dict[str, Any]] = field(default_factory=list)
+    chat_personas: dict[str, dict[str, Any]] = field(default_factory=dict)
     chat_sessions: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def session_factory(self) -> "FakeSession":
@@ -212,6 +213,45 @@ def _seed_chat_guarded_pipeline(store: InMemoryDB) -> None:
         "created_at": now,
         "updated_at": now,
     }
+
+
+def _seed_chat_personas(store: InMemoryDB) -> None:
+    if store.chat_personas:
+        return
+    now = datetime.now(timezone.utc)
+    personas = [
+        {
+            "key": "generic",
+            "label": "Обычный ассистент",
+            "description": "Базовый режим без специализации.",
+            "system_prompt": "Ты — нейтральный ассистент Svarog. Отвечай кратко и уточняй детали.",
+            "input_policy_key": None,
+            "output_policy_key": None,
+            "file_policy_key": None,
+        },
+        {
+            "key": "accounting_assistant",
+            "label": "Ассистент по бухгалтерии",
+            "description": "Помогает с бухучётом и отчётностью.",
+            "system_prompt": "Ты помогаешь с бухгалтерией, указываешь на регуляторные требования и риски.",
+            "input_policy_key": None,
+            "output_policy_key": None,
+            "file_policy_key": None,
+        },
+        {
+            "key": "security_analyst",
+            "label": "Ассистент по безопасности",
+            "description": "Фокус на расследованиях и логах.",
+            "system_prompt": "Ты анализируешь инциденты безопасности, формируешь гипотезы и действия.",
+            "input_policy_key": None,
+            "output_policy_key": None,
+            "file_policy_key": None,
+        },
+    ]
+    for persona in personas:
+        entry = dict(persona)
+        entry["created_at"] = now
+        store.chat_personas[entry["key"]] = entry
 
 def _seed_data_domains(store: InMemoryDB) -> None:
     if store.data_domains:
@@ -929,6 +969,15 @@ class FakeSession:
             if isinstance(user_id, str):
                 entry["user_id"] = uuid.UUID(user_id)
             self._store.chat_sessions[str(session_id)] = entry
+        elif table == "chat_personas":
+            entry = values.copy()
+            entry.setdefault("created_at", datetime.now(timezone.utc))
+            key = (entry.get("key") or "").strip()
+            if not key:
+                raise sa_exc.IntegrityError("persona_key_required", params=None, orig=_IntegrityStub("23505"))
+            if key in self._store.chat_personas:
+                raise sa_exc.IntegrityError("persona_exists", params=None, orig=_IntegrityStub("23505"))
+            self._store.chat_personas[key] = entry
         elif table == "job_tool_router":
             entry = values.copy()
             entry.setdefault("created_at", datetime.now(timezone.utc))
@@ -987,6 +1036,8 @@ class FakeSession:
             records = list(self._store.policies.values())
         elif table == "chat_sessions":
             records = list(self._store.chat_sessions.values())
+        elif table == "chat_personas":
+            records = list(self._store.chat_personas.values())
         else:
             return FakeResult([])
         target = _where_value(statement.whereclause)
@@ -1072,6 +1123,11 @@ class FakeSession:
             keys_to_remove = [key for key, row in self._store.chat_sessions.items() if row.get(column) == value]
             for key in keys_to_remove:
                 self._store.chat_sessions.pop(key, None)
+                removed += 1
+        elif table == "chat_personas":
+            keys_to_remove = [key for key, row in self._store.chat_personas.items() if row.get(column) == value]
+            for key in keys_to_remove:
+                self._store.chat_personas.pop(key, None)
                 removed += 1
         elif table == "jobs":
             remaining_jobs: list[dict[str, Any]] = []
@@ -1178,6 +1234,8 @@ class FakeSession:
             rows = list(self._store.chat_messages)
         elif table == "users":
             rows = list(self._store.users.values())
+        elif table == "chat_personas":
+            rows = list(self._store.chat_personas.values())
         elif table == "chat_files":
             rows = list(self._store.chat_files.values())
         elif table == "job_tool_router":
@@ -1239,7 +1297,10 @@ class FakeSession:
 def in_memory_db(monkeypatch: pytest.MonkeyPatch) -> InMemoryDB:
     store = InMemoryDB()
     _seed_data_domains(store)
+    _seed_chat_personas(store)
     monkeypatch.setattr(gateway_api, "SessionLocal", store.session_factory)
+    gateway_api.persona_store.set_session_factory(store.session_factory)
+    gateway_api.persona_store.invalidate()
     monkeypatch.setattr(leshiy_api, "SessionLocal", store.session_factory)
     monkeypatch.setattr(svarok_api, "SessionLocal", store.session_factory)
     monkeypatch.setattr(toolgate_main, "SessionLocal", store.session_factory)

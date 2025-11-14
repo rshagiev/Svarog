@@ -25,6 +25,7 @@ def test_llm_stub_generic_persona_includes_prompt(monkeypatch) -> None:
     monkeypatch.setenv("SVAROK_LLM_MODE", "stub")
     request = ChatLLMRequest(
         persona_key="generic",
+        persona_label="Ассистент",
         messages=[ChatLLMMessage(role="user", content="Привет, как дела?")],
     )
     response = run_chat_llm(request)
@@ -38,6 +39,7 @@ def test_llm_stub_accounting_persona_changes_label(monkeypatch) -> None:
     monkeypatch.setenv("SVAROK_LLM_MODE", "stub")
     request = ChatLLMRequest(
         persona_key="accounting_assistant",
+        persona_label="Ассистент по бухгалтерии",
         messages=[ChatLLMMessage(role="user", content="Сводка по бюджету")],
     )
     response = run_chat_llm(request)
@@ -74,6 +76,8 @@ def test_llm_provider_mode_returns_completion(monkeypatch) -> None:
     monkeypatch.setattr(llm_module, "_call_provider_api", fake_call)
     request = ChatLLMRequest(
         persona_key="security_analyst",
+        persona_label="Аналитик",
+        system_prompt="Проанализируй журналы безопасности.",
         messages=[ChatLLMMessage(role="user", content="Найди уязвимости")],
     )
     response = run_chat_llm(request)
@@ -82,6 +86,7 @@ def test_llm_provider_mode_returns_completion(monkeypatch) -> None:
     assert response.content == "Provider says hello"
     assert captured["api_key"] == "sk-test"
     assert captured["messages"][0]["role"] == "system"
+    assert captured["messages"][0]["content"] == "Проанализируй журналы безопасности."
     assert captured["messages"][1]["role"] == "user"
 
 

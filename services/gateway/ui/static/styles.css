@@ -1046,3 +1046,27 @@ th {
 .info-callout p:last-child {
     margin-bottom: 0;
 }
+
+.personas-table .persona-policies {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 0.85rem;
+}
+
+.persona-prompt summary {
+    cursor: pointer;
+    font-weight: 600;
+    margin-bottom: 6px;
+}
+
+.persona-prompt pre {
+    margin: 0;
+    padding: 8px 10px;
+    background: #f5f7fb;
+    border-radius: 8px;
+    font-family: var(--font-mono);
+    font-size: 0.85rem;
+    white-space: pre-wrap;
+    line-height: 1.4;
+}

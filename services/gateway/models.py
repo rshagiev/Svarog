@@ -375,6 +375,24 @@ sa.Index(
     chat_files.c.vet_status,
 )
 
+chat_personas = sa.Table(
+    "chat_personas",
+    metadata,
+    sa.Column("key", sa.Text(), primary_key=True, nullable=False),
+    sa.Column("label", sa.Text(), nullable=False),
+    sa.Column("description", sa.Text(), nullable=True),
+    sa.Column("system_prompt", sa.Text(), nullable=False),
+    sa.Column("input_policy_key", sa.Text(), nullable=True),
+    sa.Column("output_policy_key", sa.Text(), nullable=True),
+    sa.Column("file_policy_key", sa.Text(), nullable=True),
+    sa.Column(
+        "created_at",
+        sa.DateTime(timezone=True),
+        server_default=sa.func.now(),
+        nullable=False,
+    ),
+)
+
 chat_sessions = sa.Table(
     "chat_sessions",
     metadata,
@@ -386,7 +404,7 @@ chat_sessions = sa.Table(
         nullable=False,
     ),
     sa.Column("title", sa.Text(), nullable=False, server_default=sa.text("'New chat'::text")),
-    sa.Column("persona_key", sa.Text(), nullable=True, server_default=sa.text("'default'::text")),
+    sa.Column("persona_key", sa.Text(), nullable=True, server_default=sa.text("'generic'::text")),
     sa.Column(
         "created_at",
         sa.DateTime(timezone=True),

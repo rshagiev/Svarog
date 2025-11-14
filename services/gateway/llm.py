@@ -17,21 +17,8 @@ class LLMMode(str, Enum):
     PROVIDER = "provider"
 
 
-PERSONA_LABELS = {
-    "generic": "Ассистент",
-    "default": "Ассистент",
-    "accounting": "Ассистент по бухгалтерии",
-    "accounting_assistant": "Ассистент по бухгалтерии",
-    "security_analyst": "Ассистент по безопасности",
-}
-SYSTEM_HINTS = {
-    "generic": "You are a helpful assistant.",
-    "default": "You are a helpful assistant.",
-    "accounting": "You are an assistant specialized in accounting and finance.",
-    "accounting_assistant": "You are an assistant specialized in accounting and finance.",
-    "security_analyst": "You are a security and risk analysis assistant.",
-}
-_DEFAULT_PERSONA_KEY = "generic"
+_DEFAULT_PERSONA_LABEL = "Ассистент"
+_DEFAULT_SYSTEM_PROMPT = "You are a helpful assistant."
 _SNIPPET_LIMIT = 200
 _PROVIDER_MAX_USER_CHARS = 2000
 
@@ -49,6 +36,8 @@ class ChatLLMRequest:
     trace_id: Optional[str] = None
     chat_session_id: Optional[str] = None
     actor_id: Optional[str] = None
+    persona_label: Optional[str] = None
+    system_prompt: Optional[str] = None
 
 
 @dataclass
@@ -87,24 +76,18 @@ def _last_user_message(messages: List[ChatLLMMessage] | None) -> str:
     return ""
 
 
-def _persona_key(value: str | None) -> str:
-    cleaned = (value or "").strip()
-    return cleaned or _DEFAULT_PERSONA_KEY
+def _persona_label_text(value: str | None) -> str:
+    text = (value or "").strip()
+    return text or _DEFAULT_PERSONA_LABEL
 
 
-def _persona_label(value: str | None) -> str:
-    persona = _persona_key(value)
-    return PERSONA_LABELS.get(persona, PERSONA_LABELS[_DEFAULT_PERSONA_KEY])
-
-
-def _system_hint(value: str | None) -> str:
-    persona = _persona_key(value)
-    return SYSTEM_HINTS.get(persona, SYSTEM_HINTS["generic"])
+def _system_prompt_text(value: str | None) -> str:
+    text = (value or "").strip()
+    return text or _DEFAULT_SYSTEM_PROMPT
 
 
 def _run_stub_backend(request: ChatLLMRequest) -> ChatLLMResponse:
-    persona = _persona_key(request.persona_key)
-    label = _persona_label(persona)
+    label = _persona_label_text(request.persona_label)
     last_user = _last_user_message(request.messages)
     snippet = _trim(last_user, _SNIPPET_LIMIT) or "нет текста запроса"
     content = f"[{label}] LLM пока отключён. Последний запрос: {snippet}"
@@ -158,11 +141,10 @@ def _run_provider_backend(request: ChatLLMRequest) -> ChatLLMResponse:
             provider_used=True,
             provider_error=error,
         )
-    persona = _persona_key(request.persona_key)
     last_user = _trim(_last_user_message(request.messages), _PROVIDER_MAX_USER_CHARS)
     prompt = last_user or "нет текста запроса"
     messages = [
-        {"role": "system", "content": _system_hint(persona)},
+        {"role": "system", "content": _system_prompt_text(request.system_prompt)},
         {"role": "user", "content": prompt},
     ]
     base_url, timeout, model = _provider_settings()

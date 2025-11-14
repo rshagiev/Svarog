@@ -66,6 +66,7 @@ from services.gateway.llm import (
     LLMMode,
     run_chat_llm,
 )
+from services.gateway.personas import PersonaRecord, PersonaStore
 
 app = FastAPI(title="Svarok Gateway", version="0.1.0")
 logger = get_logger("gateway")
@@ -108,14 +109,9 @@ CHAT_RESPONSE_MAX_CHARS = 4000
 CHAT_SESSION_PREVIEW_CHARS = 200
 NEW_CHAT_SESSION_TITLE = "New chat"
 DEFAULT_CHAT_SESSION_TITLE = "Default session"
-CHAT_PERSONAS: tuple[dict[str, str], ...] = (
-    {"key": "default", "label": "Обычный ассистент"},
-    {"key": "accounting_assistant", "label": "Бухгалтерский помощник"},
-    {"key": "security_analyst", "label": "Ассистент по безопасности"},
-)
-DEFAULT_CHAT_PERSONA_KEY = "default"
-_CHAT_PERSONA_KEYS = {entry["key"] for entry in CHAT_PERSONAS}
-_CHAT_PERSONA_LABELS = {entry["key"]: entry["label"] for entry in CHAT_PERSONAS}
+DEFAULT_CHAT_PERSONA_KEY = "generic"
+CHAT_PERSONA_CACHE_TTL_SECONDS = int(os.getenv("CHAT_PERSONA_CACHE_TTL", "30") or "30")
+CHAT_PERSONA_PREVIEW_CHARS = int(os.getenv("CHAT_PERSONA_PREVIEW_CHARS", "120") or "120")
 FILE_VET_BLOCKLIST_DEFAULT = ("malware", "blocked", "запрещено")
 DOCX_POLICY_PRESET = os.getenv("DOCX_POLICY_PRESET", "docx_default")
 CHAT_INPUT_POLICY_PRESET = os.getenv("CHAT_INPUT_POLICY_PRESET", "chat_input_default")
@@ -143,6 +139,11 @@ app.mount("/ui/static", StaticFiles(directory=str(_UI_DIR / "static")), name="ui
 CHAT_UPLOAD_DIR = Path(os.getenv("CHAT_UPLOAD_DIR", "./data/chat_uploads")).resolve()
 CHAT_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 _pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+persona_store = PersonaStore(
+    SessionLocal,
+    default_key=DEFAULT_CHAT_PERSONA_KEY,
+    cache_ttl_seconds=CHAT_PERSONA_CACHE_TTL_SECONDS,
+)
 
 _ingest_counter = Counter("ingest_requests_total", "Total ingest requests", ["service"])
 _gateway_counter = _ingest_counter.labels(service="gateway")
@@ -485,6 +486,7 @@ class ChatFileVetPayload(BaseModel):
     original_name: str | None = None
     mime_type: str | None = None
     size_bytes: int | None = None
+    persona_key: str | None = None
 
 
 class ChatFilesGuardRequest(BaseModel):
@@ -512,6 +514,79 @@ class ChatFileRecordPayload(BaseModel):
 class PolicyActivateRequest(BaseModel):
     version: int = Field(..., ge=1)
 
+
+class PersonaCreateRequest(BaseModel):
+    key: str
+    label: str
+    description: str | None = None
+    system_prompt: str
+    input_policy_key: str | None = None
+    output_policy_key: str | None = None
+    file_policy_key: str | None = None
+
+    @field_validator("key")
+    @classmethod
+    def _normalize_key(cls, value: str) -> str:
+        cleaned = (value or "").strip().lower()
+        if not cleaned:
+            raise ValueError("persona_key_required")
+        return cleaned
+
+    @field_validator("label")
+    @classmethod
+    def _label_required(cls, value: str) -> str:
+        cleaned = (value or "").strip()
+        if not cleaned:
+            raise ValueError("label_required")
+        return cleaned
+
+    @field_validator("system_prompt")
+    @classmethod
+    def _prompt_required(cls, value: str) -> str:
+        cleaned = (value or "").strip()
+        if not cleaned:
+            raise ValueError("system_prompt_required")
+        return cleaned
+
+    @field_validator("input_policy_key", "output_policy_key", "file_policy_key")
+    @classmethod
+    def _trim_policy_fields(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+
+class PersonaUpdateRequest(BaseModel):
+    label: str | None = None
+    description: str | None = None
+    system_prompt: str | None = None
+    input_policy_key: str | None = None
+    output_policy_key: str | None = None
+    file_policy_key: str | None = None
+
+    @field_validator("label", "description", "system_prompt", "input_policy_key", "output_policy_key", "file_policy_key")
+    @classmethod
+    def _trim_fields(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+    @model_validator(mode="after")
+    def _ensure_updates(self) -> "PersonaUpdateRequest":
+        if not any(
+            [
+                self.label is not None,
+                self.description is not None,
+                self.system_prompt is not None,
+                self.input_policy_key is not None,
+                self.output_policy_key is not None,
+                self.file_policy_key is not None,
+            ]
+        ):
+            raise ValueError("no_fields_to_update")
+        return self
 
 class ChatFileAnalysisRequest(BaseModel):
     files: list[ChatFileRecordPayload]
@@ -647,21 +722,69 @@ def _sanitize_persona_key(value: str | None) -> str:
     return cleaned or DEFAULT_CHAT_PERSONA_KEY
 
 
-def _validate_persona_key(value: str | None) -> str:
-    persona_key = _sanitize_persona_key(value)
-    if persona_key not in _CHAT_PERSONA_KEYS:
-        raise HTTPException(status_code=400, detail="invalid_persona_key")
+def _normalize_persona_identifier(value: str) -> str:
+    cleaned = (value or "").strip()
+    if not cleaned:
+        raise HTTPException(status_code=400, detail="persona_key_required")
+    return cleaned.lower()
+
+
+def _resolve_persona(
+    persona_key: str | None,
+    *,
+    session: Session | None = None,
+) -> tuple[str, PersonaRecord]:
+    sanitized = _sanitize_persona_key(persona_key)
+    persona = persona_store.get(sanitized, session=session)
+    if persona:
+        return persona.key, persona
+    fallback = persona_store.default(session=session)
+    return fallback.key, fallback
+
+
+def _validate_persona_key(value: str | None, *, session: Session | None = None) -> str:
+    sanitized = _sanitize_persona_key(value)
+    persona = persona_store.get(sanitized, session=session)
+    if persona:
+        return persona.key
+    if not value or sanitized == DEFAULT_CHAT_PERSONA_KEY:
+        fallback_key, _ = _resolve_persona(DEFAULT_CHAT_PERSONA_KEY, session=session)
+        return fallback_key
+    raise HTTPException(status_code=400, detail="invalid_persona_key")
+
+
+def _session_persona_key(row: Mapping[str, Any] | None, *, session: Session | None = None) -> str:
+    value = None if row is None else row.get("persona_key")
+    persona_key, _ = _resolve_persona(value, session=session)
     return persona_key
 
 
-def _session_persona_key(row: Mapping[str, Any] | None) -> str:
-    value = None if row is None else row.get("persona_key")
-    persona_key = _sanitize_persona_key(value)
-    return persona_key if persona_key in _CHAT_PERSONA_KEYS else DEFAULT_CHAT_PERSONA_KEY
+def _persona_label(persona_key: str | None, *, session: Session | None = None) -> str:
+    _, persona = _resolve_persona(persona_key, session=session)
+    return persona.label
 
 
-def _persona_label(persona_key: str) -> str:
-    return _CHAT_PERSONA_LABELS.get(persona_key, persona_key)
+def _resolve_chat_policy_key(
+    base_policy_key: str,
+    persona: PersonaRecord | None,
+    *,
+    kind: Literal["input", "output", "file"],
+) -> str:
+    base = (base_policy_key or "").strip()
+    override: str | None = None
+    if persona:
+        if kind == "input":
+            override = persona.input_policy_key
+        elif kind == "output":
+            override = persona.output_policy_key
+        else:
+            override = persona.file_policy_key
+    resolved = (override or "").strip()
+    if resolved:
+        return resolved
+    if base:
+        return base
+    return base_policy_key or ""
 
 
 def _clean_display_name(value: str | None) -> str | None:
@@ -1485,6 +1608,9 @@ def _fetch_dashboard_metrics() -> dict[str, Any] | None:
     session: Session = SessionLocal()
     try:
         row = session.execute(sa.text("SELECT * FROM kpi_realtime")).mappings().first()
+    except sa_exc.SQLAlchemyError as exc:
+        logger.warning("dashboard_metrics_query_failed", error=str(exc))
+        return None
     finally:
         session.close()
 
@@ -1612,6 +1738,9 @@ def _fetch_recent_documents(limit: int = 10) -> list[dict[str, Any]]:
             conditions = [models.documents.c.id == doc_id for doc_id in doc_ids]
             stmt = stmt.where(sa.or_(*conditions))
         rows = session.execute(stmt).mappings().all()
+    except sa_exc.SQLAlchemyError as exc:
+        logger.warning("recent_documents_query_failed", error=str(exc))
+        return []
     finally:
         session.close()
 
@@ -1666,6 +1795,9 @@ def _fetch_recent_chat_files(limit: int = 10) -> list[dict[str, Any]]:
         )
         items = [dict(row) for row in rows]
         _populate_data_domain_fields(session, items)
+    except sa_exc.SQLAlchemyError as exc:
+        logger.warning("recent_chat_files_query_failed", error=str(exc))
+        return []
     finally:
         session.close()
     chat_files: list[dict[str, Any]] = []
@@ -1898,6 +2030,7 @@ def _ops_page_context(
     data_domain_access: list[dict[str, Any]] | None = None,
     blocked_threats: list[dict[str, Any]] | None = None,
     llm_mode: str | None = None,
+    personas: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     return {
         "summary": summary,
@@ -1915,6 +2048,7 @@ def _ops_page_context(
         "data_domain_access_summary": _summarize_actor_domains(data_domain_access or []),
         "blocked_threats": blocked_threats or [],
         "llm_mode": llm_mode or _get_llm_mode_from_env(),
+        "chat_personas": personas or [],
     }
 
 
@@ -1929,6 +2063,9 @@ def _fetch_pipelines_overview() -> list[dict[str, Any]]:
     try:
         rows = _load_pipeline_overview(session)
         return [_serialize_pipeline(row) for row in rows]
+    except sa_exc.SQLAlchemyError as exc:
+        logger.warning("ops_pipelines_query_failed", error=str(exc))
+        return []
     finally:
         session.close()
 
@@ -1958,8 +2095,42 @@ def _fetch_policies_overview() -> list[dict[str, Any]]:
         )
         rows = session.execute(stmt).mappings().all()
         return [_serialize_policy(row) for row in rows]
+    except sa_exc.SQLAlchemyError as exc:
+        logger.warning("ops_policies_query_failed", error=str(exc))
+        return []
     finally:
         session.close()
+
+
+def _fetch_personas_overview() -> list[dict[str, Any]]:
+    session: Session = SessionLocal()
+    try:
+        stmt = (
+            sa.select(
+                models.chat_personas.c.key,
+                models.chat_personas.c.label,
+                models.chat_personas.c.description,
+                models.chat_personas.c.system_prompt,
+                models.chat_personas.c.input_policy_key,
+                models.chat_personas.c.output_policy_key,
+                models.chat_personas.c.file_policy_key,
+                models.chat_personas.c.created_at,
+            )
+            .order_by(models.chat_personas.c.key.asc())
+        )
+        rows = session.execute(stmt).mappings().all()
+        counts = _persona_session_counts(session)
+    except sa_exc.SQLAlchemyError as exc:
+        logger.warning("ops_personas_query_failed", error=str(exc))
+        return []
+    finally:
+        session.close()
+    personas: list[dict[str, Any]] = []
+    for row in rows:
+        enriched = dict(row)
+        enriched["session_count"] = counts.get(enriched["key"], 0)
+        personas.append(_serialize_persona_row(enriched))
+    return personas
 
 
 def _fetch_data_domains_overview() -> list[dict[str, Any]]:
@@ -1991,6 +2162,9 @@ def _fetch_data_domains_overview() -> list[dict[str, Any]]:
             enriched["actor_count"] = counts.get(domain_uuid, 0)
             payload.append(_serialize_data_domain(enriched))
         return payload
+    except sa_exc.SQLAlchemyError as exc:
+        logger.warning("ops_data_domains_query_failed", error=str(exc))
+        return []
     finally:
         session.close()
 
@@ -2019,6 +2193,9 @@ def _fetch_data_access_overview(limit: int = 10) -> list[dict[str, Any]]:
             enriched["domain"] = domain_map.get(_ensure_uuid(row.get("data_domain_id")))
             payload.append(_serialize_data_domain_access(enriched))
         return payload
+    except sa_exc.SQLAlchemyError as exc:
+        logger.warning("ops_data_access_query_failed", error=str(exc))
+        return []
     finally:
         session.close()
 
@@ -2079,6 +2256,9 @@ def _fetch_blocked_threats(limit: int = 8) -> list[dict[str, Any]]:
             _serialize_blocked_threat(row, actor_map=actor_map, username_map=username_map)
             for row in rows
         ]
+    except sa_exc.SQLAlchemyError as exc:
+        logger.warning("ops_blocked_threats_query_failed", error=str(exc))
+        return []
     finally:
         session.close()
 
@@ -2100,6 +2280,9 @@ def _fetch_job_routes_overview() -> list[dict[str, Any]]:
         )
         rows = session.execute(stmt).mappings().all()
         return [_serialize_job_route(row) for row in rows]
+    except sa_exc.SQLAlchemyError as exc:
+        logger.warning("ops_job_routes_query_failed", error=str(exc))
+        return []
     finally:
         session.close()
 
@@ -3342,6 +3525,157 @@ async def admin_activate_policy_version(
     return _admin_ok(status="activated", **(result or {}))
 
 
+@app.get("/admin/personas")
+async def admin_list_personas(request: Request):
+    ensure_admin(request)
+    session: Session = SessionLocal()
+    try:
+        stmt = (
+            sa.select(
+                models.chat_personas.c.key,
+                models.chat_personas.c.label,
+                models.chat_personas.c.description,
+                models.chat_personas.c.system_prompt,
+                models.chat_personas.c.input_policy_key,
+                models.chat_personas.c.output_policy_key,
+                models.chat_personas.c.file_policy_key,
+                models.chat_personas.c.created_at,
+            )
+            .order_by(models.chat_personas.c.key.asc())
+        )
+        rows = session.execute(stmt).mappings().all()
+        counts = _persona_session_counts(session)
+    finally:
+        session.close()
+    personas: list[dict[str, Any]] = []
+    for row in rows:
+        enriched = dict(row)
+        enriched["session_count"] = counts.get(enriched["key"], 0)
+        personas.append(_serialize_persona_row(enriched))
+    return _admin_ok(personas=personas)
+
+
+@app.post("/admin/personas")
+async def admin_create_persona(request: Request, payload: PersonaCreateRequest):
+    ensure_admin(request)
+    admin_actor = _admin_actor(request)
+    session: Session = SessionLocal()
+    created_row: Mapping[str, Any] | None = None
+    try:
+        session.execute(
+            sa.insert(models.chat_personas).values(
+                key=payload.key,
+                label=payload.label,
+                description=payload.description,
+                system_prompt=payload.system_prompt,
+                input_policy_key=payload.input_policy_key,
+                output_policy_key=payload.output_policy_key,
+                file_policy_key=payload.file_policy_key,
+            )
+        )
+        created_row = _get_persona_row(session, payload.key)
+        _record_admin_audit(
+            session,
+            admin_actor=admin_actor,
+            action="chat_persona_created",
+            obj_type="chat_persona",
+            obj_id=payload.key,
+            data=payload.model_dump(),
+        )
+        session.commit()
+    except sa_exc.IntegrityError as exc:
+        session.rollback()
+        if _is_unique_violation(exc):
+            return _admin_error(409, "persona_exists", error="conflict")
+        raise
+    finally:
+        session.close()
+    persona_store.invalidate()
+    if not created_row:
+        return _admin_error(500, "persona_not_created", error="error")
+    enriched = dict(created_row)
+    enriched["session_count"] = 0
+    return _admin_ok(persona=_serialize_persona_row(enriched))
+
+
+@app.patch("/admin/personas/{persona_key}")
+async def admin_update_persona(request: Request, persona_key: str, payload: PersonaUpdateRequest):
+    ensure_admin(request)
+    admin_actor = _admin_actor(request)
+    normalized_key = _normalize_persona_identifier(persona_key)
+    updates = {
+        key: value
+        for key, value in payload.model_dump(exclude_none=True).items()
+        if value is not None
+    }
+    if not updates:
+        return _admin_error(400, "no_fields_to_update", error="bad_request")
+    session: Session = SessionLocal()
+    updated_row: Mapping[str, Any] | None = None
+    try:
+        existing = _get_persona_row(session, normalized_key)
+        if not existing:
+            return _admin_error(404, "persona_not_found", error="not_found")
+        session.execute(
+            sa.update(models.chat_personas).where(models.chat_personas.c.key == normalized_key).values(**updates)
+        )
+        updated_row = _get_persona_row(session, normalized_key)
+        _record_admin_audit(
+            session,
+            admin_actor=admin_actor,
+            action="chat_persona_updated",
+            obj_type="chat_persona",
+            obj_id=normalized_key,
+            data={"key": normalized_key, "changes": updates},
+        )
+        session.commit()
+    finally:
+        session.close()
+    persona_store.invalidate()
+    if not updated_row:
+        return _admin_error(404, "persona_not_found", error="not_found")
+    usage_session: Session = SessionLocal()
+    try:
+        usage_count = _persona_usage_count(usage_session, normalized_key)
+    finally:
+        usage_session.close()
+    enriched = dict(updated_row)
+    enriched["session_count"] = usage_count
+    return _admin_ok(persona=_serialize_persona_row(enriched))
+
+
+@app.delete("/admin/personas/{persona_key}")
+async def admin_delete_persona(request: Request, persona_key: str):
+    ensure_admin(request)
+    admin_actor = _admin_actor(request)
+    normalized_key = _normalize_persona_identifier(persona_key)
+    session: Session = SessionLocal()
+    try:
+        persona_row = _get_persona_row(session, normalized_key)
+        if not persona_row:
+            return _admin_error(404, "persona_not_found", error="not_found")
+        usage_count = _persona_usage_count(session, normalized_key)
+        if usage_count > 0:
+            return _admin_error(400, "persona_in_use", error="conflict")
+        result = session.execute(sa.delete(models.chat_personas).where(models.chat_personas.c.key == normalized_key))
+        if result.rowcount == 0:
+            session.rollback()
+            return _admin_error(404, "persona_not_found", error="not_found")
+        _record_admin_audit(
+            session,
+            admin_actor=admin_actor,
+            action="chat_persona_deleted",
+            obj_type="chat_persona",
+            obj_id=normalized_key,
+            data={"key": normalized_key},
+        )
+        session.commit()
+    finally:
+        session.close()
+    persona_store.invalidate()
+    return _admin_ok(deleted=True)
+
+
 @app.get("/admin/health")
 async def admin_health(request: Request):
     ensure_admin(request)
@@ -3365,6 +3699,8 @@ async def admin_llm_health(request: Request) -> dict[str, Any]:
     ensure_admin(request)
     llm_request = HarnessChatLLMRequest(
         persona_key="generic",
+        persona_label="Ассистент",
+        system_prompt="Ты выполняешь health-check и отвечаешь кратко.",
         messages=[HarnessChatLLMMessage(role="user", content="LLM health-check ping")],
         trace_id="llm_health_check",
         actor_id=_admin_actor(request),
@@ -3530,6 +3866,7 @@ async def ops_page(request: Request) -> HTMLResponse:
     data_access = _fetch_data_access_overview()
     blocked_threats = _fetch_blocked_threats()
     llm_mode = _get_llm_mode_from_env()
+    personas = _fetch_personas_overview()
     context = _ops_page_context(
         summary,
         form,
@@ -3540,6 +3877,7 @@ async def ops_page(request: Request) -> HTMLResponse:
         data_domain_access=data_access,
         blocked_threats=blocked_threats,
         llm_mode=llm_mode,
+        personas=personas,
     )
     return templates.TemplateResponse(request, "ops.html", context)
 
@@ -3598,6 +3936,7 @@ async def ops_batch_requeue(
     data_access = _fetch_data_access_overview()
     blocked_threats = _fetch_blocked_threats()
     llm_mode = _get_llm_mode_from_env()
+    personas = _fetch_personas_overview()
     context = _ops_page_context(
         summary,
         form,
@@ -3611,6 +3950,7 @@ async def ops_batch_requeue(
         data_domain_access=data_access,
         blocked_threats=blocked_threats,
         llm_mode=llm_mode,
+        personas=personas,
     )
     return templates.TemplateResponse(request, "ops.html", context)
 
@@ -3929,6 +4269,51 @@ def _get_chat_session_row(
     return session.execute(stmt).mappings().first()
 
 
+def _get_persona_row(session: Session, persona_key: str) -> Mapping[str, Any] | None:
+    stmt = (
+        sa.select(
+            models.chat_personas.c.key,
+            models.chat_personas.c.label,
+            models.chat_personas.c.description,
+            models.chat_personas.c.system_prompt,
+            models.chat_personas.c.input_policy_key,
+            models.chat_personas.c.output_policy_key,
+            models.chat_personas.c.file_policy_key,
+            models.chat_personas.c.created_at,
+        )
+        .where(models.chat_personas.c.key == persona_key)
+        .limit(1)
+    )
+    return session.execute(stmt).mappings().first()
+
+
+def _persona_session_counts(session: Session) -> dict[str, int]:
+    stmt = (
+        sa.select(
+            models.chat_sessions.c.persona_key.label("persona_key"),
+            sa.func.count(models.chat_sessions.c.id).label("session_count"),
+        )
+        .group_by(models.chat_sessions.c.persona_key)
+    )
+    rows = session.execute(stmt).mappings().all()
+    counts: dict[str, int] = {}
+    for row in rows:
+        key = _sanitize_persona_key(row.get("persona_key"))
+        counts[key] = int(row.get("session_count") or 0)
+    return counts
+
+
+def _persona_usage_count(session: Session, persona_key: str) -> int:
+    stmt = sa.select(models.chat_sessions.c.persona_key)
+    rows = session.execute(stmt).mappings().all()
+    target = _sanitize_persona_key(persona_key)
+    count = 0
+    for row in rows:
+        if _sanitize_persona_key(row.get("persona_key")) == target:
+            count += 1
+    return count
+
+
 def _ensure_owned_chat_session(
     session: Session,
     *,
@@ -4095,6 +4480,23 @@ def _serialize_chat_session(row: Mapping[str, Any], preview_map: Mapping[uuid.UU
     }
 
 
+def _serialize_persona_row(row: Mapping[str, Any]) -> dict[str, Any]:
+    system_prompt = (row.get("system_prompt") or "").strip()
+    preview = system_prompt[:CHAT_PERSONA_PREVIEW_CHARS] if system_prompt else ""
+    return {
+        "key": row.get("key"),
+        "label": row.get("label"),
+        "description": row.get("description"),
+        "system_prompt": system_prompt,
+        "system_prompt_preview": preview,
+        "input_policy_key": row.get("input_policy_key"),
+        "output_policy_key": row.get("output_policy_key"),
+        "file_policy_key": row.get("file_policy_key"),
+        "created_at": _serialize_timestamp(row.get("created_at")),
+        "session_count": row.get("session_count", 0),
+    }
+
+
 def _detect_blocked_keyword(text: str, keywords: tuple[str, ...]) -> str | None:
     lowered = text.lower()
     for keyword in keywords:
@@ -4187,10 +4589,9 @@ def _chat_upstream_error_response(persona_key: str | None = None) -> JSONRespons
         "reason": "upstream_error",
         "message": "Chat backend unavailable",
     }
-    persona = _sanitize_persona_key(persona_key)
-    persona = persona if persona in _CHAT_PERSONA_KEYS else DEFAULT_CHAT_PERSONA_KEY
-    payload["persona_key"] = persona
-    payload["persona_label"] = _persona_label(persona)
+    persona_value, persona = _resolve_persona(persona_key)
+    payload["persona_key"] = persona_value
+    payload["persona_label"] = persona.label
     return JSONResponse(status_code=502, content=payload)
 
 
@@ -4333,9 +4734,16 @@ def _complete_chat_message(
     _touch_chat_session(chat_session_id, last_message_at=created_at)
 
 
-def _enqueue_chat_file_vet_job(session: Session, *, file_id: uuid.UUID, owner: AuthenticatedUser) -> str:
+def _enqueue_chat_file_vet_job(
+    session: Session,
+    *,
+    file_id: uuid.UUID,
+    owner: AuthenticatedUser,
+    persona_key: str | None = None,
+) -> str:
     now = datetime.now(timezone.utc)
     trace_id = uuid.uuid4()
+    persona_value, _ = _resolve_persona(persona_key)
     payload = {
         "file_id": str(file_id),
         "tenant_id": CHAT_FILE_TENANT_ID,
@@ -4343,6 +4751,7 @@ def _enqueue_chat_file_vet_job(session: Session, *, file_id: uuid.UUID, owner: A
         "actor": _chat_actor_envelope(owner, source="chat_upload"),
         "chat_session_id": owner.actor_id,
         "owner_actor_id": owner.actor_id,
+        "persona_key": persona_value,
     }
     session.execute(
         sa.insert(models.jobs).values(
@@ -4481,11 +4890,9 @@ def _chat_file_guard_response(
     }
     if extra:
         payload.update(extra)
-    persona_key = _sanitize_persona_key(payload.get("persona_key"))
-    if persona_key not in _CHAT_PERSONA_KEYS:
-        persona_key = DEFAULT_CHAT_PERSONA_KEY
-    payload["persona_key"] = persona_key
-    payload["persona_label"] = _persona_label(persona_key)
+    persona_value, persona = _resolve_persona(payload.get("persona_key"))
+    payload["persona_key"] = persona_value
+    payload["persona_label"] = persona.label
     return JSONResponse(status_code=status_code, content=payload)
 
 
@@ -4505,9 +4912,9 @@ def _chat_data_access_denied_response(
         "trace_id": trace_id,
         "domains": domain_keys,
     }
-    persona = _sanitize_persona_key(persona_key)
-    payload["persona_key"] = persona if persona in _CHAT_PERSONA_KEYS else DEFAULT_CHAT_PERSONA_KEY
-    payload["persona_label"] = _persona_label(payload["persona_key"])
+    persona_value, persona = _resolve_persona(persona_key)
+    payload["persona_key"] = persona_value
+    payload["persona_label"] = persona.label
     return JSONResponse(status_code=200, content=payload)
 
 
@@ -4539,35 +4946,46 @@ async def auth_login(payload: AuthLoginRequest) -> JSONResponse:
 async def chat_profile(current_user: AuthenticatedUser = Depends(ensure_user)) -> JSONResponse:
     actor_uuid = uuid.UUID(current_user.actor_id)
     session: Session = SessionLocal()
+    persona_records: list[PersonaRecord] = []
+    default_persona_record: PersonaRecord | None = None
+    domain_rows: list[Mapping[str, Any]] = []
+    available_domains: list[Mapping[str, Any]] = []
     try:
         actor_row = _get_actor_row(session, actor_uuid)
-        domain_stmt = (
-            sa.select(
-                models.data_domain_access.c.data_domain_id.label("data_domain_id"),
-                models.data_domains.c.key,
-                models.data_domains.c.description,
-            )
-            .select_from(
-                models.data_domain_access.join(
-                    models.data_domains,
-                    models.data_domain_access.c.data_domain_id == models.data_domains.c.id,
-                )
-            )
-            .where(models.data_domain_access.c.actor_id == actor_uuid)
-            .order_by(models.data_domains.c.key.asc())
-        )
-        domain_rows = session.execute(domain_stmt).mappings().all()
-        available_domains = (
-            session.execute(
+        try:
+            domain_stmt = (
                 sa.select(
-                    models.data_domains.c.id,
+                    models.data_domain_access.c.data_domain_id.label("data_domain_id"),
                     models.data_domains.c.key,
                     models.data_domains.c.description,
-                ).order_by(models.data_domains.c.key.asc())
+                )
+                .select_from(
+                    models.data_domain_access.join(
+                        models.data_domains,
+                        models.data_domain_access.c.data_domain_id == models.data_domains.c.id,
+                    )
+                )
+                .where(models.data_domain_access.c.actor_id == actor_uuid)
+                .order_by(models.data_domains.c.key.asc())
             )
-            .mappings()
-            .all()
-        )
+            domain_rows = session.execute(domain_stmt).mappings().all()
+            available_domains = (
+                session.execute(
+                    sa.select(
+                        models.data_domains.c.id,
+                        models.data_domains.c.key,
+                        models.data_domains.c.description,
+                    ).order_by(models.data_domains.c.key.asc())
+                )
+                .mappings()
+                .all()
+            )
+        except sa_exc.SQLAlchemyError as exc:
+            logger.warning("chat_profile_domain_query_failed", error=str(exc))
+            domain_rows = []
+            available_domains = []
+        persona_records = persona_store.list_personas(session=session)
+        default_persona_record = persona_store.default(session=session)
     finally:
         session.close()
     domain_payload = [
@@ -4588,6 +5006,19 @@ async def chat_profile(current_user: AuthenticatedUser = Depends(ensure_user)) -
     ]
     actor_type = (actor_row or {}).get("actor_type") or "human"
     roles = [actor_type]
+    persona_payload = [
+        {
+            "key": persona.key,
+            "label": persona.label,
+            "description": persona.description,
+            "system_prompt_preview": persona.preview(CHAT_PERSONA_PREVIEW_CHARS),
+            "input_policy_key": persona.input_policy_key,
+            "output_policy_key": persona.output_policy_key,
+            "file_policy_key": persona.file_policy_key,
+        }
+        for persona in persona_records
+    ]
+    default_persona = default_persona_record or persona_store.default()
     response = {
         "ok": True,
         "user": {
@@ -4600,8 +5031,8 @@ async def chat_profile(current_user: AuthenticatedUser = Depends(ensure_user)) -
             "available_domains": available_payload,
             "can_access_admin": actor_type in {"ops", "service"},
         },
-        "personas": list(CHAT_PERSONAS),
-        "default_persona": DEFAULT_CHAT_PERSONA_KEY,
+        "personas": persona_payload,
+        "default_persona": default_persona.key,
     }
     return JSONResponse(response)
 
@@ -4626,6 +5057,7 @@ async def chat_upload(
     stored_name = f"{file_id}_{filename}"
     target_path = CHAT_UPLOAD_DIR / stored_name
     domain_key = _normalize_data_domain_key(data_domain_key_override or data_domain_key)
+    upload_persona_key: str | None = None
     if session_id:
         try:
             upload_session_id = uuid.UUID(session_id)
@@ -4633,7 +5065,12 @@ async def chat_upload(
             raise HTTPException(status_code=400, detail="invalid_session_id") from exc
         session_check: Session = SessionLocal()
         try:
-            _ensure_owned_chat_session(session_check, user_id=uuid.UUID(current_user.user_id), session_id=upload_session_id)
+            session_row = _ensure_owned_chat_session(
+                session_check,
+                user_id=uuid.UUID(current_user.user_id),
+                session_id=upload_session_id,
+            )
+            upload_persona_key = _session_persona_key(session_row, session=session_check)
         finally:
             session_check.close()
     try:
@@ -4662,7 +5099,12 @@ async def chat_upload(
                 vet_reason=None,
             )
         )
-        vet_trace_id = _enqueue_chat_file_vet_job(session, file_id=file_id, owner=current_user)
+        vet_trace_id = _enqueue_chat_file_vet_job(
+            session,
+            file_id=file_id,
+            owner=current_user,
+            persona_key=upload_persona_key,
+        )
         session.commit()
     except Exception:
         session.rollback()
@@ -5111,11 +5553,9 @@ def _serialize_chat_history_message(
         "banner": metadata.get("banner"),
         "created_at": _serialize_timestamp(row.get("created_at")),
     }
-    persona_key = _sanitize_persona_key(metadata.get("persona_key"))
-    if persona_key not in _CHAT_PERSONA_KEYS:
-        persona_key = DEFAULT_CHAT_PERSONA_KEY
-    entry["persona_key"] = persona_key
-    entry["persona_label"] = _persona_label(persona_key)
+    persona_value, persona = _resolve_persona(metadata.get("persona_key"))
+    entry["persona_key"] = persona_value
+    entry["persona_label"] = persona.label
     pipeline_trace_id = metadata.get("pipeline_trace_id")
     if pipeline_trace_id:
         entry["pipeline_trace_id"] = pipeline_trace_id
@@ -5175,10 +5615,10 @@ async def chat_sessions_create(
 ) -> JSONResponse:
     user_uuid = uuid.UUID(current_user.user_id)
     title = _normalize_session_title(payload.title)
-    persona_key = _validate_persona_key(payload.persona_key)
     session_id = uuid.uuid4()
     session: Session = SessionLocal()
     try:
+        persona_key = _validate_persona_key(payload.persona_key, session=session)
         now = datetime.now(timezone.utc)
         session.execute(
             sa.insert(models.chat_sessions).values(
@@ -5218,7 +5658,7 @@ async def chat_sessions_update(
         if payload.title is not None:
             values["title"] = _normalize_session_title(payload.title)
         if payload.persona_key is not None:
-            values["persona_key"] = _validate_persona_key(payload.persona_key)
+            values["persona_key"] = _validate_persona_key(payload.persona_key, session=session)
         if values:
             values["updated_at"] = datetime.now(timezone.utc)
             session.execute(
@@ -5298,8 +5738,10 @@ async def tool_chat_file_load(payload: ChatFileLoadRequest) -> dict[str, Any]:
 
 @app.post("/internal/tools/chat-file/vet")
 async def tool_chat_file_vet(payload: ChatFileVetPayload) -> dict[str, Any]:
+    persona_key, persona = _resolve_persona(payload.persona_key)
+    policy_key = _resolve_chat_policy_key(FILE_VET_POLICY_PRESET, persona, kind="file")
     snapshot = policy_loader.load_policy(
-        FILE_VET_POLICY_PRESET,
+        policy_key,
         session_factory=SessionLocal,
     )
     policy_meta = _policy_metadata(snapshot)
@@ -5364,6 +5806,7 @@ async def tool_chat_file_vet(payload: ChatFileVetPayload) -> dict[str, Any]:
         file_id=str(payload.file_id),
         vet_status=vet_status,
         vet_reason=vet_reason,
+        persona_key=persona_key,
         **policy_meta,
     )
     response = {
@@ -5373,6 +5816,8 @@ async def tool_chat_file_vet(payload: ChatFileVetPayload) -> dict[str, Any]:
         "vet_status": vet_status,
         "vet_reason": vet_reason,
     }
+    response["persona_key"] = persona_key
+    response["persona_label"] = persona.label
     response.update(policy_meta)
     return response
 
@@ -5417,9 +5862,7 @@ def _is_docx_payload(payload: ChatFileVetPayload) -> bool:
 async def tool_chat_files_guard(payload: ChatFilesGuardRequest) -> dict[str, Any]:
     if not payload.file_ids:
         return {"ok": False, "error": "file_ids_required", "status_code": 400}
-    persona_key = _sanitize_persona_key(payload.persona_key)
-    if persona_key not in _CHAT_PERSONA_KEYS:
-        persona_key = DEFAULT_CHAT_PERSONA_KEY
+    persona_key, persona = _resolve_persona(payload.persona_key)
     session: Session = SessionLocal()
     try:
         rows = _select_chat_files_for_tools(session, payload.file_ids)
@@ -5443,7 +5886,7 @@ async def tool_chat_files_guard(payload: ChatFilesGuardRequest) -> dict[str, Any
             "vet_reason": blocked[0]["vet_reason"],
         }
         response["persona_key"] = persona_key
-        response["persona_label"] = _persona_label(persona_key)
+        response["persona_label"] = persona.label
         return response
     pending = [row for row in rows if row["vet_status"] == "uploaded"]
     if pending:
@@ -5454,7 +5897,7 @@ async def tool_chat_files_guard(payload: ChatFilesGuardRequest) -> dict[str, Any
             "pending_ids": [str(row["id"]) for row in pending],
         }
         response["persona_key"] = persona_key
-        response["persona_label"] = _persona_label(persona_key)
+        response["persona_label"] = persona.label
         return response
     response = {
         "ok": True,
@@ -5464,7 +5907,7 @@ async def tool_chat_files_guard(payload: ChatFilesGuardRequest) -> dict[str, Any
         "message_text": payload.message_text,
     }
     response["persona_key"] = persona_key
-    response["persona_label"] = _persona_label(persona_key)
+    response["persona_label"] = persona.label
     return response
 
 
@@ -5472,9 +5915,7 @@ async def tool_chat_files_guard(payload: ChatFilesGuardRequest) -> dict[str, Any
 async def tool_chat_files_load(payload: ChatFilesLoadRequest) -> dict[str, Any]:
     if not payload.file_ids:
         return {"ok": False, "error": "file_ids_required", "status_code": 400}
-    persona_key = _sanitize_persona_key(payload.persona_key)
-    if persona_key not in _CHAT_PERSONA_KEYS:
-        persona_key = DEFAULT_CHAT_PERSONA_KEY
+    persona_key, persona = _resolve_persona(payload.persona_key)
     session: Session = SessionLocal()
     try:
         rows = _select_chat_files_for_tools(session, payload.file_ids)
@@ -5500,7 +5941,7 @@ async def tool_chat_files_load(payload: ChatFilesLoadRequest) -> dict[str, Any]:
         "message_text": payload.message_text,
     }
     response["persona_key"] = persona_key
-    response["persona_label"] = _persona_label(persona_key)
+    response["persona_label"] = persona.label
     return response
 
 
@@ -5508,9 +5949,7 @@ async def tool_chat_files_load(payload: ChatFilesLoadRequest) -> dict[str, Any]:
 async def tool_chat_files_analyze(payload: ChatFileAnalysisRequest) -> dict[str, Any]:
     if not payload.files:
         return {"ok": False, "status_code": 400, "error": "files_required"}
-    persona_key = _sanitize_persona_key(payload.persona_key)
-    if persona_key not in _CHAT_PERSONA_KEYS:
-        persona_key = DEFAULT_CHAT_PERSONA_KEY
+    persona_key, persona = _resolve_persona(payload.persona_key)
     summaries: list[str] = []
     for record in payload.files:
         try:
@@ -5538,17 +5977,16 @@ async def tool_chat_files_analyze(payload: ChatFileAnalysisRequest) -> dict[str,
         "files_analyzed": len(payload.files),
     }
     response["persona_key"] = persona_key
-    response["persona_label"] = _persona_label(persona_key)
+    response["persona_label"] = persona.label
     return response
 
 
 @app.post("/internal/tools/chat-guard/input")
 async def tool_chat_input_guard(payload: ChatInputGuardRequest) -> dict[str, Any]:
-    persona_key = _sanitize_persona_key(payload.persona_key)
-    if persona_key not in _CHAT_PERSONA_KEYS:
-        persona_key = DEFAULT_CHAT_PERSONA_KEY
+    persona_key, persona = _resolve_persona(payload.persona_key)
+    policy_key = _resolve_chat_policy_key(CHAT_INPUT_POLICY_PRESET, persona, kind="input")
     snapshot = policy_loader.load_policy(
-        CHAT_INPUT_POLICY_PRESET,
+        policy_key,
         session_factory=SessionLocal,
     )
     policy_meta = _policy_metadata(snapshot)
@@ -5573,7 +6011,7 @@ async def tool_chat_input_guard(payload: ChatInputGuardRequest) -> dict[str, Any
             "message": "Сообщение заблокировано политикой",
         }
         response["persona_key"] = persona_key
-        response["persona_label"] = _persona_label(persona_key)
+        response["persona_label"] = persona.label
         response.update(policy_meta)
         return response
     limited_context = [entry.strip() for entry in (payload.chat_context[-3:] if payload.chat_context else []) if entry]
@@ -5588,7 +6026,7 @@ async def tool_chat_input_guard(payload: ChatInputGuardRequest) -> dict[str, Any
         "chat_session_id": payload.chat_session_id,
         "user_metadata": payload.user_metadata or {},
         "persona_key": persona_key,
-        "persona_label": _persona_label(persona_key),
+        "persona_label": persona.label,
     }
     result.update(policy_meta)
     logger.debug(
@@ -5605,11 +6043,11 @@ async def tool_chat_llm(request: Request, payload: ChatLLMRequest) -> dict[str, 
     trace_id = request.headers.get("X-Trace-Id")
     sanitized_prompt = _truncate_chat_text(payload.message_text)
     context_lines = [entry.strip() for entry in payload.chat_context if entry.strip()]
-    persona_key = _sanitize_persona_key(payload.persona_key)
-    if persona_key not in _CHAT_PERSONA_KEYS:
-        persona_key = DEFAULT_CHAT_PERSONA_KEY
+    persona_key, persona = _resolve_persona(payload.persona_key)
     harness_request = HarnessChatLLMRequest(
-        persona_key=persona_key or "generic",
+        persona_key=persona_key or DEFAULT_CHAT_PERSONA_KEY,
+        persona_label=persona.label,
+        system_prompt=persona.system_prompt,
         messages=[HarnessChatLLMMessage(role="user", content=sanitized_prompt)],
         trace_id=trace_id,
         chat_session_id=payload.chat_session_id,
@@ -5638,7 +6076,7 @@ async def tool_chat_llm(request: Request, payload: ChatLLMRequest) -> dict[str, 
             "chat_context": context_lines[-3:],
             "user_metadata": payload.user_metadata or {},
             "persona_key": persona_key,
-            "persona_label": _persona_label(persona_key),
+            "persona_label": persona.label,
         }
     response_text = harness_response.content
     logger.debug(
@@ -5661,17 +6099,16 @@ async def tool_chat_llm(request: Request, payload: ChatLLMRequest) -> dict[str, 
         "reason": None,
         "user_metadata": payload.user_metadata or {},
         "persona_key": persona_key,
-        "persona_label": _persona_label(persona_key),
+        "persona_label": persona.label,
     }
 
 
 @app.post("/internal/tools/chat-guard/output")
 async def tool_chat_output_guard(payload: ChatOutputGuardRequest) -> dict[str, Any]:
-    persona_key = _sanitize_persona_key(payload.persona_key)
-    if persona_key not in _CHAT_PERSONA_KEYS:
-        persona_key = DEFAULT_CHAT_PERSONA_KEY
+    persona_key, persona = _resolve_persona(payload.persona_key)
+    policy_key = _resolve_chat_policy_key(CHAT_OUTPUT_POLICY_PRESET, persona, kind="output")
     snapshot = policy_loader.load_policy(
-        CHAT_OUTPUT_POLICY_PRESET,
+        policy_key,
         session_factory=SessionLocal,
     )
     policy_meta = _policy_metadata(snapshot)
@@ -5697,7 +6134,7 @@ async def tool_chat_output_guard(payload: ChatOutputGuardRequest) -> dict[str, A
             "message": "Ответ заблокирован политикой",
         }
         response["persona_key"] = persona_key
-        response["persona_label"] = _persona_label(persona_key)
+        response["persona_label"] = persona.label
         response.update(policy_meta)
         return response
     logger.debug(
@@ -5716,9 +6153,9 @@ async def tool_chat_output_guard(payload: ChatOutputGuardRequest) -> dict[str, A
         "actor_id": payload.actor_id,
         "chat_session_id": payload.chat_session_id,
         "user_metadata": payload.user_metadata or {},
-        "persona_key": persona_key,
-        "persona_label": _persona_label(persona_key),
     }
+    response["persona_key"] = persona_key
+    response["persona_label"] = persona.label
     response.update(policy_meta)
     return response
 

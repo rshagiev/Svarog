@@ -448,6 +448,54 @@
 <div class="flash flash--info">Нет выданных доступов к доменам — создайте их через `/admin/data-access`.</div>
 {% endif %}
 
+{% if chat_personas %}
+<section class="panel">
+    <div class="panel-header">
+        <div>
+            <h2>Chat personas</h2>
+            <p class="muted">Каталог ролей для чат-консоли. Здесь видно, какой системный промт и какие override-политики привязаны к каждой персоне.</p>
+        </div>
+        <div class="panel-actions">
+            <span class="muted mono">GET /admin/personas</span>
+        </div>
+    </div>
+    <table class="table personas-table">
+        <thead>
+            <tr>
+                <th>Persona</th>
+                <th>Policies</th>
+                <th style="width: 40%;">System prompt</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for persona in chat_personas %}
+            <tr>
+                <td>
+                    <strong>{{ persona.label }}</strong>
+                    <div class="muted mono">{{ persona.key }}</div>
+                    <div class="muted">{{ persona.description or "—" }}</div>
+                    <div class="muted small">Sessions: {{ persona.session_count }}</div>
+                </td>
+                <td class="persona-policies">
+                    <div><span class="muted mono">input</span>: {{ persona.input_policy_key or "—" }}</div>
+                    <div><span class="muted mono">output</span>: {{ persona.output_policy_key or "—" }}</div>
+                    <div><span class="muted mono">file</span>: {{ persona.file_policy_key or "—" }}</div>
+                </td>
+                <td>
+                    <details class="persona-prompt">
+                        <summary>Показать</summary>
+                        <pre>{{ persona.system_prompt or "—" }}</pre>
+                    </details>
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</section>
+{% else %}
+<div class="flash flash--info">Persona каталог пуст — добавьте записи через `/admin/personas`.</div>
+{% endif %}
+
 {% if policies %}
 <section class="panel">
     <div class="panel-header">

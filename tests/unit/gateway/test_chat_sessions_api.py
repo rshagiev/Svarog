@@ -51,7 +51,7 @@ async def test_chat_sessions_create_accepts_persona(gateway_client, user_factory
     assert response.status_code == 201
     body = response.json()["session"]
     assert body["persona_key"] == "accounting_assistant"
-    assert "Бухгалтер" in body["persona_label"]
+    assert "бухгалтер" in body["persona_label"].lower()
 
 
 @pytest.mark.asyncio
