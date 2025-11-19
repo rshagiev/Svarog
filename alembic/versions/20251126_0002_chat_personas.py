@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from alembic import op
 import sqlalchemy as sa
+from alembic import op
+from sqlalchemy import inspect
 
 
 revision = "20251126_0002"
@@ -35,29 +36,41 @@ CHAT_PERSONAS = (
 
 
 def upgrade() -> None:
-    op.create_table(
-        "chat_personas",
-        sa.Column("key", sa.Text(), primary_key=True, nullable=False),
-        sa.Column("label", sa.Text(), nullable=False),
-        sa.Column("description", sa.Text(), nullable=True),
-        sa.Column("system_prompt", sa.Text(), nullable=False),
-        sa.Column("input_policy_key", sa.Text(), nullable=True),
-        sa.Column("output_policy_key", sa.Text(), nullable=True),
-        sa.Column("file_policy_key", sa.Text(), nullable=True),
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
-    )
+    bind = op.get_bind()
+    inspector = inspect(bind)
+    table_exists = inspector.has_table("chat_personas")
 
-    chat_personas_table = sa.table(
-        "chat_personas",
-        sa.column("key", sa.Text()),
-        sa.column("label", sa.Text()),
-        sa.column("description", sa.Text()),
-        sa.column("system_prompt", sa.Text()),
-        sa.column("input_policy_key", sa.Text()),
-        sa.column("output_policy_key", sa.Text()),
-        sa.column("file_policy_key", sa.Text()),
+    if not table_exists:
+        op.create_table(
+            "chat_personas",
+            sa.Column("key", sa.Text(), primary_key=True, nullable=False),
+            sa.Column("label", sa.Text(), nullable=False),
+            sa.Column("description", sa.Text(), nullable=True),
+            sa.Column("system_prompt", sa.Text(), nullable=False),
+            sa.Column("input_policy_key", sa.Text(), nullable=True),
+            sa.Column("output_policy_key", sa.Text(), nullable=True),
+            sa.Column("file_policy_key", sa.Text(), nullable=True),
+            sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        )
+
+    insert_stmt = sa.text(
+        """
+        INSERT INTO chat_personas (key, label, description, system_prompt, input_policy_key, output_policy_key, file_policy_key)
+        VALUES (:key, :label, :description, :system_prompt, :input_policy_key, :output_policy_key, :file_policy_key)
+        ON CONFLICT (key) DO NOTHING
+        """
     )
-    op.bulk_insert(chat_personas_table, CHAT_PERSONAS)
+    for persona in CHAT_PERSONAS:
+        payload = {
+            "key": persona["key"],
+            "label": persona["label"],
+            "description": persona.get("description"),
+            "system_prompt": persona["system_prompt"],
+            "input_policy_key": persona.get("input_policy_key"),
+            "output_policy_key": persona.get("output_policy_key"),
+            "file_policy_key": persona.get("file_policy_key"),
+        }
+        bind.execute(insert_stmt, payload)
 
     op.execute(
         sa.text(

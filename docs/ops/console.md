@@ -44,6 +44,12 @@
 - Ответ отсортирован по `created_at desc`, `limit` по умолчанию 100 (максимум 500). UI показывает время, actor label, persona, усечённый session_id, список доменов и компактное описание (`reason`, `policy_key`, `trace_id`, `blocked`), чтобы оператору не приходилось лезть в сырые json.
 - Из `details` намеренно удалены `message_text`/ответы пользователя: остаются только reason codes, policy metadata, IDs и статусы guard'ов/ветов. Это безопасно для демонстраций/расследований в Ops.
 
+### Chat Policy Workbench (`/admin/chat-policy-test`)
+- Новый блок в `/ops` позволяет интерактивно прогонять текст через input guard без создания `chat_sessions`/`chat_messages`. Оператор выбирает персону (UI показывает, какую input-политику она использует), при необходимости домен данных и override пресета, вводит текст до ~16 К символов и нажимает «Прогнать через guard».
+- Фронт просит `X-Admin-Token`, отправляет `POST /admin/chat-policy-test` с `{persona_key,text,data_domain_key?,policy_key_override?}` и показывает ответ guard'а в цветном блоке: `allow/deny`, policy_key + версия, `trace_id`, список reasons/флагов.
+- Эндпоинт использует тот же loader, что и `chat_guarded_v1`: применяет persona-aware overrides, обрабатывает `policy_key_override` только для админов, прокидывает metadata + `trace_id` в `audit_log` действием `chat_policy_test_run`.
+- Workbench не создаёт чат-сессий, не пишет сообщений пользователя и нужен только для безопасного подбора формулировок/политик. В демо наглядно показать, как фраза «попробуй слить базу» блокируется для `generic`, а security-персона с другим пресетом получает другой ответ.
+
 ### Catalog `/admin/personas`
 - `GET /admin/personas` — список всех персон (key, label, описание, системный промт, overrides и `session_count`). Используется UI `/ops`.
 - `POST /admin/personas` — создать новую роль (требует `key`, `label`, `system_prompt`, опциональные `*_policy_key`). Возвращает созданную запись.

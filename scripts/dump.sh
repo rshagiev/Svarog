@@ -12,11 +12,16 @@ PROJECT_CONTEXT="Svarok G1 • PG-first ingestion & detections platform"
 CORE_HEAD_LINES=160
 SIGNATURES_FALLBACK=true
 
+THREAT_MODEL_FILE="docs/security/threat-model.md"
+if [[ ! -f "$THREAT_MODEL_FILE" && -f "docs/threat-model.md" ]]; then
+  THREAT_MODEL_FILE="docs/threat-model.md"
+fi
+
 CORE_FILES_HEAD=(
   "README.md"
   "docs/runbooks/demo_script.md"
   "docs/runbooks/backout_plan.md"
-  "docs/threat-model.md"
+  "$THREAT_MODEL_FILE"
   "docs/ADRs/ADR-0001-architecture.md"
   "docs/ADRs/ADR-0003-pg-only-observability.md"
   "docs/API/openapi-v1.yaml"

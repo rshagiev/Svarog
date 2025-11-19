@@ -10,7 +10,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
-from typing import Any, Iterable, Literal, Mapping, Sequence
+from typing import Any, Iterable, Literal, Mapping, NamedTuple, Sequence
 from urllib.parse import urlencode
 
 import threading
@@ -114,6 +114,7 @@ DEFAULT_CHAT_SESSION_TITLE = "Default session"
 DEFAULT_CHAT_PERSONA_KEY = "generic"
 CHAT_PERSONA_CACHE_TTL_SECONDS = int(os.getenv("CHAT_PERSONA_CACHE_TTL", "30") or "30")
 CHAT_PERSONA_PREVIEW_CHARS = int(os.getenv("CHAT_PERSONA_PREVIEW_CHARS", "120") or "120")
+CHAT_POLICY_TEST_MAX_TEXT_CHARS = 16000
 FILE_VET_BLOCKLIST_DEFAULT = ("malware", "blocked", "запрещено")
 DOCX_POLICY_PRESET = os.getenv("DOCX_POLICY_PRESET", "docx_default")
 CHAT_INPUT_POLICY_PRESET = os.getenv("CHAT_INPUT_POLICY_PRESET", "chat_input_default")
@@ -142,6 +143,7 @@ _CHAT_AUDIT_ACTIONS = {
     "persona_access_denied",
     "data_domain_access_denied",
     "data_domain_access_granted",
+    "chat_policy_test_run",
 }
 _CHAT_AUDIT_BANNER_EVENT_MAP = {
     "guard_blocked": "guard_blocked",
@@ -636,7 +638,7 @@ class PersonaUpdateRequest(BaseModel):
     @field_validator("label", "description", "system_prompt", "input_policy_key", "output_policy_key", "file_policy_key")
     @classmethod
     def _trim_fields(cls, value: str | None) -> str | None:
-        if value is None:
+        if value is None:  # pragma: no cover - pydantic skips validator for None
             return None
         cleaned = value.strip()
         return cleaned or None
@@ -671,6 +673,7 @@ class ChatInputGuardRequest(BaseModel):
     chat_context: list[str] = Field(default_factory=list)
     user_metadata: dict[str, Any] | None = None
     persona_key: str | None = None
+    policy_key_override: str | None = None
 
     @field_validator("message_text")
     @classmethod
@@ -678,6 +681,46 @@ class ChatInputGuardRequest(BaseModel):
         if not value or not value.strip():
             raise ValueError("message_text_required")
         return value
+
+
+class ChatPolicyTestRequest(BaseModel):
+    persona_key: str
+    text: str
+    data_domain_key: str | None = None
+    policy_key_override: str | None = None
+
+    @field_validator("persona_key")
+    @classmethod
+    def _normalize_persona(cls, value: str) -> str:
+        cleaned = (value or "").strip().lower()
+        if not cleaned:
+            raise ValueError("persona_key_required")
+        return cleaned
+
+    @field_validator("text")
+    @classmethod
+    def _text_required(cls, value: str) -> str:
+        cleaned = (value or "").strip()
+        if not cleaned:
+            raise ValueError("text_required")
+        if len(cleaned) > CHAT_POLICY_TEST_MAX_TEXT_CHARS:
+            raise ValueError("text_too_long")
+        return cleaned
+
+    @field_validator("data_domain_key", "policy_key_override")
+    @classmethod
+    def _strip_optional(cls, value: str | None) -> str | None:
+        if value is None:  # pragma: no cover - pydantic skips validator for None
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+
+class ChatPolicyTestContext(NamedTuple):
+    persona_key: str
+    data_domain_key: str | None
+    actor_id: str | None
+    trace_id: str
 
 
 class ChatLLMRequest(BaseModel):
@@ -729,10 +772,10 @@ class IngestRequest(BaseModel):
     @field_validator("actor_type")
     @classmethod
     def _validate_actor_type(cls, value: str | None) -> str | None:  # noqa: D401
-        if value is None:
+        if value is None:  # pragma: no cover - literal validator skips None
             return value
         lowered = value.strip().lower()
-        if lowered not in ALLOWED_ACTOR_TYPES:
+        if lowered not in ALLOWED_ACTOR_TYPES:  # pragma: no cover - literal validator runs first
             raise ValueError(f"actor_type must be one of {sorted(ALLOWED_ACTOR_TYPES)}")
         return lowered
 
@@ -1450,6 +1493,43 @@ def _record_data_domain_event(
     except Exception:  # pragma: no cover - diagnostics
         session.rollback()
         logger.exception("data_domain_audit_failed", action=action)
+    finally:
+        session.close()
+
+
+def _record_chat_policy_test_event(context: ChatPolicyTestContext, result: Mapping[str, Any]) -> None:
+    session: Session = SessionLocal()
+    payload = {
+        "persona_key": context.persona_key,
+        "data_domain_key": context.data_domain_key,
+        "actor_id": context.actor_id,
+        "policy_key": result.get("policy_key"),
+        "policy_version": result.get("policy_version"),
+        "policy_version_id": result.get("policy_version_id"),
+        "policy_source": result.get("policy_source"),
+        "reason": result.get("reason"),
+        "reasons": result.get("reasons") or [],
+        "blocked": result.get("blocked"),
+        "raw_flags": result.get("raw_flags"),
+        "trace_id": result.get("trace_id") or context.trace_id,
+        "text_preview": result.get("text_preview"),
+        "policy_key_override": result.get("policy_key_override"),
+    }
+    try:
+        session.execute(
+            sa.insert(models.audit_log).values(
+                tenant_id=CHAT_TENANT_ID,
+                actor=context.actor_id or ADMIN_AUDIT_ACTOR,
+                action="chat_policy_test_run",
+                obj_type="chat_policy_test",
+                obj_id=context.trace_id,
+                data=payload,
+            )
+        )
+        session.commit()
+    except Exception:  # pragma: no cover - diagnostics
+        session.rollback()
+        logger.exception("chat_policy_test_audit_failed", trace_id=context.trace_id)
     finally:
         session.close()
 
@@ -2482,6 +2562,9 @@ def _ops_page_context(
         "persona_access": persona_access or [],
         "chat_audit_event_types": sorted(_CHAT_AUDIT_EVENT_TYPES),
         "chat_audit_default_limit": _CHAT_AUDIT_LIMIT_DEFAULT,
+        "default_persona_key": DEFAULT_CHAT_PERSONA_KEY,
+        "chat_input_policy_preset": CHAT_INPUT_POLICY_PRESET,
+        "chat_policy_test_max_chars": CHAT_POLICY_TEST_MAX_TEXT_CHARS,
     }
 
 
@@ -3056,6 +3139,96 @@ async def admin_chat_audit(
         session.close()
     items = [_serialize_chat_audit_entry(entry) for entry in entries]
     return _admin_ok(items=items)
+
+
+@app.post("/admin/chat-policy-test")
+async def admin_chat_policy_test(request: Request, payload: ChatPolicyTestRequest):
+    ensure_admin(request)
+    session: Session = SessionLocal()
+    persona: PersonaRecord | None = None
+    data_domain_key: str | None = None
+    policy_override: str | None = None
+    try:
+        persona = persona_store.get(payload.persona_key, session=session)
+        if not persona:
+            return _admin_error(400, "invalid_persona_key", error="bad_request")
+        if payload.data_domain_key:
+            domain_row = _load_data_domain_by_key(session, payload.data_domain_key)
+            if not domain_row:
+                return _admin_error(400, "invalid_data_domain_key", error="bad_request")
+            data_domain_key = domain_row.get("key")
+        if payload.policy_key_override:
+            try:
+                normalized_override = policy_loader.normalize_policy_key(payload.policy_key_override)
+            except ValueError:
+                return _admin_error(400, "invalid_policy_override", error="bad_request")
+            if not _policy_override_available(session, normalized_override):
+                return _admin_error(400, "unknown_policy_override", error="bad_request")
+            policy_override = normalized_override
+    finally:
+        session.close()
+    if not persona:
+        return _admin_error(500, "persona_lookup_failed", error="internal_error")
+    context = ChatPolicyTestContext(
+        persona_key=persona.key,
+        data_domain_key=data_domain_key,
+        actor_id=OPS_ACTOR_ID,
+        trace_id=str(uuid.uuid4()),
+    )
+    guard_payload = ChatInputGuardRequest(
+        actor_id=context.actor_id or OPS_ACTOR_ID,
+        chat_session_id=context.trace_id,
+        message_text=payload.text,
+        chat_context=[],
+        user_metadata={"source": "chat-policy-workbench"},
+        persona_key=persona.key,
+        policy_key_override=policy_override,
+    )
+    try:
+        guard_result = await tool_chat_input_guard(guard_payload)
+    except Exception:
+        logger.exception("chat_policy_test_failed", persona_key=persona.key, trace_id=context.trace_id)
+        return JSONResponse(status_code=500, content={"ok": False, "error": "internal_error"})
+    policy_meta = _policy_metadata_from_payload(guard_result)
+    reason_value = guard_result.get("reason")
+    reasons = [reason_value] if reason_value else []
+    normalized_text = guard_result.get("message_text") or payload.text
+    text_preview = normalized_text[:200]
+    raw_flags = {
+        "blocked": guard_result.get("blocked"),
+        "error": guard_result.get("error"),
+        "message": guard_result.get("message"),
+        "status_code": guard_result.get("status_code"),
+    }
+    if guard_result.get("message_text"):
+        raw_flags["message_text"] = guard_result.get("message_text")
+    response_body: dict[str, Any] = {
+        "ok": bool(guard_result.get("ok")),
+        "blocked": bool(guard_result.get("blocked")),
+        "reason": reason_value,
+        "reasons": reasons,
+        "raw_flags": raw_flags,
+        "persona_key": persona.key,
+        "persona_label": persona.label,
+        "data_domain_key": data_domain_key,
+        "trace_id": context.trace_id,
+        "policy_key_override": policy_override,
+        "text_preview": text_preview,
+    }
+    if guard_result.get("error"):
+        response_body["error"] = guard_result.get("error")
+    response_body.update(policy_meta)
+    _record_chat_policy_test_event(context, response_body)
+    logger.info(
+        "chat_policy_test_completed",
+        persona_key=persona.key,
+        data_domain_key=data_domain_key,
+        policy_key=response_body.get("policy_key"),
+        policy_override=policy_override,
+        blocked=response_body.get("blocked"),
+        trace_id=context.trace_id,
+    )
+    return JSONResponse(response_body)
 
 
 @app.get("/admin/audit-log")
@@ -5169,6 +5342,16 @@ def _policy_metadata(snapshot: policy_loader.LoadedPolicy) -> dict[str, Any]:
     }
 
 
+def _policy_override_available(session: Session, policy_key: str) -> bool:
+    stmt = sa.select(models.policies.c.id).where(models.policies.c.key == policy_key).limit(1)
+    exists = session.execute(stmt).scalar_one_or_none()
+    if exists:
+        return True
+    snapshot = policy_loader.load_policy(policy_key, session_factory=SessionLocal)
+    body = snapshot.body or {}
+    return bool(body and len(body) > 1)
+
+
 def _policy_keywords(body: Mapping[str, Any], fallback: tuple[str, ...]) -> tuple[str, ...]:
     keywords = body.get("blocked_keywords")
     if isinstance(keywords, list):
@@ -6818,7 +7001,18 @@ async def tool_chat_files_analyze(payload: ChatFileAnalysisRequest) -> dict[str,
 @app.post("/internal/tools/chat-guard/input")
 async def tool_chat_input_guard(payload: ChatInputGuardRequest) -> dict[str, Any]:
     persona_key, persona = _resolve_persona(payload.persona_key)
-    policy_key = _resolve_chat_policy_key(CHAT_INPUT_POLICY_PRESET, persona, kind="input")
+    override_key: str | None = None
+    if payload.policy_key_override:
+        try:
+            override_key = policy_loader.normalize_policy_key(payload.policy_key_override)
+        except ValueError:
+            logger.warning(
+                "chat_input_guard_override_invalid",
+                persona_key=persona_key,
+                override=payload.policy_key_override,
+            )
+            override_key = None
+    policy_key = override_key or _resolve_chat_policy_key(CHAT_INPUT_POLICY_PRESET, persona, kind="input")
     snapshot = policy_loader.load_policy(
         policy_key,
         session_factory=SessionLocal,

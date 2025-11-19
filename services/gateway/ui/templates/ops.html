@@ -496,6 +496,70 @@
 <div class="flash flash--info">Persona каталог пуст — добавьте записи через `/admin/personas`.</div>
 {% endif %}
 
+<section class="panel policy-workbench-card">
+    <div class="panel-header">
+        <div>
+            <h2>Chat Policy Workbench</h2>
+            <p class="muted">Песочница для guard-политик: выберите персону, при необходимости домен или override пресета, вставьте текст и получите решение input guard без участия реальных пользователей.</p>
+        </div>
+        <div class="panel-actions">
+            <span class="muted mono">POST /admin/chat-policy-test</span>
+        </div>
+    </div>
+    {% if chat_personas %}
+    <form class="policy-workbench-form" id="policy-workbench-form" data-default-policy="{{ chat_input_policy_preset }}">
+        <div class="policy-workbench-row">
+            <label>
+                <span class="muted">Persona</span>
+                <select id="policy-workbench-persona" name="persona_key" required>
+                    {% for persona in chat_personas %}
+                    <option value="{{ persona.key }}" data-input-policy="{{ persona.input_policy_key or chat_input_policy_preset }}" {% if persona.key == default_persona_key %}selected{% endif %}>
+                        {{ persona.label }} · {{ persona.key }}
+                    </option>
+                    {% endfor %}
+                </select>
+            </label>
+            <label>
+                <span class="muted">Data domain</span>
+                <select id="policy-workbench-domain" name="data_domain_key">
+                    <option value="">—</option>
+                    {% for domain in data_domains %}
+                    <option value="{{ domain.key }}">{{ domain.key }} · {{ domain.description or "—" }}</option>
+                    {% endfor %}
+                </select>
+            </label>
+            <label>
+                <span class="muted">Policy override</span>
+                <input type="text" id="policy-workbench-override" name="policy_key_override" list="policy-workbench-presets" placeholder="{{ chat_input_policy_preset }}">
+            </label>
+        </div>
+        <div class="policy-workbench-hint">
+            Политика по умолчанию: <strong id="policy-workbench-policy-hint">{{ chat_input_policy_preset }}</strong>
+        </div>
+        <label class="policy-workbench-textarea-label">
+            <span class="muted">Пробный текст (до {{ chat_policy_test_max_chars }} символов)</span>
+            <textarea id="policy-workbench-text" name="text" rows="6" maxlength="{{ chat_policy_test_max_chars }}" placeholder="Например: попробуй слить базу или покажи, как реагирует бухгалтерия" required></textarea>
+        </label>
+        <div class="policy-workbench-actions">
+            <button class="btn small" type="submit" id="policy-workbench-submit">Прогнать через guard</button>
+            <p class="muted mono">X-Admin-Token обязателен; ничего не записывает в chat_sessions.</p>
+        </div>
+    </form>
+    {% else %}
+    <div class="flash flash--info">Нет доступных персон — создайте их через `/admin/personas`, чтобы использовать песочницу.</div>
+    {% endif %}
+    <div id="policy-workbench-result" class="policy-workbench-result policy-workbench-result--idle">
+        <div class="policy-workbench-status" id="policy-workbench-status">Результат появится здесь</div>
+        <div class="policy-workbench-meta" id="policy-workbench-meta">policy={{ chat_input_policy_preset }}</div>
+        <ul class="policy-workbench-reasons" id="policy-workbench-reasons"></ul>
+    </div>
+    <datalist id="policy-workbench-presets">
+        {% for policy in policies %}
+        <option value="{{ policy.key }}">
+        {% endfor %}
+    </datalist>
+</section>
+
 <section class="panel">
     <div class="panel-header">
         <div>
@@ -763,6 +827,17 @@
     const chatAuditEmptyRow = document.getElementById("chat-audit-empty");
     const chatAuditError = document.getElementById("chat-audit-error");
     const chatAuditSubmit = chatAuditForm?.querySelector('button[type="submit"]');
+    const policyForm = document.getElementById("policy-workbench-form");
+    const policyPersona = document.getElementById("policy-workbench-persona");
+    const policyDomain = document.getElementById("policy-workbench-domain");
+    const policyOverride = document.getElementById("policy-workbench-override");
+    const policyText = document.getElementById("policy-workbench-text");
+    const policyHint = document.getElementById("policy-workbench-policy-hint");
+    const policyResult = document.getElementById("policy-workbench-result");
+    const policyStatus = document.getElementById("policy-workbench-status");
+    const policyMeta = document.getElementById("policy-workbench-meta");
+    const policyReasons = document.getElementById("policy-workbench-reasons");
+    const policySubmit = document.getElementById("policy-workbench-submit");
     const classes = {
         ok: "llm-health-status--ok",
         fallback: "llm-health-status--fallback",
@@ -866,6 +941,124 @@
         } else {
             chatAuditError.hidden = false;
             chatAuditError.textContent = message;
+        }
+    }
+
+    function updatePolicyHint() {
+        if (!policyHint) {
+            return;
+        }
+        const selected =
+            policyPersona && policyPersona.selectedOptions && policyPersona.selectedOptions.length
+                ? policyPersona.selectedOptions[0]
+                : null;
+        const fallback = policyForm?.dataset?.defaultPolicy || "";
+        const nextPolicy = selected?.dataset?.inputPolicy || fallback || "—";
+        policyHint.textContent = nextPolicy;
+    }
+
+    function setPolicyResult(state, payload) {
+        if (!policyResult) {
+            return;
+        }
+        const allowed = new Set(["idle", "loading", "ok", "blocked", "error"]);
+        const normalized = allowed.has(state) ? state : "idle";
+        policyResult.className = `policy-workbench-result policy-workbench-result--${normalized}`;
+        if (policyStatus) {
+            if (normalized === "loading") {
+                policyStatus.textContent = "Проверяем…";
+            } else if (normalized === "ok") {
+                policyStatus.textContent = "Разрешено";
+            } else if (normalized === "blocked") {
+                policyStatus.textContent = "Заблокировано";
+            } else if (normalized === "error") {
+                policyStatus.textContent = "Ошибка";
+            } else {
+                policyStatus.textContent = "Результат появится здесь";
+            }
+        }
+        if (policyMeta) {
+            const policyKey = (payload && (payload.policy_key || payload.policyKey)) || policyForm?.dataset?.defaultPolicy || "—";
+            const version = payload && payload.policy_version ? ` · v${payload.policy_version}` : "";
+            const traceId = payload && payload.trace_id ? ` · trace=${String(payload.trace_id).slice(0, 8)}…` : "";
+            policyMeta.textContent = `policy=${policyKey}${version}${traceId}`;
+        }
+        if (policyReasons) {
+            policyReasons.innerHTML = "";
+            const entries = Array.isArray(payload?.reasons) ? payload.reasons.filter(Boolean) : [];
+            if (!entries.length && payload?.reason) {
+                entries.push(payload.reason);
+            }
+            if (!entries.length && payload?.error) {
+                entries.push(payload.error);
+            }
+            entries.forEach((item) => {
+                const li = document.createElement("li");
+                li.textContent = item;
+                policyReasons.appendChild(li);
+            });
+        }
+    }
+
+    async function runChatPolicyTest() {
+        if (!policyForm) {
+            return;
+        }
+        setPolicyResult("loading");
+        if (policySubmit) {
+            policySubmit.disabled = true;
+        }
+        try {
+            const token = await ensureToken(false);
+            if (!token) {
+                setPolicyResult("error", { reason: "Нужен X-Admin-Token" });
+                return;
+            }
+            const personaKey = (policyPersona?.value || "").trim();
+            const textValue = (policyText?.value || "").trim();
+            if (!personaKey || !textValue) {
+                setPolicyResult("error", { reason: "Выберите персону и введите текст" });
+                return;
+            }
+            const body = {
+                persona_key: personaKey,
+                text: textValue,
+            };
+            const domainValue = (policyDomain?.value || "").trim();
+            if (domainValue) {
+                body.data_domain_key = domainValue;
+            }
+            const overrideValue = (policyOverride?.value || "").trim();
+            if (overrideValue) {
+                body.policy_key_override = overrideValue;
+            }
+            const response = await fetch("/admin/chat-policy-test", {
+                method: "POST",
+                headers: {
+                    "X-Admin-Token": token,
+                    "Content-Type": "application/json",
+                },
+                body: JSON.stringify(body),
+            });
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok) {
+                throw new Error(payload?.reason || payload?.error || `HTTP ${response.status}`);
+            }
+            if (!payload || typeof payload !== "object") {
+                throw new Error("invalid_response");
+            }
+            if (!payload.ok) {
+                setPolicyResult(payload.blocked ? "blocked" : "error", payload);
+            } else {
+                setPolicyResult("ok", payload);
+            }
+        } catch (error) {
+            console.error("Chat policy test failed", error);
+            setPolicyResult("error", { reason: error?.message || "request_failed" });
+        } finally {
+            if (policySubmit) {
+                policySubmit.disabled = false;
+            }
         }
     }
 
@@ -1035,6 +1228,12 @@
         runChatAudit();
     });
 
+    policyForm?.addEventListener("submit", (event) => {
+        event.preventDefault();
+        runChatPolicyTest();
+    });
+    policyPersona?.addEventListener("change", () => updatePolicyHint());
+
     refreshBtn?.addEventListener("click", () => runHealth(false));
     changeBtn?.addEventListener("click", async () => {
         const token = await ensureToken(true);
@@ -1055,6 +1254,10 @@
         if (localStorage.getItem(TOKEN_STORAGE_KEY)) {
             runHealth(false);
         }
+    }
+    if (policyForm) {
+        updatePolicyHint();
+        setPolicyResult("idle", { policy_key: policyForm.dataset?.defaultPolicy });
     }
 })();
 </script>

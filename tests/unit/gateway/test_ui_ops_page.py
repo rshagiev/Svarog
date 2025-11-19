@@ -221,6 +221,26 @@ async def test_ops_page_contains_chat_audit_panel(gateway_client, svarok_stub):
 
 
 @pytest.mark.asyncio
+async def test_ops_page_contains_policy_workbench(gateway_client, svarok_stub):
+    summary_payload = {
+        "counts": {"pending": 0, "leased": 0, "failed": 0, "failed_poison": 0, "completed": 0},
+        "queue_depth_total": 0,
+        "oldest_pending_age_seconds": 0,
+        "top_tenants": [],
+        "tenant": None,
+    }
+    svarok_stub.enqueue("GET", "/ops/queue", StubResponse(payload=summary_payload))
+
+    response = await gateway_client.get("/ops")
+
+    assert response.status_code == 200, response.text
+    assert "Chat Policy Workbench" in response.text
+    assert 'id="policy-workbench-form"' in response.text
+    assert 'id="policy-workbench-text"' in response.text
+    assert 'id="policy-workbench-result"' in response.text
+
+
+@pytest.mark.asyncio
 async def test_ops_page_supports_tenant_query(gateway_client, svarok_stub):
     summary_payload = {
         "counts": {"pending": 1, "leased": 0, "failed": 0, "failed_poison": 0, "completed": 2},
