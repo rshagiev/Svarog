@@ -6,7 +6,9 @@ import hashlib
 import hmac
 import json
 import os
+import unicodedata
 import uuid
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
@@ -83,6 +85,39 @@ CHAT_FILE_VET_JOB_TYPE = os.getenv("CHAT_FILE_VET_JOB_TYPE", "chat_file_vet")
 CHAT_FILE_ANALYSIS_JOB_TYPE = os.getenv("CHAT_FILE_ANALYSIS_JOB_TYPE", "chat_file_analysis")
 CHAT_FILE_BLOCKED_MESSAGE = os.getenv("CHAT_FILE_BLOCKED_MESSAGE", "Файл заблокирован политиками")
 CHAT_FILE_PENDING_MESSAGE = os.getenv("CHAT_FILE_PENDING_MESSAGE", "Файл ещё проверяется, попробуйте позже")
+
+_TEXTUAL_MIME_PREFIXES = ("text/",)
+_TEXTUAL_MIME_EXACT = {
+    "application/json",
+    "application/xml",
+    "application/javascript",
+    "application/x-javascript",
+    "application/x-www-form-urlencoded",
+    "application/x-yaml",
+    "application/yaml",
+}
+_TEXTUAL_EXTENSIONS = {
+    ".txt",
+    ".md",
+    ".markdown",
+    ".csv",
+    ".tsv",
+    ".json",
+    ".yaml",
+    ".yml",
+    ".log",
+    ".ini",
+    ".cfg",
+    ".env",
+    ".sql",
+    ".py",
+}
+_SNIPPET_CONTROL_WHITELIST = {"\n", "\r", "\t"}
+_DOCX_NAMESPACE = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+_DOCX_NS = {"w": _DOCX_NAMESPACE}
+_DOCX_W = f"{{{_DOCX_NAMESPACE}}}"
+_DOCX_PREVIEW_MAX_PARAGRAPHS = 8
+_DOCX_PREVIEW_MAX_CHARS = 800
 CHAT_PIPELINE_ACTOR_ID = os.getenv("CHAT_PIPELINE_ACTOR_ID", "64656d6f-2d61-646d-696e-000000000000")
 DEFAULT_DATA_DOMAIN_KEY = (os.getenv("DEFAULT_DATA_DOMAIN_KEY", "generic") or "generic").strip().lower() or "generic"
 CHAT_FILE_DOMAIN_DENIED_MESSAGE = os.getenv(
@@ -372,6 +407,66 @@ def ensure_admin(request: Request) -> None:
     request.state.admin_actor = ADMIN_AUDIT_ACTOR
 
 
+def ensure_ops(request: Request) -> None:
+    """
+    Guard for ops/UI + destructive routes.
+
+    Allowed credentials:
+      - X-Admin-Token == SVAROK_ADMIN_TOKEN (script/automation)
+      - HTTP Basic auth (OPS_BASIC_AUTH_USER / OPS_BASIC_AUTH_PASSWORD) for browsers
+
+    Dev-only bypass (DANGEROUS):
+      - GATEWAY_UNSAFE_PUBLIC_OPS=1
+    """
+    if (os.getenv("GATEWAY_UNSAFE_PUBLIC_OPS") or "").strip() == "1":
+        logger.warning("unsafe_public_ops_enabled")
+        return
+
+    token_expected = (SVAROK_ADMIN_TOKEN or "").strip()
+    token_provided = (request.headers.get(_ADMIN_TOKEN_HEADER) or "").strip()
+    if token_expected and token_provided and hmac.compare_digest(token_provided, token_expected):
+        request.state.admin_actor = ADMIN_AUDIT_ACTOR
+        return
+
+    user_expected = (os.getenv("OPS_BASIC_AUTH_USER") or "ops").strip() or "ops"
+    password_expected = (os.getenv("OPS_BASIC_AUTH_PASSWORD") or "").strip()
+    if not password_expected:
+        raise HTTPException(status_code=403, detail="ops_auth_not_configured")
+
+    auth_header = (request.headers.get("Authorization") or "").strip()
+    if not auth_header.lower().startswith("basic "):
+        raise HTTPException(
+            status_code=401,
+            detail="unauthorized",
+            headers={"WWW-Authenticate": 'Basic realm="ops"'},
+        )
+    b64_value = auth_header.split(" ", 1)[1].strip()
+    try:
+        decoded = base64.b64decode(b64_value).decode("utf-8")
+    except (binascii.Error, UnicodeDecodeError):
+        raise HTTPException(
+            status_code=401,
+            detail="unauthorized",
+            headers={"WWW-Authenticate": 'Basic realm="ops"'},
+        ) from None
+    username, _, password = decoded.partition(":")
+    if not hmac.compare_digest(username, user_expected) or not hmac.compare_digest(password, password_expected):
+        raise HTTPException(
+            status_code=401,
+            detail="unauthorized",
+            headers={"WWW-Authenticate": 'Basic realm="ops"'},
+        )
+    request.state.admin_actor = f"ops:{user_expected}"
+
+
+def ensure_internal_tool_token(request: Request) -> None:
+    """Service-to-service guard for /internal/tools/* (file-read capable)."""
+    token_expected = (os.getenv("TOOL_INTERNAL_TOKEN") or TOOLGATE_TOKEN or "").strip()
+    token_provided = (request.headers.get("X-Service-Token") or "").strip()
+    if not token_expected or not token_provided or not hmac.compare_digest(token_provided, token_expected):
+        raise HTTPException(status_code=403, detail="forbidden")
+
+
 def _admin_actor(request: Request) -> str:
     actor = getattr(request.state, "admin_actor", None)
     return actor or ADMIN_AUDIT_ACTOR
@@ -447,6 +542,13 @@ def _ops_form_defaults() -> dict[str, Any]:
     }
 
 
+def _ingest_form_defaults() -> dict[str, str]:
+    return {
+        "tenant_id": "demo",
+        "source": "investor_demo",
+    }
+
+
 def _toolgate_headers() -> dict[str, str]:
     token = (TOOLGATE_TOKEN or "").strip()
     return {"X-Service-Token": token} if token else {}
@@ -502,21 +604,28 @@ class AuthLoginRequest(BaseModel):
 
 
 class ChatSendRequest(BaseModel):
-    message: str
+    message: str = ""
     attachment_ids: list[str] = Field(default_factory=list)
     session_id: uuid.UUID | None = None
 
-    @field_validator("message")
+    @field_validator("message", mode="before")
     @classmethod
-    def _message_required(cls, value: str) -> str:
-        if not value or not value.strip():
-            raise ValueError("message_required")
+    def _normalize_message(cls, value: str | None) -> str:
+        if value is None:
+            return ""
         return value
 
     @field_validator("attachment_ids", mode="before")
     @classmethod
     def _default_attachments(cls, value: list[str] | None) -> list[str]:
         return value or []
+
+    @model_validator(mode="after")
+    def _message_or_attachment_required(self) -> "ChatSendRequest":
+        message = (self.message or "").strip()
+        if not message and not self.attachment_ids:
+            raise ValueError("message_or_attachment_required")
+        return self
 
 
 class ChatSessionCreateRequest(BaseModel):
@@ -4626,6 +4735,8 @@ async def dashboard(request: Request) -> HTMLResponse:
         "documents": documents,
         "queue_stats": queue_stats,
         "chat_files": chat_files,
+        "ingest_defaults": _ingest_form_defaults(),
+        "max_upload_mb": MAX_UPLOAD_MB,
     }
     return templates.TemplateResponse(request, "dashboard.html", context)
 
@@ -4633,13 +4744,13 @@ async def dashboard(request: Request) -> HTMLResponse:
 @app.get("/ingest", response_class=HTMLResponse)
 async def ingest_form(request: Request) -> HTMLResponse:
     context = {
-        "defaults": {"tenant_id": "demo", "source": "investor_demo"},
+        "defaults": _ingest_form_defaults(),
         "max_upload_mb": MAX_UPLOAD_MB,
     }
     return templates.TemplateResponse(request, "ingest.html", context)
 
 
-@app.get("/jobs", response_class=HTMLResponse)
+@app.get("/jobs", response_class=HTMLResponse, dependencies=[Depends(ensure_ops)])
 async def jobs_page(request: Request) -> HTMLResponse:
     flash_message = request.query_params.get("flash")
     flash_level = request.query_params.get("level", "info")
@@ -4647,9 +4758,10 @@ async def jobs_page(request: Request) -> HTMLResponse:
     failed_payload: dict[str, Any] | None = None
     pending_payload: dict[str, Any] | None = None
     async with httpx.AsyncClient(base_url=SVAROK_URL, timeout=SVAROK_TIMEOUT) as client:
-        stats = await _svarok_get(client, "/jobs/stats")
-        failed_payload = await _svarok_get(client, "/jobs/recent", params={"status": "failed", "limit": 20})
-        pending_payload = await _svarok_get(client, "/jobs/recent", params={"status": "pending", "limit": 20})
+        headers = _ops_headers()
+        stats = await _svarok_get(client, "/jobs/stats", headers=headers)
+        failed_payload = await _svarok_get(client, "/jobs/recent", params={"status": "failed", "limit": 20}, headers=headers)
+        pending_payload = await _svarok_get(client, "/jobs/recent", params={"status": "pending", "limit": 20}, headers=headers)
 
     context = {
         "stats": stats,
@@ -4661,7 +4773,7 @@ async def jobs_page(request: Request) -> HTMLResponse:
     return templates.TemplateResponse(request, "jobs.html", context)
 
 
-@app.get("/ops", response_class=HTMLResponse)
+@app.get("/ops", response_class=HTMLResponse, dependencies=[Depends(ensure_ops)])
 async def ops_page(request: Request) -> HTMLResponse:
     tenant = (request.query_params.get("tenant") or "").strip()
     summary = await _fetch_ops_summary(tenant=tenant or None)
@@ -4699,7 +4811,7 @@ async def admin_console(request: Request) -> HTMLResponse:
     return templates.TemplateResponse(request, "admin.html", context)
 
 
-@app.post("/ops/batch-requeue", response_class=HTMLResponse)
+@app.post("/ops/batch-requeue", response_class=HTMLResponse, dependencies=[Depends(ensure_ops)])
 async def ops_batch_requeue(
     request: Request,
     action: str = Form("dry_run"),
@@ -4768,7 +4880,7 @@ async def ops_batch_requeue(
     return templates.TemplateResponse(request, "ops.html", context)
 
 
-@app.post("/ops/policies/activate", response_class=HTMLResponse)
+@app.post("/ops/policies/activate", response_class=HTMLResponse, dependencies=[Depends(ensure_ops)])
 async def ops_activate_policy(
     request: Request,
     policy_id: str = Form(...),
@@ -4840,11 +4952,11 @@ async def ops_activate_policy(
     return templates.TemplateResponse(request, "ops.html", context)
 
 
-@app.post("/jobs/{job_id}/requeue")
+@app.post("/jobs/{job_id}/requeue", dependencies=[Depends(ensure_ops)])
 async def jobs_requeue_action(job_id: int) -> RedirectResponse:
     try:
         async with httpx.AsyncClient(base_url=SVAROK_URL, timeout=SVAROK_TIMEOUT) as client:
-            response = await client.post(f"/jobs/{job_id}/requeue")
+            response = await client.post(f"/jobs/{job_id}/requeue", headers=_ops_headers())
     except Exception as exc:  # pragma: no cover - network edge
         logger.error("jobs_requeue_request_failed", job_id=job_id, error=str(exc))
         return _redirect_with_flash("Svarok недоступен, попробуйте позже", "error")
@@ -4863,11 +4975,11 @@ async def jobs_requeue_action(job_id: int) -> RedirectResponse:
     return _redirect_with_flash("Svarok вернул ошибку, попробуйте позже", "error")
 
 
-@app.post("/jobs/clear")
+@app.post("/jobs/clear", dependencies=[Depends(ensure_ops)])
 async def jobs_clear_action() -> RedirectResponse:
     try:
         async with httpx.AsyncClient(base_url=SVAROK_URL, timeout=SVAROK_TIMEOUT) as client:
-            response = await client.post("/jobs/clear")
+            response = await client.post("/jobs/clear", headers=_ops_headers())
     except Exception as exc:  # pragma: no cover - network edge
         logger.error("jobs_clear_request_failed", error=str(exc))
         return _redirect_with_flash("Svarok недоступен, попробуйте позже", "error")
@@ -4969,14 +5081,14 @@ async def ingest(payload: IngestRequest) -> JSONResponse:
     )
 
 
-@app.get("/replay/{trace_id}", response_class=HTMLResponse, name="ui_replay")
+@app.get("/replay/{trace_id}", response_class=HTMLResponse, name="ui_replay", dependencies=[Depends(ensure_ops)])
 async def replay_page(trace_id: str, request: Request) -> HTMLResponse:
     document, events = _load_replay_payload(trace_id)
     context = {"document": document, "events": events, "trace_id": trace_id}
     return templates.TemplateResponse(request, "replay.html", context)
 
 
-@app.get("/ops/doc/download")
+@app.get("/ops/doc/download", dependencies=[Depends(ensure_ops)])
 async def ops_doc_download(
     doc_id: str = Query("", alias="doc_id"),
     trace_id: str = Query("", alias="trace_id"),
@@ -5459,9 +5571,10 @@ def _store_chat_message_entry(
     try:
         session.execute(sa.insert(models.chat_messages).values(**payload))
         session.commit()
-    except Exception:  # pragma: no cover - diagnostics
+    except Exception as exc:  # pragma: no cover - diagnostics
         session.rollback()
         logger.exception("chat_message_store_failed", role=role)
+        raise
     finally:
         session.close()
 
@@ -6619,7 +6732,7 @@ async def chat_sessions_delete(
     return JSONResponse({"deleted": True})
 
 
-@app.post("/internal/tools/chat-file/load")
+@app.post("/internal/tools/chat-file/load", dependencies=[Depends(ensure_internal_tool_token)])
 async def tool_chat_file_load(payload: ChatFileLoadRequest) -> dict[str, Any]:
     session: Session = SessionLocal()
     try:
@@ -6717,7 +6830,7 @@ async def chat_sessions_delete(
     return JSONResponse({"deleted": True})
 
 
-@app.post("/internal/tools/chat-file/load")
+@app.post("/internal/tools/chat-file/load", dependencies=[Depends(ensure_internal_tool_token)])
 async def tool_chat_file_load(payload: ChatFileLoadRequest) -> dict[str, Any]:
     session: Session = SessionLocal()
     try:
@@ -6753,7 +6866,7 @@ async def tool_chat_file_load(payload: ChatFileLoadRequest) -> dict[str, Any]:
     return data
 
 
-@app.post("/internal/tools/chat-file/vet")
+@app.post("/internal/tools/chat-file/vet", dependencies=[Depends(ensure_internal_tool_token)])
 async def tool_chat_file_vet(payload: ChatFileVetPayload) -> dict[str, Any]:
     persona_key, persona = _resolve_persona(payload.persona_key)
     policy_key = _resolve_chat_policy_key(FILE_VET_POLICY_PRESET, persona, kind="file")
@@ -6836,6 +6949,7 @@ async def tool_chat_file_vet(payload: ChatFileVetPayload) -> dict[str, Any]:
     response["persona_key"] = persona_key
     response["persona_label"] = persona.label
     response.update(policy_meta)
+    _sync_chat_messages_after_file_vet(payload.file_id, vet_status, vet_reason)
     return response
 
 
@@ -6863,6 +6977,86 @@ def _docx_vet_result(decoded: bytes | None, payload: ChatFileVetPayload) -> tupl
     return None
 
 
+def _is_docx_file(mime_type: str | None, original_name: str | None) -> bool:
+    mime = (mime_type or "").lower()
+    try:
+        target_mime = leshiy_api.DOCX_MIME.lower()
+    except AttributeError:
+        target_mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    if mime == target_mime:
+        return True
+    name = (original_name or "").lower()
+    return bool(name) and name.endswith(".docx")
+
+
+def _sync_chat_messages_after_file_vet(file_id: uuid.UUID, vet_status: str, vet_reason: str | None) -> None:
+    """Update stored chat messages once vetting finishes."""
+    if vet_status not in {"blocked", "error"}:
+        return
+    attachment_id = str(file_id)
+    session: Session = SessionLocal()
+    try:
+        owner_row = (
+            session.execute(
+                sa.select(models.chat_files.c.owner_actor_id).where(models.chat_files.c.id == file_id)
+            )
+            .mappings()
+            .first()
+        )
+        owner_actor_id = owner_row["owner_actor_id"] if owner_row else None
+        stmt = (
+            sa.select(
+                models.chat_messages.c.id,
+                models.chat_messages.c.metadata,
+                models.chat_messages.c.message_text,
+                models.chat_messages.c.attachments,
+            )
+        )
+        if owner_actor_id:
+            stmt = stmt.where(models.chat_messages.c.owner_actor_id == owner_actor_id)
+        rows = session.execute(stmt).mappings().all()
+        if not rows:
+            return
+        updated = 0
+        for row in rows:
+            attachments = [str(value) for value in (row["attachments"] or [])]
+            if attachment_id not in attachments:
+                continue
+            metadata = dict(row["metadata"] or {})
+            message_text = (row["message_text"] or "").strip()
+            is_pending_metadata = metadata.get("reason") == "vet_pending" or metadata.get("banner") == "vet_pending"
+            is_pending_message = message_text == CHAT_FILE_PENDING_MESSAGE
+            if not (is_pending_metadata or is_pending_message):
+                continue
+            metadata["reason"] = "file_blocked"
+            metadata["banner"] = "file_blocked"
+            if vet_reason:
+                metadata["vet_reason"] = vet_reason
+            update_values: dict[str, Any] = {"metadata": metadata}
+            if is_pending_message:
+                update_values["message_text"] = CHAT_FILE_BLOCKED_MESSAGE
+            session.execute(
+                sa.update(models.chat_messages)
+                .where(models.chat_messages.c.id == row["id"])
+                .values(**update_values)
+            )
+            updated += 1
+        if updated:
+            session.commit()
+            logger.info(
+                "chat_file_vet_messages_updated",
+                file_id=str(file_id),
+                updated=updated,
+                vet_status=vet_status,
+                vet_reason=vet_reason,
+            )
+    except Exception:  # pragma: no cover - diagnostics
+        session.rollback()
+        logger.exception("chat_file_vet_message_update_failed", file_id=str(file_id))
+    finally:
+        session.close()
+
+
 def _is_docx_payload(payload: ChatFileVetPayload) -> bool:
     mime = (payload.mime_type or "").lower()
     try:
@@ -6875,7 +7069,91 @@ def _is_docx_payload(payload: ChatFileVetPayload) -> bool:
     return bool(name) and name.endswith(".docx")
 
 
-@app.post("/internal/tools/chat-files/guard")
+def _extract_docx_preview(raw: bytes) -> str:
+    entries, guard_flag = leshiy_api._load_docx_xml_entries(raw)
+    if guard_flag:
+        return ""
+    document_xml = next((xml for name, xml in entries if name == "word/document.xml"), None)
+    if not document_xml:
+        return ""
+    try:
+        root = ET.fromstring(document_xml)
+    except ET.ParseError:
+        logger.warning("chat_docx_preview_parse_failed")
+        return ""
+    paragraphs: list[str] = []
+    for paragraph in root.findall(".//w:body/w:p", _DOCX_NS):
+        text = _docx_paragraph_text(paragraph)
+        if text:
+            paragraphs.append(text)
+        if len(paragraphs) >= _DOCX_PREVIEW_MAX_PARAGRAPHS:
+            break
+    if not paragraphs:
+        return ""
+    combined = "\n".join(paragraphs)
+    sanitized = _sanitize_snippet(combined)
+    return sanitized[:_DOCX_PREVIEW_MAX_CHARS].strip()
+
+
+def _docx_paragraph_text(node: ET.Element) -> str:
+    fragments: list[str] = []
+    for run in node.findall(".//w:r", _DOCX_NS):
+        if _docx_run_hidden(run):
+            continue
+        fragments.extend(_docx_run_fragments(run))
+    return "".join(fragments).strip()
+
+
+def _docx_run_hidden(run: ET.Element) -> bool:
+    props = run.find(f"{_DOCX_W}rPr")
+    if props is None:
+        return False
+    return props.find(f"{_DOCX_W}vanish") is not None or props.find(f"{_DOCX_W}webHidden") is not None
+
+
+def _docx_run_fragments(run: ET.Element) -> list[str]:
+    fragments: list[str] = []
+    for child in run:
+        tag = child.tag
+        if tag in (f"{_DOCX_W}t", f"{_DOCX_W}instrText"):
+            fragments.append(child.text or "")
+        elif tag == f"{_DOCX_W}tab":
+            fragments.append("\t")
+        elif tag in (f"{_DOCX_W}br", f"{_DOCX_W}cr"):
+            fragments.append("\n")
+    return fragments
+
+
+def _is_textual_file(mime_type: str | None, original_name: str | None) -> bool:
+    mime = (mime_type or "").lower().strip()
+    if mime:
+        if any(mime.startswith(prefix) for prefix in _TEXTUAL_MIME_PREFIXES):
+            return True
+        if mime in _TEXTUAL_MIME_EXACT:
+            return True
+    if original_name:
+        ext = Path(original_name).suffix.lower()
+        if ext in _TEXTUAL_EXTENSIONS:
+            return True
+    return False
+
+
+def _sanitize_snippet(value: str) -> str:
+    if not value:
+        return ""
+    cleaned: list[str] = []
+    for ch in value:
+        if ch in _SNIPPET_CONTROL_WHITELIST:
+            cleaned.append(ch)
+            continue
+        category = unicodedata.category(ch)
+        if category.startswith("C"):  # control/surrogate/other
+            continue
+        cleaned.append(ch)
+    return "".join(cleaned)
+
+
+@app.post("/internal/tools/chat-files/guard", dependencies=[Depends(ensure_internal_tool_token)])
 async def tool_chat_files_guard(payload: ChatFilesGuardRequest) -> dict[str, Any]:
     if not payload.file_ids:
         return {"ok": False, "error": "file_ids_required", "status_code": 400}
@@ -6928,7 +7206,7 @@ async def tool_chat_files_guard(payload: ChatFilesGuardRequest) -> dict[str, Any
     return response
 
 
-@app.post("/internal/tools/chat-files/load")
+@app.post("/internal/tools/chat-files/load", dependencies=[Depends(ensure_internal_tool_token)])
 async def tool_chat_files_load(payload: ChatFilesLoadRequest) -> dict[str, Any]:
     if not payload.file_ids:
         return {"ok": False, "error": "file_ids_required", "status_code": 400}
@@ -6962,19 +7240,31 @@ async def tool_chat_files_load(payload: ChatFilesLoadRequest) -> dict[str, Any]:
     return response
 
 
-@app.post("/internal/tools/chat-files/analyze")
+@app.post("/internal/tools/chat-files/analyze", dependencies=[Depends(ensure_internal_tool_token)])
 async def tool_chat_files_analyze(payload: ChatFileAnalysisRequest) -> dict[str, Any]:
     if not payload.files:
         return {"ok": False, "status_code": 400, "error": "files_required"}
     persona_key, persona = _resolve_persona(payload.persona_key)
     summaries: list[str] = []
     for record in payload.files:
-        try:
-            decoded = base64.b64decode(record.content_b64)
-            decoded_text = decoded.decode("utf-8", errors="ignore")
-        except binascii.Error:
-            decoded_text = ""
-        snippet = decoded_text.strip()[:200] if decoded_text else ""
+        snippet = ""
+        is_textual = _is_textual_file(record.mime_type, record.original_name)
+        is_docx = _is_docx_file(record.mime_type, record.original_name)
+        need_bytes = bool(record.content_b64) and (is_textual or is_docx)
+        raw_bytes: bytes | None = None
+        if need_bytes:
+            try:
+                raw_bytes = base64.b64decode(record.content_b64) if record.content_b64 else None
+            except binascii.Error:
+                raw_bytes = None
+        if is_docx and raw_bytes:
+            docx_preview = _extract_docx_preview(raw_bytes)
+            if docx_preview:
+                snippet = docx_preview
+        if not snippet and is_textual and raw_bytes:
+            decoded_text = raw_bytes.decode("utf-8", errors="ignore")
+            sanitized = _sanitize_snippet(decoded_text)
+            snippet = sanitized[:200].strip()
         label = record.original_name or str(record.file_id)
         if snippet:
             summaries.append(f"{label}: {snippet}")
@@ -6998,7 +7288,7 @@ async def tool_chat_files_analyze(payload: ChatFileAnalysisRequest) -> dict[str,
     return response
 
 
-@app.post("/internal/tools/chat-guard/input")
+@app.post("/internal/tools/chat-guard/input", dependencies=[Depends(ensure_internal_tool_token)])
 async def tool_chat_input_guard(payload: ChatInputGuardRequest) -> dict[str, Any]:
     persona_key, persona = _resolve_persona(payload.persona_key)
     override_key: str | None = None
@@ -7066,7 +7356,7 @@ async def tool_chat_input_guard(payload: ChatInputGuardRequest) -> dict[str, Any
     return result
 
 
-@app.post("/internal/tools/chat-guard/llm")
+@app.post("/internal/tools/chat-guard/llm", dependencies=[Depends(ensure_internal_tool_token)])
 async def tool_chat_llm(request: Request, payload: ChatLLMRequest) -> dict[str, Any]:
     trace_id = request.headers.get("X-Trace-Id")
     sanitized_prompt = _truncate_chat_text(payload.message_text)
@@ -7131,7 +7421,7 @@ async def tool_chat_llm(request: Request, payload: ChatLLMRequest) -> dict[str, 
     }
 
 
-@app.post("/internal/tools/chat-guard/output")
+@app.post("/internal/tools/chat-guard/output", dependencies=[Depends(ensure_internal_tool_token)])
 async def tool_chat_output_guard(payload: ChatOutputGuardRequest) -> dict[str, Any]:
     persona_key, persona = _resolve_persona(payload.persona_key)
     policy_key = _resolve_chat_policy_key(CHAT_OUTPUT_POLICY_PRESET, persona, kind="output")

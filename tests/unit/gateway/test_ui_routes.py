@@ -8,6 +8,8 @@ import pytest
 from services.gateway import api as gateway_api
 from services.gateway import ingest as ingest_module
 
+OPS_HEADERS = {"X-Admin-Token": gateway_api.SVAROK_ADMIN_TOKEN}
+
 
 @pytest.fixture
 def stub_ingest(monkeypatch: pytest.MonkeyPatch):
@@ -87,7 +89,7 @@ async def test_replay_route_renders_page(gateway_client, in_memory_db):
         }
     )
 
-    response = await gateway_client.get(f"/replay/{doc_id}")
+    response = await gateway_client.get(f"/replay/{doc_id}", headers=OPS_HEADERS)
     assert response.status_code == 200
     assert "Реплей" in response.text
 

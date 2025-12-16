@@ -715,7 +715,7 @@ async def _call_tool(
                     continue
                 return False, status_code, data, error_message, attempts
             except httpx.RequestError as exc:
-                error_message = str(exc)
+                error_message = (str(exc) or "").strip() or exc.__class__.__name__
                 if attempts <= tool.max_retries:
                     await asyncio.sleep(backoff if backoff > 0 else 0)
                     backoff = backoff * 2 if backoff > 0 else 0

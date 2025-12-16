@@ -1046,6 +1046,8 @@ class FakeSession:
             records = list(self._store.users.values())
         elif table == "chat_files":
             records = list(self._store.chat_files.values())
+        elif table == "chat_messages":
+            records = self._store.chat_messages
         elif table == "job_tool_router":
             records = list(self._store.job_tool_router.values())
         elif table == "policy_versions":
@@ -1657,7 +1659,7 @@ def toolgate_sync_client(
             client = gateway_sync_client
         else:
             return False, 400, None, f"unknown_tool:{tool.name}", 1
-        resp = client.post(path, json=payload)
+        resp = client.post(path, json=payload, headers={"X-Service-Token": toolgate_main.TOOL_INTERNAL_TOKEN})
         if resp.status_code >= 400:
             return False, resp.status_code, None, resp.text, 1
         return True, resp.status_code, resp.json(), None, 1
@@ -1746,7 +1748,7 @@ def worker_runner(
             client = gateway_sync_client
         else:
             return False, 400, None, f"unknown_tool:{tool.name}", 1
-        resp = client.post(path, json=payload)
+        resp = client.post(path, json=payload, headers={"X-Service-Token": toolgate_main.TOOL_INTERNAL_TOKEN})
         if resp.status_code >= 400:
             return False, resp.status_code, None, resp.text, 1
         return True, resp.status_code, resp.json(), None, 1

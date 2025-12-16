@@ -5,6 +5,8 @@ import uuid
 
 import pytest
 
+ADMIN_HEADERS = {"X-Admin-Token": "dev-admin"}
+
 
 @pytest.mark.asyncio
 async def test_jobs_stats_and_recent_endpoints(svarok_client, in_memory_db):
@@ -45,7 +47,7 @@ async def test_jobs_stats_and_recent_endpoints(svarok_client, in_memory_db):
         ]
     )
 
-    stats_response = await svarok_client.get("/jobs/stats")
+    stats_response = await svarok_client.get("/jobs/stats", headers=ADMIN_HEADERS)
     assert stats_response.status_code == 200
     stats = stats_response.json()
     assert stats["queued"] == 1
@@ -53,7 +55,7 @@ async def test_jobs_stats_and_recent_endpoints(svarok_client, in_memory_db):
     assert stats["leased"] == 0
     assert stats["pending_oldest_age_sec"] >= 30
 
-    recent_response = await svarok_client.get("/jobs/recent", params={"status": "failed", "limit": 5})
+    recent_response = await svarok_client.get("/jobs/recent", params={"status": "failed", "limit": 5}, headers=ADMIN_HEADERS)
     assert recent_response.status_code == 200
     payload = recent_response.json()
     assert len(payload["items"]) == 1
@@ -61,7 +63,7 @@ async def test_jobs_stats_and_recent_endpoints(svarok_client, in_memory_db):
     assert failed_job["doc_id"] == str(doc_failed)
     assert failed_job["fail_reason"] == "http 500"
 
-    latest_response = await svarok_client.get("/jobs/recent", params={"limit": 2})
+    latest_response = await svarok_client.get("/jobs/recent", params={"limit": 2}, headers=ADMIN_HEADERS)
     assert latest_response.status_code == 200
     latest = latest_response.json()["items"]
     assert [job["id"] for job in latest] == [3, 2]

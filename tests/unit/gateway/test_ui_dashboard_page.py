@@ -64,6 +64,8 @@ async def test_dashboard_page_renders_with_stubbed_data(monkeypatch: pytest.Monk
     assert "Ingest / 1h" in response.text
     assert "Последние документы" in response.text
     assert "Последние файлы чата" in response.text
+    assert 'data-ingest-modal-open' in response.text
+    assert "/ingest/upload" in response.text
 
 
 def test_get_llm_mode_from_env_helper(monkeypatch: pytest.MonkeyPatch):

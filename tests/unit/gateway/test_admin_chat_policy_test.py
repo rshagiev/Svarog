@@ -138,7 +138,7 @@ async def test_chat_policy_test_handles_guard_error(monkeypatch: pytest.MonkeyPa
     assert response.json()["error"] == "internal_error"
 
 
-def test_policy_override_helper_uses_policy_loader(monkeypatch: pytest.MonkeyPatch):
+def test_policy_override_helper_uses_policy_loader(monkeypatch: pytest.MonkeyPatch, in_memory_db):  # noqa: ARG001
     session = gateway_api.SessionLocal()
     policy_key = "fake_policy_override"
     load_calls: list[str] = []
@@ -163,7 +163,7 @@ def test_policy_override_helper_uses_policy_loader(monkeypatch: pytest.MonkeyPat
         session.close()
 
 
-def test_record_chat_policy_test_event_persists_audit():
+def test_record_chat_policy_test_event_persists_audit(in_memory_db):  # noqa: ARG001
     context = gateway_api.ChatPolicyTestContext(
         persona_key="generic",
         data_domain_key="generic",

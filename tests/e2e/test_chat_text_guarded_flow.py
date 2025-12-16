@@ -11,6 +11,8 @@ from services.gateway import api as gateway_api
 from services.gateway import models as gateway_models
 from services.leshiy import policies as policy_loader
 
+SVAROK_ADMIN_HEADERS = {"X-Admin-Token": "dev-admin"}
+
 
 class _ToolgateProxyResponse:
     def __init__(self, response) -> None:
@@ -61,7 +63,7 @@ async def test_chat_text_guarded_flow(
     assert chat_body["policy_source"] in {"db", "file"}
     trace_id = chat_body["trace_id"]
 
-    replay = await svarok_client.get(f"/replay/{trace_id}")
+    replay = await svarok_client.get(f"/replay/{trace_id}", headers=SVAROK_ADMIN_HEADERS)
     assert replay.status_code == 200
     events = replay.json()["events"]
     actions = [entry["action"] for entry in events]
@@ -83,7 +85,7 @@ async def test_chat_text_guarded_flow(
     assert blocked_body["reason"] in {"policy_blocked", "output_policy_blocked"}
     assert blocked_body["policy_key"] in {"chat_input_default", "chat_output_default"}
     blocked_trace = blocked_body["trace_id"]
-    blocked_replay = await svarok_client.get(f"/replay/{blocked_trace}")
+    blocked_replay = await svarok_client.get(f"/replay/{blocked_trace}", headers=SVAROK_ADMIN_HEADERS)
     assert blocked_replay.status_code == 200
     blocked_actions = [entry["action"] for entry in blocked_replay.json()["events"]]
     assert "pipeline_failed" in blocked_actions

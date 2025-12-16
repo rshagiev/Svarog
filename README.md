@@ -26,6 +26,11 @@ PG-first монорепозиторий Сварок. Мини-стек: Python 
 | `WORKER_ACTOR_ID` | UUID актора (service identity) для вызовов TOOL-GATE | `64656d6f-2d61-646d-696e-000000000000` |
 | `TOOLGATE_URL` | базовый URL TOOL-GATE для вызовов из gateway | `http://toolgate:8080` |
 | `TOOLGATE_TOKEN` | сервисный токен для `X-Service-Token` при вызове TOOL-GATE | `dev-toolgate` |
+| `TOOL_INTERNAL_TOKEN` | сервисный токен для вызовов внутренних инструментов Gateway (`/internal/tools/*`) из TOOL-GATE | `${TOOLGATE_TOKEN}` (если не задан) |
+| `OPS_BASIC_AUTH_USER` | username для BasicAuth на Gateway ops UI (`/ops`, `/jobs`, `/replay/*`) | `ops` |
+| `OPS_BASIC_AUTH_PASSWORD` | password для BasicAuth на Gateway ops UI (`/ops`, `/jobs`, `/replay/*`) | (пусто → ops UI отключён без `X-Admin-Token`) |
+| `GATEWAY_UNSAFE_PUBLIC_OPS` | dev-only: отключает auth на Gateway ops UI (опасно) | (off) |
+| `SVAROK_UNSAFE_PUBLIC_OPS` | dev-only: открывает `/replay` и `/jobs/*` в Svarok (опасно) | (off) |
 | `SVAROK_AUTH_SECRET` | секрет для подписи пользовательских токенов (`/auth/login`) | `dev-auth-secret` |
 | `SVAROK_AUTH_TOKEN_TTL` | срок жизни bearer-токена в секундах | `86400` |
 | `CHAT_UPLOAD_DIR` | директория, куда gateway складывает вложения из `/chat/upload` | `./data/chat_uploads` (в docker dev-моде `./data` проброшена в контейнер, поэтому `mkdir -p data/chat_uploads` делаем один раз) |
@@ -56,16 +61,17 @@ curl -X POST http://localhost:8000/ingest \
   - `POST /ops/jobs/requeue-failed?tenant=demo&limit=50&since=2024-01-01T00:00:00Z` — батчевый requeue; `include_poison=true` добавляет `failed_poison`.
   - `GET /ops/doc/{doc_id}/download` — безопасная выгрузка карантинного документа.
 - Worker heartbeat (`HEARTBEAT_SECONDS`, `LEASE_SECONDS`) автоматически продлевает lease и логирует `lease_touched`/`lease_expired`, поэтому длительные задачи больше не крадутся соседними воркерами.
+- В dev-compose по умолчанию Svarok порт наружу не публикуется; для прямых вызовов Svarok с хоста используйте `infra/compose/docker-compose.dev.yml` (localhost-only) или обращайтесь к Svarok из docker-сети.
 
 Примеры команд:
 
 ```bash
-curl -H "X-Admin-Token: dev-admin" http://localhost:8080/ops/queue | jq
-curl -X POST -H "X-Admin-Token: dev-admin" http://localhost:8080/ops/job/123/requeue
-curl -X POST -H "X-Admin-Token: dev-admin" \
-  "http://localhost:8080/ops/jobs/requeue-failed?tenant=demo&limit=50&include_poison=true"
-curl -H "X-Admin-Token: dev-admin" \
-  -OJ http://localhost:8080/ops/doc/<doc_id>/download
+curl -H "X-Admin-Token: ${ADMIN_TOKEN:-dev-admin}" http://localhost:${SVAROK_PORT:-8081}/ops/queue | jq
+curl -X POST -H "X-Admin-Token: ${ADMIN_TOKEN:-dev-admin}" http://localhost:${SVAROK_PORT:-8081}/ops/job/123/requeue
+curl -X POST -H "X-Admin-Token: ${ADMIN_TOKEN:-dev-admin}" \
+  "http://localhost:${SVAROK_PORT:-8081}/ops/jobs/requeue-failed?tenant=demo&limit=50&include_poison=true"
+curl -H "X-Admin-Token: ${ADMIN_TOKEN:-dev-admin}" \
+  -OJ http://localhost:${SVAROK_PORT:-8081}/ops/doc/<doc_id>/download
 ```
 
 Подробный сценарий описан в `docs/runbooks/backpressure_triage.md`.

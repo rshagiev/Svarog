@@ -6,6 +6,7 @@ import pytest
 from httpx import AsyncClient
 
 ZW_STREAK = "\u200b" * 3
+SVAROK_ADMIN_HEADERS = {"X-Admin-Token": "dev-admin"}
 
 
 @pytest.mark.asyncio
@@ -33,7 +34,7 @@ async def test_ingest_flow(
 
     await worker_runner()
 
-    replay_response = await svarok_client.get(f"/replay/{trace_id}")
+    replay_response = await svarok_client.get(f"/replay/{trace_id}", headers=SVAROK_ADMIN_HEADERS)
     assert replay_response.status_code == 200
     document = replay_response.json()["document"]
 
@@ -66,7 +67,7 @@ async def test_actor_flow_tracked_in_audit(
     trace_id = response.json()["trace_id"]
 
     await worker_runner()
-    replay_response = await svarok_client.get(f"/replay/{trace_id}")
+    replay_response = await svarok_client.get(f"/replay/{trace_id}", headers=SVAROK_ADMIN_HEADERS)
     assert replay_response.status_code == 200
 
     relevant = {

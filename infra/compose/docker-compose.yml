@@ -1,18 +1,17 @@
-version: "3.9"
 services:
   postgres:
     image: postgres:16
     restart: unless-stopped
     environment:
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER:-svarok}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-svarok}
+      POSTGRES_DB: ${POSTGRES_DB:-svarok}
     ports:
-      - "${POSTGRES_PORT}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-svarok}"]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -22,8 +21,8 @@ services:
       context: ../..
       dockerfile: services/gateway/Dockerfile
       args:
-        GIT_SHA: ${GIT_SHA}
-        BUILD_TIME: ${BUILD_TIME}
+        GIT_SHA: ${GIT_SHA:-}
+        BUILD_TIME: ${BUILD_TIME:-}
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       SERVICE_NAME: gateway
@@ -36,6 +35,14 @@ services:
       CHAT_INPUT_POLICY_PRESET: ${CHAT_INPUT_POLICY_PRESET:-chat_input_default}
       CHAT_OUTPUT_POLICY_PRESET: ${CHAT_OUTPUT_POLICY_PRESET:-chat_output_default}
       FILE_VET_POLICY_PRESET: ${FILE_VET_POLICY_PRESET:-file_vet_default}
+      SVAROK_LLM_MODE: ${SVAROK_LLM_MODE:-stub}
+      SVAROK_LLM_API_KEY: ${SVAROK_LLM_API_KEY:-}
+      SVAROK_LLM_MODEL: ${SVAROK_LLM_MODEL:-gpt-4o-mini}
+      SVAROK_LLM_API_URL: ${SVAROK_LLM_API_URL:-https://api.openai.com/v1/chat/completions}
+      SVAROK_LLM_TIMEOUT: ${SVAROK_LLM_TIMEOUT:-10}
+      TOOL_INTERNAL_TOKEN: ${TOOL_INTERNAL_TOKEN:-dev-internal}
+      OPS_BASIC_AUTH_USER: ${OPS_BASIC_AUTH_USER:-ops}
+      OPS_BASIC_AUTH_PASSWORD: ${OPS_BASIC_AUTH_PASSWORD:-}
     ports:
       - "${GATEWAY_PORT:-8000}:80"
     volumes:
@@ -54,8 +61,8 @@ services:
       context: ../..
       dockerfile: services/leshiy/Dockerfile
       args:
-        GIT_SHA: ${GIT_SHA}
-        BUILD_TIME: ${BUILD_TIME}
+        GIT_SHA: ${GIT_SHA:-}
+        BUILD_TIME: ${BUILD_TIME:-}
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       SERVICE_NAME: leshiy
@@ -69,8 +76,8 @@ services:
       context: ../..
       dockerfile: services/test_echo/Dockerfile
       args:
-        GIT_SHA: ${GIT_SHA}
-        BUILD_TIME: ${BUILD_TIME}
+        GIT_SHA: ${GIT_SHA:-}
+        BUILD_TIME: ${BUILD_TIME:-}
     environment:
       SERVICE_NAME: test-echo
       STAGE: local
@@ -85,8 +92,8 @@ services:
       context: ../..
       dockerfile: services/toolgate/Dockerfile
       args:
-        GIT_SHA: ${GIT_SHA}
-        BUILD_TIME: ${BUILD_TIME}
+        GIT_SHA: ${GIT_SHA:-}
+        BUILD_TIME: ${BUILD_TIME:-}
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       SERVICE_NAME: toolgate
@@ -100,6 +107,8 @@ services:
       - postgres
       - leshiy
       - test-echo
+    ports:
+      - "127.0.0.1:${TOOLGATE_PORT:-8082}:8080"
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://localhost:8080/healthz || exit 1"]
       interval: 10s
@@ -111,8 +120,8 @@ services:
       context: ../..
       dockerfile: services/worker/Dockerfile
       args:
-        GIT_SHA: ${GIT_SHA}
-        BUILD_TIME: ${BUILD_TIME}
+        GIT_SHA: ${GIT_SHA:-}
+        BUILD_TIME: ${BUILD_TIME:-}
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       SERVICE_NAME: worker
@@ -136,15 +145,13 @@ services:
       context: ../..
       dockerfile: services/svarok/Dockerfile
       args:
-        GIT_SHA: ${GIT_SHA}
-        BUILD_TIME: ${BUILD_TIME}
+        GIT_SHA: ${GIT_SHA:-}
+        BUILD_TIME: ${BUILD_TIME:-}
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
       SERVICE_NAME: svarok
       STAGE: local
       ADMIN_TOKEN: ${ADMIN_TOKEN:-dev-admin}
-    ports:
-      - "${SVAROK_PORT:-8081}:80"
     depends_on:
       - postgres
 

@@ -368,6 +368,48 @@ async def test_chat_send_with_vetted_files_calls_analysis(gateway_client, user_f
 
 
 @pytest.mark.asyncio
+async def test_chat_send_allows_file_without_text(gateway_client, user_factory, chat_file_factory, monkeypatch):
+    user = user_factory(username="file-only", password="secret")
+    file_id = chat_file_factory(owner_actor_id=uuid.UUID(user["actor_id"]), vet_status="vetted_ok")
+    token = await _login(gateway_client, user["username"], user["password"])
+
+    captured: dict[str, Any] = {}
+
+    async def fake_toolgate_call(body):
+        captured["body"] = body
+        return StubResponse(
+            payload={
+                "ok": True,
+                "route_kind": "pipeline",
+                "pipeline_name": "file_analysis_guarded_v1",
+                "data": {
+                    "ok": True,
+                    "blocked": False,
+                    "reply": "analysis result",
+                    "reason": None,
+                },
+                "trace_id": body["trace_id"],
+            }
+        )
+
+    monkeypatch.setattr(gateway_api, "_toolgate_jobs_execute", fake_toolgate_call)
+
+    response = await gateway_client.post(
+        "/chat/send",
+        json={"message": "", "attachment_ids": [str(file_id)]},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ok"] is True
+    assert captured["body"]["job_type"] == gateway_api.CHAT_FILE_ANALYSIS_JOB_TYPE
+    assert captured["body"]["payload"]["file_ids"] == [str(file_id)]
+    assert captured["body"]["payload"]["message_text"] == ""
+    assert body["persona_key"] == gateway_api.DEFAULT_CHAT_PERSONA_KEY
+
+
+@pytest.mark.asyncio
 async def test_chat_send_honors_explicit_session_id(gateway_client, user_factory, monkeypatch):
     user = user_factory(username="multi-session", password="secret")
     token = await _login(gateway_client, user["username"], user["password"])

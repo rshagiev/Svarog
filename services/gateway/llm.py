@@ -21,6 +21,7 @@ _DEFAULT_PERSONA_LABEL = "Ассистент"
 _DEFAULT_SYSTEM_PROMPT = "You are a helpful assistant."
 _SNIPPET_LIMIT = 200
 _PROVIDER_MAX_USER_CHARS = 2000
+_PROVIDER_DEFAULT_MAX_TOKENS = 512
 
 
 @dataclass
@@ -101,6 +102,19 @@ def _provider_settings() -> tuple[str, float, str]:
     return api_url, timeout, model
 
 
+def _provider_max_tokens() -> int | None:
+    raw = (os.getenv("SVAROK_LLM_MAX_TOKENS") or "").strip()
+    if not raw:
+        return _PROVIDER_DEFAULT_MAX_TOKENS
+    try:
+        value = int(raw)
+    except ValueError:
+        return _PROVIDER_DEFAULT_MAX_TOKENS
+    if value <= 0:
+        return None
+    return max(1, min(value, 8192))
+
+
 def _call_provider_api(
     messages: list[dict[str, str]],
     *,
@@ -118,6 +132,9 @@ def _call_provider_api(
         "messages": messages,
         "temperature": 0,
     }
+    max_tokens = _provider_max_tokens()
+    if max_tokens is not None:
+        payload["max_tokens"] = max_tokens
     response = httpx.post(base_url, json=payload, headers=headers, timeout=timeout)
     response.raise_for_status()
     body = response.json()
@@ -183,7 +200,12 @@ def _run_provider_backend(request: ChatLLMRequest) -> ChatLLMResponse:
             provider_error=error,
         )
     except httpx.HTTPError as exc:
-        error = f"llm_provider_error: {exc.__class__.__name__}"
+        detail = _trim(str(exc), 200)
+        suffix = f" ({base_url})" if base_url else ""
+        if detail:
+            error = f"llm_provider_error: {exc.__class__.__name__}{suffix}: {detail}"
+        else:
+            error = f"llm_provider_error: {exc.__class__.__name__}{suffix}"
         return ChatLLMResponse(
             ok=False,
             content="",

@@ -2,6 +2,12 @@
 
 Admin API живёт в Gateway под `/admin/*` и защищён заголовком `X-Admin-Token` (`SVAROK_ADMIN_TOKEN`, по умолчанию `dev-admin-token`). Все ручки возвращают `{"ok":true,...}` и пишут события `admin_*` в `audit_log`.
 
+## Безопасность ops surface (MVP)
+
+- **Gateway ops UI**: `/ops`, `/jobs`, `/replay/*` требуют ops-аутентификации: BasicAuth (`OPS_BASIC_AUTH_USER/OPS_BASIC_AUTH_PASSWORD`) или `X-Admin-Token: $SVAROK_ADMIN_TOKEN` (скрипты).
+- **Gateway internal tools**: `/internal/tools/*` (есть чтение файлов с диска) доступны только сервисам и требуют `X-Service-Token: $TOOL_INTERNAL_TOKEN`.
+- **Svarok UI-ручки**: `/replay/*`, `/jobs/stats`, `/jobs/recent`, `/jobs/clear`, `/jobs/{id}/requeue` требуют `X-Admin-Token: $ADMIN_TOKEN` (dev-only bypass: `SVAROK_UNSAFE_PUBLIC_OPS=1`).
+
 ## Типовой сценарий: сервис получает доступ к tool
 
 ### 1. Создать сервисного актора

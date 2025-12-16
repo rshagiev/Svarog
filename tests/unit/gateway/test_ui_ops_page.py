@@ -10,6 +10,7 @@ from services.gateway import api as gateway_api
 from .svarok_stub import StubResponse
 
 EXPECTED_TOKEN = os.getenv("ADMIN_TOKEN", "dev-admin")
+OPS_HEADERS = {"X-Admin-Token": gateway_api.SVAROK_ADMIN_TOKEN}
 
 
 @pytest.fixture(autouse=True)
@@ -107,7 +108,7 @@ async def test_ops_page_renders_summary(
         ],
     )
 
-    response = await gateway_client.get("/ops")
+    response = await gateway_client.get("/ops", headers=OPS_HEADERS)
 
     assert response.status_code == 200, response.text
     assert "Ops / Queue Control" in response.text
@@ -191,7 +192,7 @@ async def test_ops_page_shows_llm_status_block(
     }
     svarok_stub.enqueue("GET", "/ops/queue", StubResponse(payload=summary_payload))
 
-    response = await gateway_client.get("/ops")
+    response = await gateway_client.get("/ops", headers=OPS_HEADERS)
 
     assert response.status_code == 200, response.text
     assert "LLM режим" in response.text
@@ -211,7 +212,7 @@ async def test_ops_page_contains_chat_audit_panel(gateway_client, svarok_stub):
     }
     svarok_stub.enqueue("GET", "/ops/queue", StubResponse(payload=summary_payload))
 
-    response = await gateway_client.get("/ops")
+    response = await gateway_client.get("/ops", headers=OPS_HEADERS)
 
     assert response.status_code == 200, response.text
     assert "Chat Audit Explorer" in response.text
@@ -231,7 +232,7 @@ async def test_ops_page_contains_policy_workbench(gateway_client, svarok_stub):
     }
     svarok_stub.enqueue("GET", "/ops/queue", StubResponse(payload=summary_payload))
 
-    response = await gateway_client.get("/ops")
+    response = await gateway_client.get("/ops", headers=OPS_HEADERS)
 
     assert response.status_code == 200, response.text
     assert "Chat Policy Workbench" in response.text
@@ -256,7 +257,7 @@ async def test_ops_page_supports_tenant_query(gateway_client, svarok_stub):
         params={"tenant": "demo"},
     )
 
-    response = await gateway_client.get("/ops?tenant=demo")
+    response = await gateway_client.get("/ops?tenant=demo", headers=OPS_HEADERS)
 
     assert response.status_code == 200, response.text
     assert "demo" in response.text
@@ -288,6 +289,7 @@ async def test_ops_batch_requeue_dry_run_shows_result(gateway_client, svarok_stu
     response = await gateway_client.post(
         "/ops/batch-requeue",
         data={"tenant": "demo", "limit": "5", "since": "", "action": "dry_run"},
+        headers=OPS_HEADERS,
     )
 
     assert response.status_code == 200, response.text
@@ -333,6 +335,7 @@ async def test_ops_batch_requeue_apply_flow(gateway_client, svarok_stub):
             "include_poison": "true",
             "action": "apply",
         },
+        headers=OPS_HEADERS,
     )
 
     assert response.status_code == 200, response.text
@@ -363,6 +366,7 @@ async def test_ops_batch_requeue_shows_error_detail(gateway_client, svarok_stub)
     response = await gateway_client.post(
         "/ops/batch-requeue",
         data={"tenant": "", "limit": "10", "since": "", "action": "dry_run"},
+        headers=OPS_HEADERS,
     )
 
     assert response.status_code == 200
@@ -381,7 +385,7 @@ async def test_ops_doc_download_proxies_file(gateway_client, svarok_stub):
         ),
     )
 
-    response = await gateway_client.get(f"/ops/doc/download?doc_id={doc_id}")
+    response = await gateway_client.get(f"/ops/doc/download?doc_id={doc_id}", headers=OPS_HEADERS)
 
     assert response.status_code == 200, response.text
     assert response.headers["content-type"].startswith("text/plain")
@@ -394,14 +398,14 @@ async def test_ops_doc_download_proxies_file(gateway_client, svarok_stub):
 
 @pytest.mark.asyncio
 async def test_ops_doc_download_validates_uuid(gateway_client):
-    response = await gateway_client.get("/ops/doc/download?doc_id=not-a-uuid")
+    response = await gateway_client.get("/ops/doc/download?doc_id=not-a-uuid", headers=OPS_HEADERS)
     assert response.status_code == 400
     assert response.json()["detail"] == "doc_id_invalid"
 
 
 @pytest.mark.asyncio
 async def test_ops_doc_download_requires_selector(gateway_client):
-    response = await gateway_client.get("/ops/doc/download")
+    response = await gateway_client.get("/ops/doc/download", headers=OPS_HEADERS)
     assert response.status_code == 400
     assert response.json()["detail"] == "doc_id_or_trace_required"
 
@@ -427,7 +431,7 @@ async def test_ops_doc_download_accepts_trace_id(gateway_client, in_memory_db, s
         StubResponse(content=b"payload", headers={"Content-Type": "application/octet-stream"}),
     )
 
-    response = await gateway_client.get(f"/ops/doc/download?trace_id={trace_id}")
+    response = await gateway_client.get(f"/ops/doc/download?trace_id={trace_id}", headers=OPS_HEADERS)
 
     assert response.status_code == 200
     assert response.content == b"payload"
@@ -439,7 +443,7 @@ async def test_ops_doc_download_accepts_trace_id(gateway_client, in_memory_db, s
 
 @pytest.mark.asyncio
 async def test_ops_doc_download_validates_trace_id(gateway_client):
-    response = await gateway_client.get("/ops/doc/download?trace_id=not-a-uuid")
+    response = await gateway_client.get("/ops/doc/download?trace_id=not-a-uuid", headers=OPS_HEADERS)
     assert response.status_code == 400
     assert response.json()["detail"] == "trace_id_invalid"
 
@@ -453,6 +457,6 @@ async def test_ops_doc_download_passes_through_errors(gateway_client, svarok_stu
         StubResponse(status_code=404, text="missing"),
     )
 
-    response = await gateway_client.get(f"/ops/doc/download?doc_id={doc_id}")
+    response = await gateway_client.get(f"/ops/doc/download?doc_id={doc_id}", headers=OPS_HEADERS)
 
     assert response.status_code == 404

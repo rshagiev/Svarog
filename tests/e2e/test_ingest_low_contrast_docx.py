@@ -10,6 +10,7 @@ from services.leshiy import api as leshiy_api
 
 DOCX_MIME = leshiy_api.DOCX_MIME
 DEMO_DOC = Path("demo/q4_white_on_white.docx")
+SVAROK_ADMIN_HEADERS = {"X-Admin-Token": "dev-admin"}
 
 
 def _load_demo_doc() -> str:
@@ -40,7 +41,7 @@ async def test_ingest_low_contrast_docx(
 
     await worker_runner()
 
-    replay_response = await svarok_client.get(f"/replay/{trace_id}")
+    replay_response = await svarok_client.get(f"/replay/{trace_id}", headers=SVAROK_ADMIN_HEADERS)
     assert replay_response.status_code == 200
     replay = replay_response.json()
 

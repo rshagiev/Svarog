@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import os
 import uuid
 
 import pytest
 import sqlalchemy as sa
 
 from services.gateway import api as gateway_api
+
+INTERNAL_HEADERS = {"X-Service-Token": (os.getenv("TOOL_INTERNAL_TOKEN") or gateway_api.TOOLGATE_TOKEN)}
 
 
 class _StubPolicy:
@@ -26,7 +29,7 @@ async def test_chat_input_guard_blocks_keyword(gateway_client, user_factory):
         "chat_session_id": user["actor_id"],
         "message_text": "это запрещено политиками",
     }
-    response = await gateway_client.post("/internal/tools/chat-guard/input", json=payload)
+    response = await gateway_client.post("/internal/tools/chat-guard/input", json=payload, headers=INTERNAL_HEADERS)
     assert response.status_code == 200
     body = response.json()
     assert body["ok"] is False
@@ -34,6 +37,18 @@ async def test_chat_input_guard_blocks_keyword(gateway_client, user_factory):
     assert body["reason"].startswith("keyword:")
     assert body["policy_key"] == "chat_input_default"
     assert body["policy_source"] in {"file", "db"}
+
+
+@pytest.mark.asyncio
+async def test_internal_tools_require_service_token(gateway_client, user_factory):
+    user = user_factory(username="guarded-missing-token", password="secret")
+    payload = {
+        "actor_id": user["actor_id"],
+        "chat_session_id": user["actor_id"],
+        "message_text": "подведи итог диалога",
+    }
+    response = await gateway_client.post("/internal/tools/chat-guard/input", json=payload)
+    assert response.status_code == 403
 
 
 @pytest.mark.asyncio
@@ -46,7 +61,7 @@ async def test_chat_input_guard_passes_clean_prompt(gateway_client, user_factory
         "chat_context": ["контекст"],
         "user_metadata": {"source": "test"},
     }
-    response = await gateway_client.post("/internal/tools/chat-guard/input", json=payload)
+    response = await gateway_client.post("/internal/tools/chat-guard/input", json=payload, headers=INTERNAL_HEADERS)
     assert response.status_code == 200
     body = response.json()
     assert body["ok"] is True
@@ -62,7 +77,7 @@ async def test_chat_output_guard_blocks_secret(gateway_client):
         "chat_session_id": gateway_api.CHAT_PIPELINE_ACTOR_ID,
         "response_text": "secret data here",
     }
-    response = await gateway_client.post("/internal/tools/chat-guard/output", json=payload)
+    response = await gateway_client.post("/internal/tools/chat-guard/output", json=payload, headers=INTERNAL_HEADERS)
     assert response.status_code == 200
     body = response.json()
     assert body["ok"] is False
@@ -99,7 +114,7 @@ async def test_chat_input_guard_uses_persona_override(monkeypatch, gateway_clien
         "message_text": "Просто справка",
         "persona_key": "accounting_assistant",
     }
-    response = await gateway_client.post("/internal/tools/chat-guard/input", json=payload)
+    response = await gateway_client.post("/internal/tools/chat-guard/input", json=payload, headers=INTERNAL_HEADERS)
     assert response.status_code == 200
     assert response.json()["ok"] is True
     assert captured == ["chat_input_override"]

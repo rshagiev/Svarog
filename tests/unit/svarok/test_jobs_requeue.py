@@ -38,7 +38,7 @@ async def test_jobs_requeue_happy_path(svarok_client, in_memory_db):
         }
     )
 
-    response = await svarok_client.post("/jobs/41/requeue")
+    response = await svarok_client.post("/jobs/41/requeue", headers=ADMIN_HEADERS)
 
     assert response.status_code == 200
     payload = response.json()
@@ -79,14 +79,14 @@ async def test_jobs_requeue_rejects_non_failed(svarok_client, in_memory_db):
         }
     )
 
-    response = await svarok_client.post("/jobs/99/requeue")
+    response = await svarok_client.post("/jobs/99/requeue", headers=ADMIN_HEADERS)
     assert response.status_code == 409
     assert response.json()["detail"] == "not_failed"
 
 
 @pytest.mark.asyncio
 async def test_jobs_requeue_handles_unknown_job(svarok_client):
-    response = await svarok_client.post("/jobs/555/requeue")
+    response = await svarok_client.post("/jobs/555/requeue", headers=ADMIN_HEADERS)
     assert response.status_code == 404
 
 
@@ -116,7 +116,7 @@ async def test_jobs_requeue_backfills_missing_payload(svarok_client, in_memory_d
         }
     )
 
-    response = await svarok_client.post("/jobs/77/requeue")
+    response = await svarok_client.post("/jobs/77/requeue", headers=ADMIN_HEADERS)
     assert response.status_code == 200
 
     job = _find_job(in_memory_db, 77)
@@ -150,7 +150,7 @@ async def test_jobs_clear_wipes_queue_and_logs_audit(svarok_client, in_memory_db
         ]
     )
 
-    response = await svarok_client.post("/jobs/clear")
+    response = await svarok_client.post("/jobs/clear", headers=ADMIN_HEADERS)
 
     assert response.status_code == 200
     payload = response.json()

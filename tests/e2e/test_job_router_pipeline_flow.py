@@ -11,6 +11,7 @@ from tests.conftest import InMemoryDB
 from tests.e2e.test_pipeline_flow import _seed_pipeline
 
 DEMO_ACTOR_ID = "64656d6f-2d61-646d-696e-000000000000"
+SVAROK_ADMIN_HEADERS = {"X-Admin-Token": "dev-admin"}
 
 
 @pytest.mark.asyncio
@@ -54,7 +55,7 @@ async def test_job_router_pipeline_flow(
     assert first_step["output"]["echoed"]["hello"] == "world"
     assert payload["pipeline_result"]["steps"]
 
-    replay = await svarok_client.get(f"/replay/{trace_id}")
+    replay = await svarok_client.get(f"/replay/{trace_id}", headers=SVAROK_ADMIN_HEADERS)
     assert replay.status_code == 200
     events = replay.json()["events"]
     actions = [event["action"] for event in events]

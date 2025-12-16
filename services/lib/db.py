@@ -9,7 +9,9 @@ from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
-load_dotenv(Path(__file__).resolve().parents[2] / ".env", override=False)
+_repo_root = Path(__file__).resolve().parents[2]
+load_dotenv(_repo_root / ".env", override=False)
+load_dotenv(_repo_root / ".env.local", override=False)
 
 DEFAULT_DB_URL = "postgresql+psycopg://svarok:svarok@localhost:5432/svarok"
 

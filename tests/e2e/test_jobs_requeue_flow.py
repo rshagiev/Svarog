@@ -50,12 +50,12 @@ async def test_jobs_requeue_flow(
     job_id = job["id"]
     trace_id = str(job.get("trace_id") or job["payload"].get("trace_id"))
 
-    requeue_response = await svarok_client.post(f"/jobs/{job_id}/requeue")
+    requeue_response = await svarok_client.post(f"/jobs/{job_id}/requeue", headers=ADMIN_HEADERS)
     assert requeue_response.status_code == 200
 
     await worker_runner()
 
-    replay_response = await svarok_client.get(f"/replay/{doc_id}")
+    replay_response = await svarok_client.get(f"/replay/{doc_id}", headers=ADMIN_HEADERS)
     assert replay_response.status_code == 200
     replay_payload = replay_response.json()
     assert any(event["action"] == "decision_made" for event in replay_payload["events"])
@@ -108,7 +108,7 @@ async def test_ops_requeue_flow(
 
     await worker_runner()
 
-    replay_response = await svarok_client.get(f"/replay/{doc_id}")
+    replay_response = await svarok_client.get(f"/replay/{doc_id}", headers=ADMIN_HEADERS)
     assert replay_response.status_code == 200
     replay_payload = replay_response.json()
     assert any(event["action"] == "decision_made" for event in replay_payload["events"])

@@ -18,3 +18,4 @@ dist/
 .env.local
 venv/
 demo/
+chat_uploads/

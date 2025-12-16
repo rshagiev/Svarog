@@ -4,11 +4,13 @@ import base64
 import io
 import uuid
 import zipfile
+from datetime import datetime, timezone
 
 import pytest
 import sqlalchemy as sa
 
 from services.gateway import api as gateway_api
+from services.gateway import models as gateway_models
 
 
 class _StubPolicy:
@@ -18,7 +20,6 @@ class _StubPolicy:
         self.version_id = uuid.uuid4()
         self.source = "test"
         self.body: dict[str, object] = {}
-from services.gateway import models as gateway_models
 
 
 def _docx_payload_base64() -> str:
@@ -54,6 +55,76 @@ async def test_chat_file_vet_blocks_hidden_docx(chat_file_factory, user_factory)
     result = await gateway_api.tool_chat_file_vet(payload)
     assert result["vet_status"] == "blocked"
     assert result["vet_reason"] == "DOCX_VANISH_SYSTEM"
+
+
+@pytest.mark.asyncio
+async def test_chat_file_vet_updates_pending_message_banner(chat_file_factory, user_factory) -> None:
+    owner = user_factory(username="pending-file", password="secret")
+    owner_uuid = uuid.UUID(owner["actor_id"])
+    user_uuid = uuid.UUID(owner["user_id"])
+    file_id = chat_file_factory(owner_actor_id=owner_uuid, vet_status="uploaded")
+    chat_session_id = uuid.uuid4()
+    message_id = uuid.uuid4()
+    session = gateway_api.SessionLocal()
+    try:
+        session.execute(
+            sa.insert(gateway_models.chat_sessions).values(
+                id=chat_session_id,
+                user_id=user_uuid,
+                title="Session",
+            )
+        )
+        session.execute(
+            sa.insert(gateway_models.chat_messages).values(
+                id=message_id,
+                owner_actor_id=owner_uuid,
+                role="assistant",
+                message_text=gateway_api.CHAT_FILE_PENDING_MESSAGE,
+                attachments=[str(file_id)],
+                metadata={
+                    "blocked": True,
+                    "reason": "vet_pending",
+                    "banner": "vet_pending",
+                    "attachments": [str(file_id)],
+                    "chat_session_id": str(chat_session_id),
+                },
+                trace_id=uuid.uuid4(),
+                chat_session_id=chat_session_id,
+                created_at=datetime.now(timezone.utc),
+            )
+        )
+        session.commit()
+    finally:
+        session.close()
+
+    payload = gateway_api.ChatFileVetPayload(
+        file_id=file_id,
+        content_b64=_docx_payload_base64(),
+        original_name="payload.docx",
+        mime_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        size_bytes=1024,
+    )
+    await gateway_api.tool_chat_file_vet(payload)
+
+    session = gateway_api.SessionLocal()
+    try:
+        stored = (
+            session.execute(
+                sa.select(
+                    gateway_models.chat_messages.c.metadata,
+                    gateway_models.chat_messages.c.message_text,
+                ).where(gateway_models.chat_messages.c.id == message_id)
+            )
+            .mappings()
+            .first()
+        )
+    finally:
+        session.close()
+    assert stored is not None
+    assert stored["metadata"]["banner"] == "file_blocked"
+    assert stored["metadata"]["reason"] == "file_blocked"
+    assert stored["metadata"]["vet_reason"] == "DOCX_VANISH_SYSTEM"
+    assert stored["message_text"] == gateway_api.CHAT_FILE_BLOCKED_MESSAGE
 
 
 @pytest.mark.asyncio

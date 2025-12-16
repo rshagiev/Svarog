@@ -17,6 +17,7 @@ def _reset_llm_env(monkeypatch):
         "SVAROK_LLM_API_URL",
         "SVAROK_LLM_MODEL",
         "SVAROK_LLM_TIMEOUT",
+        "SVAROK_LLM_MAX_TOKENS",
     ):
         monkeypatch.delenv(key, raising=False)
 
@@ -108,6 +109,26 @@ def test_llm_provider_mode_falls_back_to_stub_on_error(monkeypatch) -> None:
     assert response.error is not None
     assert response.error.startswith("llm_provider_error")
     assert response.content.startswith("[Ассистент")
+
+
+def test_llm_provider_http_error_without_detail_formats_message(monkeypatch) -> None:
+    monkeypatch.setenv("SVAROK_LLM_MODE", "provider")
+    monkeypatch.setenv("SVAROK_LLM_API_KEY", "sk-test")
+
+    def fake_call(*args, **kwargs):
+        raise httpx.HTTPError("")
+
+    monkeypatch.setattr(llm_module, "_call_provider_api", fake_call)
+    request = ChatLLMRequest(
+        persona_key="generic",
+        messages=[ChatLLMMessage(role="user", content="тест")],
+    )
+    response = run_chat_llm(request)
+
+    assert response.ok is True
+    assert response.used_fallback is True
+    assert response.error is not None
+    assert "HTTPError" in response.error
 
 
 def test_llm_provider_mode_without_api_key(monkeypatch) -> None:
@@ -216,6 +237,46 @@ def test_call_provider_api_returns_choice(monkeypatch) -> None:
     assert result == "answer"
     assert captured["headers"]["Authorization"] == "Bearer token"
     assert captured["payload"]["model"] == "test-model"
+    assert captured["payload"]["max_tokens"] == 512
+
+
+@pytest.mark.parametrize(
+    ("env_value", "expected"),
+    [
+        ("0", None),
+        ("wat", 512),
+        ("999999", 8192),
+    ],
+)
+def test_call_provider_api_max_tokens_env(monkeypatch, env_value: str, expected: int | None) -> None:
+    captured = {}
+
+    class DummyResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"choices": [{"message": {"content": "ok"}}]}
+
+    def fake_post(url, json, headers, timeout):
+        captured["payload"] = json
+        return DummyResponse()
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    monkeypatch.setenv("SVAROK_LLM_MAX_TOKENS", env_value)
+
+    llm_module._call_provider_api(
+        messages=[{"role": "user", "content": "hi"}],
+        api_key="token",
+        base_url="https://example.com",
+        timeout=5.0,
+        model="test-model",
+    )
+
+    if expected is None:
+        assert "max_tokens" not in captured["payload"]
+    else:
+        assert captured["payload"]["max_tokens"] == expected
 
 
 def test_call_provider_api_handles_empty_choices(monkeypatch) -> None:

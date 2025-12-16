@@ -12,6 +12,7 @@ from services.toolgate import main as toolgate_main
 from tests.conftest import InMemoryDB
 
 ZW_STREAK = "\u200b" * 3
+SVAROK_ADMIN_HEADERS = {"X-Admin-Token": "dev-admin"}
 
 
 def _seed_pipeline(store: InMemoryDB, *, name: str) -> uuid.UUID:
@@ -93,7 +94,7 @@ async def test_trace_replay_exposes_reason_codes(
     assert pipeline_response.status_code == 200
     client.close()
 
-    replay_response = await svarok_client.get(f"/replay/{trace_id}")
+    replay_response = await svarok_client.get(f"/replay/{trace_id}", headers=SVAROK_ADMIN_HEADERS)
     assert replay_response.status_code == 200
     replay = replay_response.json()
 

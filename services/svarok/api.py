@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import hmac
 import uuid
 from datetime import datetime, timezone
 from enum import Enum
@@ -146,8 +147,16 @@ def _ui_actor(request: Request | None = None) -> dict[str, str]:
 
 
 def _require_admin(x_admin_token: str | None = Header(default=None, alias="X-Admin-Token")) -> None:
-    if not x_admin_token or x_admin_token != ADMIN_TOKEN:
+    expected = (ADMIN_TOKEN or "").strip()
+    provided = (x_admin_token or "").strip()
+    if not expected or not provided or not hmac.compare_digest(provided, expected):
         raise HTTPException(status_code=403, detail="forbidden")
+
+
+def _require_admin_or_bypass(x_admin_token: str | None = Header(default=None, alias="X-Admin-Token")) -> None:
+    if (os.getenv("SVAROK_UNSAFE_PUBLIC_OPS") or "").strip() == "1":
+        return
+    _require_admin(x_admin_token)
 
 
 def _limit_highlights(highlights: list[dict[str, Any]] | None, limit: int = 5) -> list[dict[str, Any]]:
@@ -435,7 +444,7 @@ async def list_policies() -> list[dict[str, Any]]:
     ]
 
 
-@app.get("/replay/{trace_id}", response_model=ReplayResponse)
+@app.get("/replay/{trace_id}", response_model=ReplayResponse, dependencies=[Depends(_require_admin_or_bypass)])
 async def replay(trace_id: str) -> ReplayResponse:
     try:
         trace_uuid = uuid.UUID(trace_id)
@@ -514,7 +523,7 @@ async def replay(trace_id: str) -> ReplayResponse:
     return ReplayResponse(trace_id=trace_id, document=document_payload, events=event_payload)
 
 
-@app.get("/jobs/stats", response_model=JobStatsResponse)
+@app.get("/jobs/stats", response_model=JobStatsResponse, dependencies=[Depends(_require_admin_or_bypass)])
 async def jobs_stats() -> JobStatsResponse:
     session: Session = SessionLocal()
     try:
@@ -541,7 +550,7 @@ async def jobs_stats() -> JobStatsResponse:
     return payload
 
 
-@app.get("/jobs/recent", response_model=JobsRecentResponse)
+@app.get("/jobs/recent", response_model=JobsRecentResponse, dependencies=[Depends(_require_admin_or_bypass)])
 async def jobs_recent(
     status: JobStatusFilter | None = Query(default=None),
     limit: int = Query(default=20, ge=1, le=100),
@@ -691,7 +700,7 @@ async def ops_dashboard_action(
     return templates.TemplateResponse(request, "ops.html", context)
 
 
-@app.post("/jobs/{job_id}/requeue", response_model=JobRequeueResponse)
+@app.post("/jobs/{job_id}/requeue", response_model=JobRequeueResponse, dependencies=[Depends(_require_admin_or_bypass)])
 async def jobs_requeue(job_id: int, request: Request) -> JobRequeueResponse:
     session: Session = SessionLocal()
     job_type = None
@@ -722,7 +731,7 @@ async def jobs_requeue(job_id: int, request: Request) -> JobRequeueResponse:
     return JobRequeueResponse(status="pending", id=job_id, trace_id=trace_id)
 
 
-@app.post("/jobs/clear", response_model=JobsClearResponse)
+@app.post("/jobs/clear", response_model=JobsClearResponse, dependencies=[Depends(_require_admin_or_bypass)])
 async def jobs_clear(request: Request) -> JobsClearResponse:
     session: Session = SessionLocal()
     deleted_count = 0

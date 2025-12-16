@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <link rel="stylesheet" href="{{ url_for('ui_static', path='styles.css') }}">
 </head>
-<body>
+<body{% block body_attrs %}{% endblock %}>
     <header class="layout-header">
         <div class="header-brand">
             <span class="brand-title">Svarok</span>
@@ -27,5 +27,6 @@
     <footer class="layout-footer">
         <span>Investor demo UI</span>
     </footer>
+    {% block extra_scripts %}{% endblock %}
 </body>
 </html>

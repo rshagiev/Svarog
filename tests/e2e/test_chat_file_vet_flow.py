@@ -10,6 +10,8 @@ from services.gateway import api as gateway_api
 from services.gateway import models as gateway_models
 from services.leshiy import policies as policy_loader
 
+SVAROK_ADMIN_HEADERS = {"X-Admin-Token": "dev-admin"}
+
 
 async def _login(client, username: str, password: str) -> str:
     response = await client.post("/auth/login", json={"username": username, "password": password})
@@ -75,7 +77,7 @@ async def test_chat_file_vet_flow(
         session.close()
     assert vet_row == "vetted_ok"
 
-    replay = await svarok_client.get(f"/replay/{trace_id}")
+    replay = await svarok_client.get(f"/replay/{trace_id}", headers=SVAROK_ADMIN_HEADERS)
     assert replay.status_code == 200
     actions = [entry["action"] for entry in replay.json()["events"]]
     assert "job_leased" in actions
@@ -152,7 +154,7 @@ async def test_chat_file_vet_flow(
 
     await worker_runner()
 
-    replay_v2 = await svarok_client.get(f"/replay/{second_trace}")
+    replay_v2 = await svarok_client.get(f"/replay/{second_trace}", headers=SVAROK_ADMIN_HEADERS)
     assert replay_v2.status_code == 200
     vet_event_v2 = next(
         event

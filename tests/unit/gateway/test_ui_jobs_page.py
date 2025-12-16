@@ -7,6 +7,8 @@ import pytest
 from services.gateway import api as gateway_api
 from .svarok_stub import SvarokStubFactory, StubResponse
 
+OPS_HEADERS = {"X-Admin-Token": gateway_api.SVAROK_ADMIN_TOKEN}
+
 
 @pytest.mark.asyncio
 async def test_jobs_page_renders_with_stats(gateway_client, svarok_stub: SvarokStubFactory):
@@ -28,7 +30,7 @@ async def test_jobs_page_renders_with_stats(gateway_client, svarok_stub: SvarokS
         params={"status": "pending", "limit": 20},
     )
 
-    response = await gateway_client.get("/jobs")
+    response = await gateway_client.get("/jobs", headers=OPS_HEADERS)
 
     assert response.status_code == 200
     assert "Failed (последние 20)" in response.text
@@ -40,7 +42,7 @@ async def test_jobs_page_renders_with_stats(gateway_client, svarok_stub: SvarokS
 async def test_jobs_requeue_redirects_and_calls_core(gateway_client, svarok_stub: SvarokStubFactory):
     svarok_stub.enqueue("POST", "/jobs/55/requeue", StubResponse(status_code=200, payload={"status": "pending", "id": 55}))
 
-    response = await gateway_client.post("/jobs/55/requeue")
+    response = await gateway_client.post("/jobs/55/requeue", headers=OPS_HEADERS)
 
     assert response.status_code == 303
     assert response.headers["location"].startswith("/jobs")
@@ -51,7 +53,7 @@ async def test_jobs_requeue_redirects_and_calls_core(gateway_client, svarok_stub
 async def test_jobs_clear_redirects_with_flash(gateway_client, svarok_stub: SvarokStubFactory):
     svarok_stub.enqueue("POST", "/jobs/clear", StubResponse(status_code=200, payload={"status": "ok", "deleted": 4}))
 
-    response = await gateway_client.post("/jobs/clear")
+    response = await gateway_client.post("/jobs/clear", headers=OPS_HEADERS)
 
     assert response.status_code == 303
     location = response.headers["location"]

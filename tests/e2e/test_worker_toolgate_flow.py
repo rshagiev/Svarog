@@ -5,6 +5,8 @@ import base64
 import pytest
 from httpx import AsyncClient
 
+SVAROK_ADMIN_HEADERS = {"X-Admin-Token": "dev-admin"}
+
 
 @pytest.mark.asyncio
 async def test_worker_uses_toolgate_pipeline(
@@ -24,7 +26,7 @@ async def test_worker_uses_toolgate_pipeline(
 
     await worker_runner()
 
-    replay = await svarok_client.get(f"/replay/{trace_id}")
+    replay = await svarok_client.get(f"/replay/{trace_id}", headers=SVAROK_ADMIN_HEADERS)
     assert replay.status_code == 200
     actions = [event["action"] for event in replay.json()["events"]]
     assert actions == [

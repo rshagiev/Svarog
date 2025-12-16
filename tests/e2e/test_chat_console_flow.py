@@ -4,6 +4,8 @@ import pytest
 
 from services.gateway import api as gateway_api
 
+SVAROK_ADMIN_HEADERS = {"X-Admin-Token": "dev-admin"}
+
 
 class _ToolgateProxyResponse:
     def __init__(self, response) -> None:
@@ -89,7 +91,7 @@ async def test_chat_console_flow(  # noqa: PLR0913
     assert send_payload["blocked"] is False
     assert send_payload["persona_key"] == "accounting_assistant"
     trace_id = send_payload["trace_id"]
-    replay_response = await svarok_client.get(f"/replay/{trace_id}")
+    replay_response = await svarok_client.get(f"/replay/{trace_id}", headers=SVAROK_ADMIN_HEADERS)
     assert replay_response.status_code == 200
     history_response = await gateway_client.get(
         f"/chat/history?session_id={accountant_session_id}",
@@ -153,7 +155,7 @@ async def test_chat_console_flow(  # noqa: PLR0913
     assert denied_payload["blocked"] is True
     assert denied_payload["reason"] == gateway_api.DATA_DOMAIN_DENIED_REASON
     denied_trace = denied_payload["trace_id"]
-    denied_replay = await svarok_client.get(f"/replay/{denied_trace}")
+    denied_replay = await svarok_client.get(f"/replay/{denied_trace}", headers=SVAROK_ADMIN_HEADERS)
     assert denied_replay.status_code == 200
     denied_history = await gateway_client.get(
         f"/chat/history?session_id={admin_session_id}",

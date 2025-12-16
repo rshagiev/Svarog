@@ -5,6 +5,8 @@ import uuid
 import pytest
 from services.gateway import api as gateway_api
 
+SVAROK_ADMIN_HEADERS = {"X-Admin-Token": "dev-admin"}
+
 
 async def _login(client, username: str, password: str) -> str:
     response = await client.post("/auth/login", json={"username": username, "password": password})
@@ -71,7 +73,7 @@ async def test_chat_file_analysis_flow(
     assert "security.txt" in chat_body["message"]
     trace_id = chat_body["trace_id"]
 
-    replay = await svarok_client.get(f"/replay/{trace_id}")
+    replay = await svarok_client.get(f"/replay/{trace_id}", headers=SVAROK_ADMIN_HEADERS)
     assert replay.status_code == 200
     actions = [entry["action"] for entry in replay.json()["events"]]
     assert "pipeline_started" in actions

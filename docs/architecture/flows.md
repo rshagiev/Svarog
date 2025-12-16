@@ -20,7 +20,7 @@
 - См. [диаграмму Leasing](diagrams/worker_leasing.md).
 
 ### Replay trace
-- `GET /replay/{trace_id}` собирает документ (status/risk_code/explanation/highlights) и `audit_log` события (`ingest_received`, `decision_made`, `job_requeued`, прочее).
+- `GET /replay/{trace_id}` (admin-only, `X-Admin-Token`) собирает документ (status/risk_code/explanation/highlights) и `audit_log` события (`ingest_received`, `decision_made`, `job_requeued`, прочее).
 - Документ, `trace_id` и `events` показываются вместе, что позволяет воссоздать путь от загрузки до решения.
 - См. [диаграмму Replay](diagrams/replay_flow.md).
 

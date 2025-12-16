@@ -5,7 +5,7 @@
     <div class="panel-header">
         <h1>Онлайн-статус</h1>
         <div class="panel-actions">
-            <a class="btn" href="/ingest">Загрузить файл</a>
+            <button class="btn" type="button" data-ingest-modal-open>Загрузить файл</button>
             <button class="btn ghost" type="button" onclick="window.location.reload()">Обновить</button>
         </div>
     </div>
@@ -159,4 +159,77 @@
     <p class="muted">Файлы чата ещё не загружались.</p>
     {% endif %}
 </section>
+
+<div class="modal" id="ingest-modal" aria-hidden="true">
+    <div class="modal-backdrop" data-ingest-modal-close></div>
+    <div class="modal-window" role="dialog" aria-modal="true" aria-labelledby="ingest-modal-title">
+        <div class="modal-header">
+            <h2 id="ingest-modal-title">Загрузить документ</h2>
+            <button class="modal-close" type="button" data-ingest-modal-close aria-label="Закрыть">&times;</button>
+        </div>
+        <p class="muted">TXT · DOCX · PDF (до {{ max_upload_mb }} МБ). MIME определяется автоматически.</p>
+        <form class="form" method="post" action="/ingest/upload" enctype="multipart/form-data">
+            <label>
+                <span>Tenant ID</span>
+                <input type="text" name="tenant_id" value="{{ ingest_defaults.tenant_id if ingest_defaults else 'demo' }}" required>
+            </label>
+            <label>
+                <span>Source</span>
+                <input type="text" name="source" value="{{ ingest_defaults.source if ingest_defaults else 'investor_demo' }}" required>
+            </label>
+            <label>
+                <span>Файл</span>
+                <input type="file" name="document" accept=".txt,.docx,.pdf" required>
+            </label>
+            <div class="form-actions">
+                <button class="btn ghost" type="button" data-ingest-modal-close>Отмена</button>
+                <button class="btn" type="submit">Отправить</button>
+            </div>
+        </form>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_scripts %}
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+    const modal = document.getElementById("ingest-modal");
+    if (!modal) {
+        return;
+    }
+    const openButton = document.querySelector("[data-ingest-modal-open]");
+    const closeTriggers = modal.querySelectorAll("[data-ingest-modal-close]");
+    const form = modal.querySelector("form");
+    const fileInput = modal.querySelector('input[type="file"]');
+
+    const openModal = () => {
+        modal.classList.add("modal--shown");
+        modal.setAttribute("aria-hidden", "false");
+        window.setTimeout(() => fileInput && fileInput.focus(), 50);
+    };
+
+    const closeModal = () => {
+        modal.classList.remove("modal--shown");
+        modal.setAttribute("aria-hidden", "true");
+        if (form) {
+            form.reset();
+        }
+    };
+
+    openButton?.addEventListener("click", openModal);
+    closeTriggers.forEach((el) => {
+        el.addEventListener("click", closeModal);
+    });
+    modal.addEventListener("click", (event) => {
+        if (event.target === modal) {
+            closeModal();
+        }
+    });
+    document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape" && modal.classList.contains("modal--shown")) {
+            closeModal();
+        }
+    });
+});
+</script>
 {% endblock %}

@@ -6,6 +6,8 @@ import pytest
 
 from services.gateway import api as gateway_api
 
+SVAROK_ADMIN_HEADERS = {"X-Admin-Token": "dev-admin"}
+
 
 async def _login(client, username: str, password: str) -> str:
     response = await client.post("/auth/login", json={"username": username, "password": password})
@@ -89,7 +91,7 @@ async def test_chat_file_domain_access_flow(
     assert denial_body["reason"] == "data_access_denied"
     trace_id = denial_body["trace_id"]
 
-    replay = await svarok_client.get(f"/replay/{trace_id}")
+    replay = await svarok_client.get(f"/replay/{trace_id}", headers=SVAROK_ADMIN_HEADERS)
     assert replay.status_code == 200
     actions = [event["action"] for event in replay.json()["events"]]
     assert "data_domain_access_denied" in actions
