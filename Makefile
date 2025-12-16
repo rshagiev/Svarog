@@ -1,4 +1,5 @@
 PYTHON ?= python3.11
+ALEMBIC ?= $(PYTHON) -m alembic
 COMPOSE_FILE ?= infra/compose/docker-compose.yml
 COMPOSE_ENV ?= infra/compose/.env
 ENV_FILE ?= .env
@@ -6,6 +7,7 @@ M ?= describe-change
 GIT_SHA ?= $(shell git rev-parse HEAD)
 BUILD_TIME ?= $(shell date -u +"%Y-%m-%dT%H:%M:%SZ")
 -include $(COMPOSE_ENV)
+-include $(ENV_FILE)
 HOST_DATABASE_URL ?= postgresql+psycopg://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@localhost:$(POSTGRES_PORT)/$(POSTGRES_DB)
 FAIL_JOB_B64 ?= $(shell python3 -c 'import base64,time;payload=f"system:fail-me-{int(time.time())}";print(base64.b64encode(payload.encode()).decode(), end="")')
 
@@ -26,18 +28,22 @@ mypy:
 	mypy services
 
 alembic-init:
-	alembic revision -m "bootstrap"
+	$(ALEMBIC) revision -m "bootstrap"
 
 alembic-rev:
-	alembic revision --autogenerate -m "$(M)"
+	$(ALEMBIC) revision --autogenerate -m "$(M)"
 
 alembic-up:
-	alembic upgrade head
+	$(ALEMBIC) upgrade head
 
 alembic-down:
-	alembic downgrade -1
+	$(ALEMBIC) downgrade -1
 
-DEV_COMPOSE = GIT_SHA=$(GIT_SHA) BUILD_TIME=$(BUILD_TIME) docker compose --env-file $(COMPOSE_ENV) -f $(COMPOSE_FILE)
+DEV_COMPOSE = GIT_SHA=$(GIT_SHA) BUILD_TIME=$(BUILD_TIME) docker compose \
+	$(if $(wildcard $(COMPOSE_ENV)),--env-file $(COMPOSE_ENV),) \
+	$(if $(wildcard $(ENV_FILE)),--env-file $(ENV_FILE),) \
+	$(if $(wildcard .env.local),--env-file .env.local,) \
+	-f $(COMPOSE_FILE)
 
 dev-up:
 	$(DEV_COMPOSE) up --build -d
@@ -50,10 +56,32 @@ dev-reload:
 	$(DEV_COMPOSE) up --build -d
 
 gateway-hot:
-	scripts/dev_gateway_hot.sh
+	PYTHON=$(PYTHON) scripts/dev_gateway_hot.sh
 
 gateway-cold:
 	scripts/gateway_cold.sh
+
+# Ollama helpers (for local LLM provider)
+OLLAMA_CONTEXT_LENGTH ?= 2048
+OLLAMA_KEEP_ALIVE ?= 30s
+OLLAMA_KV_CACHE_TYPE ?= q8_0
+OLLAMA_MAX_LOADED_MODELS ?= 1
+OLLAMA_MAX_QUEUE ?= 32
+OLLAMA_MODEL ?= $(SVAROK_LLM_MODEL)
+
+ollama-ps:
+	ollama ps
+
+ollama-stop:
+	ollama stop $(if $(OLLAMA_MODEL),$(OLLAMA_MODEL),llama3.2)
+
+ollama-serve-low:
+	OLLAMA_CONTEXT_LENGTH=$(OLLAMA_CONTEXT_LENGTH) \
+	OLLAMA_KEEP_ALIVE=$(OLLAMA_KEEP_ALIVE) \
+	OLLAMA_KV_CACHE_TYPE=$(OLLAMA_KV_CACHE_TYPE) \
+	OLLAMA_MAX_LOADED_MODELS=$(OLLAMA_MAX_LOADED_MODELS) \
+	OLLAMA_MAX_QUEUE=$(OLLAMA_MAX_QUEUE) \
+	ollama serve
 
 star:
 	scripts/pg_switch.sh start
@@ -142,4 +170,4 @@ docs-openapi-check:
 colima-clean:
 	scripts/colima_clean.sh
 
-.PHONY: install lint fmt fmt-check mypy alembic-init alembic-rev alembic-up alembic-down dev-up dev-down dev-reload gateway-hot gateway-cold star start stop db-local db-sanity migrate dump seed-demo smoke demo-ui demo-jobs dashboard-reload diag test test-all cov tag-demo docs-serve docs-build docs-lint docs-verify docs-openapi-check colima-clean
+.PHONY: install lint fmt fmt-check mypy alembic-init alembic-rev alembic-up alembic-down dev-up dev-down dev-reload gateway-hot gateway-cold ollama-ps ollama-stop ollama-serve-low star start stop db-local db-sanity migrate dump seed-demo smoke demo-ui demo-jobs dashboard-reload diag test test-all cov tag-demo docs-serve docs-build docs-lint docs-verify docs-openapi-check colima-clean
