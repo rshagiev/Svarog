@@ -56,33 +56,33 @@
                 </div>
             </article>
 
-            <article class="admin-panel">
-                <header class="admin-panel-header">
-                    <div>
-                        <h3>Пользователи</h3>
-                        <p class="muted">Username → actor → пароль.</p>
-                    </div>
-                </header>
-                <form id="admin-user-form" class="admin-form inline">
-                    <label class="field">
-                        <span>Username</span>
-                        <input type="text" name="username" placeholder="accountant-demo" required />
-                    </label>
+	            <article class="admin-panel">
+	                <header class="admin-panel-header users-panel-header">
+	                    <div class="users-panel-text">
+	                        <h3>Пользователи</h3>
+	                        <p class="muted users-panel-subtitle">Username → actor → пароль.</p>
+	                    </div>
+	                    <button type="submit" form="admin-user-form" class="btn user-add-btn">Добавить</button>
+	                </header>
+	                <form id="admin-user-form" class="admin-form inline">
+	                    <label class="field">
+	                        <span>Username</span>
+	                        <input type="text" name="username" placeholder="accountant-demo" required />
+	                    </label>
                     <label class="field">
                         <span>Password</span>
                         <input type="password" name="password" placeholder="••••••" required />
                     </label>
                     <label class="field">
                         <span>Actor</span>
-                        <select name="actor_id" id="admin-user-actor" required>
-                            <option value="">Выберите актор</option>
-                        </select>
-                    </label>
-                    <button type="submit" class="btn">Добавить</button>
-                </form>
-                <p class="admin-form-hint muted">
-                    Перед созданием пользователя убедитесь, что нужный actor уже существует и выбран в списке.
-                </p>
+	                        <select name="actor_id" id="admin-user-actor" required>
+	                            <option value="">Выберите актор</option>
+	                        </select>
+	                    </label>
+	                </form>
+	                <p class="admin-form-hint muted">
+	                    Перед созданием пользователя убедитесь, что нужный actor уже существует и выбран в списке.
+	                </p>
                 <div id="admin-users-list" class="admin-list placeholder">
                     <p class="placeholder">Журнал пользователей появится после входа.</p>
                 </div>
@@ -90,33 +90,86 @@
         </section>
 
         <section class="admin-grid">
-            <article class="admin-panel">
+            <article class="admin-panel data-access-panel">
                 <header class="admin-panel-header">
                     <div>
-                        <h3>Data access bindings</h3>
-                        <p class="muted">Назначайте актору доступ к комнатам (generic/accounting/hr/security).</p>
+                        <h3>Data access</h3>
+                        <p class="muted">
+                            Актор-центричный режим: слева ищите и выбирайте актора, справа — его комнаты и связанные пользователи.
+                        </p>
+                    </div>
+                    <div class="data-access-header-actions">
+                        <label class="data-access-search">
+                            <span class="sr-only">Поиск по имени или username</span>
+                            <input type="search" id="data-access-search" placeholder="Поиск по имени или username" />
+                        </label>
                     </div>
                 </header>
-                <form id="admin-data-access-form" class="admin-form inline">
-                    <label class="field">
-                        <span>Actor</span>
-                        <select name="actor_id" id="admin-data-access-actor" required>
-                            <option value="">Выберите актор</option>
-                        </select>
-                    </label>
-                    <label class="field">
-                        <span>Domain</span>
-                        <select name="data_domain_id" id="admin-data-access-domain" required>
-                            <option value="">Выберите комнату</option>
-                        </select>
-                    </label>
-                    <button type="submit" class="btn">Grant</button>
-                </form>
-                <p class="admin-form-hint muted">
-                    Перед выдачей доступа выберите нужного актора и комнату; доступ всегда назначается актору, а его пользователи наследуют права через <code>user.actor_id</code>.
+                <div class="data-access-workspace">
+                    <aside class="data-access-sidebar">
+                        <div class="data-access-sidebar-controls">
+                            <div class="data-access-sort">
+                                <span class="muted">Сортировка</span>
+                                <div class="btn-group" id="data-access-sort" role="group" aria-label="Actor sorting">
+                                    <button type="button" class="btn ghost small active" data-sort-option="name">По имени</button>
+                                    <button type="button" class="btn ghost small" data-sort-option="rooms">По числу комнат</button>
+                                </div>
+                            </div>
+                        </div>
+                        <div id="data-access-actor-list" class="data-access-actor-list placeholder">
+                            <p class="placeholder">Список акторов появится после входа.</p>
+                        </div>
+                    </aside>
+                    <section class="data-access-details" id="data-access-details">
+                        <div class="data-access-empty">
+                            <h4>Выберите актора</h4>
+                            <p class="muted">
+                                Найдите актора слева, чтобы увидеть его комнаты, связанные логины и быстро выдать или отозвать доступ.
+                            </p>
+                            <p class="muted small">
+                                Доступ назначается актору; users наследуют через <code>user.actor_id</code>.
+                            </p>
+                        </div>
+                    </section>
+                </div>
+                <p class="data-access-footnote muted">
+                    Подсказка: generic — базовая комната и всегда доступна, остальные комнаты требуют явного Allow.
                 </p>
-                <div id="admin-data-access-list" class="admin-list placeholder">
-                    <p class="placeholder">Список назначений появится после входа.</p>
+            </article>
+        </section>
+
+        <section class="admin-grid">
+            <article class="admin-panel data-access-advanced-panel">
+                <header class="admin-panel-header">
+                    <div>
+                        <h3>All bindings (аудит)</h3>
+                        <p class="muted">Полная таблица актор → комнаты, сворачиваемая секция для аудита.</p>
+                    </div>
+                    <button id="data-access-advanced-toggle" class="btn ghost small" type="button">Показать таблицу</button>
+                </header>
+                <div id="data-access-advanced-body" class="data-access-advanced collapsed">
+                    <form id="data-access-advanced-filters" class="data-access-advanced-filters">
+                        <label class="field">
+                            <span>Поиск</span>
+                            <input type="search" id="data-access-advanced-search" placeholder="actor/domain/effect" />
+                        </label>
+                        <label class="field">
+                            <span>Actor</span>
+                            <select id="data-access-advanced-actor">
+                                <option value="">Все акторы</option>
+                            </select>
+                        </label>
+                        <label class="field">
+                            <span>Domain</span>
+                            <select id="data-access-advanced-domain">
+                                <option value="">Все комнаты</option>
+                            </select>
+                        </label>
+                        <button id="data-access-advanced-reset" type="button" class="btn ghost small">Сбросить</button>
+                    </form>
+                    <div id="data-access-advanced-table" class="admin-list placeholder">
+                        <p class="placeholder">Назначения появятся после входа.</p>
+                    </div>
                 </div>
             </article>
         </section>

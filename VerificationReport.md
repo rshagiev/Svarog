@@ -139,8 +139,31 @@ All changes are limited to the gateway helper + docs/tests/scripts; API contract
 
 Everything above keeps storage architecture unchanged while reducing day-to-day toil: fast default smokes, explicit chaos opt-in, documented maintenance shortcuts, and regression tests that prevent `stored_path` leaks.
 
+## Admin data access UI (2025-12-17)
+### Before
+Текущая секция «Data access bindings» — одна узкая форма с двумя выпадающими списками и плоская таблица без поиска. Чтобы узнать «кто и к каким комнатам имеет доступ», приходится вручную перебирать акторов, выставлять фильтры и глазами искать строки, сортировки по актору или домену нет. В выдаче доступа минимум четыре клика (открыть Actor, выбрать его, открыть Domain, выбрать комнату, нажать Grant), revoke требует отдельного клика по строке и подтверждения alert, и легко промахнуться, потому что список не сгруппирован. UI никак не показывает связанных пользователей и не подчёркивает, что права наследуются через user.actor_id, поэтому админ переключается между панелями Actors/Users. На широких данных секция превращается в бесконечную таблицу без визуальных ориентиров, поэтому быстро оценить текущие комнаты или избежать ошибки невозможно.
+
+### After: how to use new UI
+1. В блоке «Data access» теперь двухпанельное рабочее место: слева строка поиска (по display_name и username) и сортировка (по имени / по числу комнат), справа — карточка выбранного актора с его actor_type, actor_id (копируется кнопкой) и списком связанных пользователей (username берётся через `/admin/users`).  
+2. Под заголовком «Rooms» лежит список доменов, загружаемых через `/admin/data-domains`: generic всегда сверху и подсвечен как базовый, остальные сортируются по ключу. Для каждой комнаты есть тумблер Allow (ON/OFF). Клик по тумблеру делает `POST /admin/data-access` (grant) или `DELETE /admin/data-access/{id}` (revoke). В доменах hr/security/accounting revoke просит подтверждение, а массовая кнопка «Revoke all (кроме generic)» удаляет все Allow биндинги кроме generic, тоже с confirm.
+3. Состояния видны сразу: при загрузке показываются Placeholder’ы, во время grant/revoke тумблер уходит в режим “Saving…”, ошибки выводятся через toast, а при успехе счётчик комнат (Rooms: N) и карточки обновляются за счёт пересчёта локальных индексов плюс фонового `GET /admin/data-access`.
+4. Ниже есть collapsible «All bindings» таблица (по умолчанию свёрнута), в ней фильтры Actor/Domain/поисковая строка. Таблица показывает тот же `/admin/data-access` список, что и раньше, но теперь служит для аудита и точечного revoke (кнопка в строке).  
+5. Напоминание «доступ назначается актору; users наследуют через user.actor_id» теперь встроено в подсказку и блок Linked users, поэтому админ видит, какие логины получат права, не уходя в соседнюю вкладку. Старая форма с выпадающими списками удалена: все действия поверх существующих эндпоинтов, без изменений бэкенда.
+
 ## Internal chat-file loader dedupe (2025-12-17)
 
 - **До:** в `services/gateway/api.py:6913-6947` и `7012-7046` жили два отдельных `@app.post("/internal/tools/chat-file/load")` обработчика с идентичными шагами (одинаковый `sa.select(...)`, `_serialize_chat_file`, чтение `stored_path`, возврат `stored_path` + `content_b64`). Поддерживать приходилось оба блока и дважды регистрировать один и тот же путь.
 - **После:** добавлен общий `_load_internal_chat_file(...)`, единственный роут вызывает его напрямую, второй дублирующий блок удалён. Контракт не тронут: internal tools по-прежнему получают `stored_path`/`content_b64`, публичные сериализации остаются без путей.
 - **Верификация:** `pytest --override-ini addopts="" tests/unit/gateway/test_storage_visibility.py` (обе проверки `stored_path` проходят) и `make smoke` (последний ран: `file_id=593b3988-a6b9-46f5-97ea-c26d09e6893c`, `vet_trace_id=4757a2c0-0d9e-4e85-879e-1fd009274034`, `chat_trace_id=a6a32f6c-7152-48ce-be58-c592a5da67e8`, loader вернул `stored_path=/app/data/chat_uploads/generic/vetted/593b3988-a6b9-46f5-97ea-c26d09e6893c_vet-smoke.txt`; доменные смоуки accounting/security тоже зелёные).
+
+## Chat UI domain transparency (2025-12-17)
+
+- **Screenshot/Scenario A (fallback)**: actor has `domains=["generic","accounting"]`, persona `security_analyst`.
+  - Visible persistent banner: “Персона «…» рекомендует домен «security», но у этого актора нет доступа. Файлы будут загружаться в «generic». …”
+  - Attach area shows: `Active domain: generic (fallback from security)` (with tooltip about Admin → Data access bindings).
+  - Attachment chip (before Send and after upload): `domain: generic` + `fallback` badge.
+
+- **Screenshot/Scenario B (no fallback)**: same actor after granting access to `security` and refreshing `/chat/profile`.
+  - Banner hidden.
+  - Attach area shows: `Active domain: security`.
+  - New attachment chip shows: `domain: security` (no fallback badge).

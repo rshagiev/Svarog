@@ -70,6 +70,8 @@ services:
       DOCX_POLICY_PRESET: ${DOCX_POLICY_PRESET:-docx_default}
     depends_on:
       - postgres
+    ports:
+      - "127.0.0.1:${LESHIY_PORT:-8001}:80"
 
   test-echo:
     build:
@@ -158,6 +160,8 @@ services:
       ADMIN_TOKEN: ${ADMIN_TOKEN:-dev-admin}
     depends_on:
       - postgres
+    ports:
+      - "127.0.0.1:${SVAROK_PORT:-8081}:80"
 
 volumes:
   postgres-data:

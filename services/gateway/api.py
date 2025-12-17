@@ -171,6 +171,12 @@ ADMIN_AUDIT_ACTOR = os.getenv("SVAROK_ADMIN_ACTOR_ID", "admin:token")
 ADMIN_AUDIT_TENANT = os.getenv("SVAROK_ADMIN_TENANT", "ops")
 AUTH_SECRET = (os.getenv("SVAROK_AUTH_SECRET") or "dev-auth-secret").encode("utf-8")
 AUTH_TOKEN_TTL_SECONDS = int(os.getenv("SVAROK_AUTH_TOKEN_TTL", "86400"))
+GATEWAY_UI_SHOW_P95_OVERALL = (os.getenv("GATEWAY_UI_SHOW_P95_OVERALL") or "").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
 _ADMIN_TOKEN_HEADER = "X-Admin-Token"
 _ADMIN_FORBIDDEN_RESPONSE = {"ok": False, "error": "forbidden", "reason": "invalid_admin_token"}
 _ADMIN_ALLOWED_ACTOR_TYPES = {"human", "service", "integration", "ops", "app"}
@@ -591,6 +597,7 @@ class StatusResponse(BaseModel):
     ingest_1h: int
     quarantine_1h: int
     p95_ms: float
+    p95_overall_ms: float = 0.0
     decided_1h: int
     errors_1h: int
     queue_depth_total: int = 0
@@ -2406,6 +2413,7 @@ def _fetch_dashboard_metrics() -> dict[str, Any] | None:
         "ingest_1h": row["ingest_1h"],
         "quarantine_1h": row["quarantine_1h"],
         "p95_ms": float(row["p95_ms"]),
+        "p95_overall_ms": float(row.get("p95_overall_ms") or 0.0),
         "decided_1h": row["decided_1h"],
         "errors_1h": row["errors_1h"],
         "queue_depth_total": queue_depth_total,
@@ -2599,7 +2607,7 @@ def _fetch_recent_chat_files(limit: int = 10) -> list[dict[str, Any]]:
 
 async def _fetch_queue_stats() -> dict[str, Any] | None:
     async with httpx.AsyncClient(base_url=SVAROK_URL, timeout=SVAROK_TIMEOUT) as client:
-        return await _svarok_get(client, "/jobs/stats")
+        return await _svarok_get(client, "/jobs/stats", headers=_ops_headers())
 
 
 def _parse_queue_entries(value: Any, fallback: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -2837,6 +2845,8 @@ def _ops_page_context(
         "chat_audit_default_limit": _CHAT_AUDIT_LIMIT_DEFAULT,
         "default_persona_key": DEFAULT_CHAT_PERSONA_KEY,
         "chat_input_policy_preset": CHAT_INPUT_POLICY_PRESET,
+        "chat_output_policy_preset": CHAT_OUTPUT_POLICY_PRESET,
+        "file_vet_policy_preset": FILE_VET_POLICY_PRESET,
         "chat_policy_test_max_chars": CHAT_POLICY_TEST_MAX_TEXT_CHARS,
     }
 
@@ -4876,6 +4886,7 @@ async def status(request: Request):
             ingest_1h=0,
             quarantine_1h=0,
             p95_ms=0.0,
+            p95_overall_ms=0.0,
             decided_1h=0,
             errors_1h=0,
             queue_depth_total=queue_depth_total,
@@ -4888,6 +4899,7 @@ async def status(request: Request):
         ingest_1h=row_data["ingest_1h"],
         quarantine_1h=row_data["quarantine_1h"],
         p95_ms=float(row_data["p95_ms"]),
+        p95_overall_ms=float(row_data.get("p95_overall_ms") or 0.0),
         decided_1h=row_data["decided_1h"],
         errors_1h=row_data["errors_1h"],
         queue_depth_total=queue_depth_total,
@@ -4909,6 +4921,7 @@ async def dashboard(request: Request) -> HTMLResponse:
         "chat_files": chat_files,
         "ingest_defaults": _ingest_form_defaults(),
         "max_upload_mb": MAX_UPLOAD_MB,
+        "show_p95_overall": GATEWAY_UI_SHOW_P95_OVERALL,
     }
     return templates.TemplateResponse(request, "dashboard.html", context)
 

@@ -24,9 +24,15 @@
             <span class="stat-value">{{ kpi.quarantine_1h }}</span>
         </article>
         <article>
-            <span class="stat-label">P95 (мс)</span>
+            <span class="stat-label">P95 clean / 1h (мс)</span>
             <span class="stat-value">{{ '%.0f'| format(kpi.p95_ms) }}</span>
         </article>
+        {% if show_p95_overall %}
+        <article>
+            <span class="stat-label">P95 overall / 1h (мс)</span>
+            <span class="stat-value">{{ '%.0f'| format(kpi.p95_overall_ms or 0) }}</span>
+        </article>
+        {% endif %}
         <article>
             <span class="stat-label">Decided / 1h</span>
             <span class="stat-value">{{ kpi.decided_1h }}</span>
@@ -66,10 +72,13 @@
             <span class="stat-label">Pending oldest (сек)</span>
             <span class="stat-value">{{ queue_stats.pending_oldest_age_sec if queue_stats.pending_oldest_age_sec is not none else '—' }}</span>
         </article>
-    </div>
-    {% else %}
-    <p class="muted">Svarok недоступен или метрик ещё нет.</p>
-    {% endif %}
+	    </div>
+	    {% else %}
+	    <div class="muted-stack">
+	        <p class="muted">Svarok недоступен</p>
+	        <p class="muted">Svarok не ответил на /ops/queue. Убедитесь, что сервис поднят (`make dev-up`) и ADMIN_TOKEN совпадает с gateway/gateway.env.</p>
+	    </div>
+	    {% endif %}
 </section>
 
 <section class="panel">

@@ -89,6 +89,8 @@ const elements = {
     attachments: document.getElementById("chat-attachments"),
     fileInput: document.getElementById("chat-file-input"),
     attachBtn: document.getElementById("chat-attach-btn"),
+    activeDomainIndicator: document.getElementById("active-domain-indicator"),
+    domainFallbackBanner: document.getElementById("domain-fallback-banner"),
     uploadError: document.getElementById("chat-upload-error"),
 };
 
@@ -104,6 +106,14 @@ const icons = {
         <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
             <path
                 d="M9 3.5h6a1 1 0 0 1 .993.883L16 4.5h4a1 1 0 0 1 .117 1.993L20 6.5h-.75l-.794 12.129A2.5 2.5 0 0 1 16.964 21H7.036a2.5 2.5 0 0 1-2.492-2.371L3.75 6.5H3a1 1 0 0 1-.117-1.993L3 4.5h4l.007-.117A1 1 0 0 1 8 3.5zm7 3H8l-.75 11.455a.5.5 0 0 0 .492.545h9.516a.5.5 0 0 0 .492-.545zm-4 2a1 1 0 0 1 .993.883L13 9.5v6a1 1 0 0 1-1.993.117L11 15.5v-6a1 1 0 0 1 1-1zm-3 0a1 1 0 0 1 .993.883L10 9.5v6a1 1 0 0 1-1.993.117L8 15.5v-6a1 1 0 0 1 1-1zm6 0a1 1 0 0 1 .993.883L16 9.5v6a1 1 0 0 1-1.993.117L14 15.5v-6a1 1 0 0 1 1-1zM12 5.5H9.5l-.001.01L9.5 5.5a.5.5 0 0 0-.5.5h5a.5.5 0 0 0-.5-.5z"
+            ></path>
+        </svg>
+    `,
+    file: `
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path
+                d="M14 2H7a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7l-5-5zm0 2.5L17.5 8H14V4.5zM8 12h8a1 1 0 1 1 0 2H8a1 1 0 1 1 0-2zm0 4h8a1 1 0 1 1 0 2H8a1 1 0 1 1 0-2z"
+                fill="currentColor"
             ></path>
         </svg>
     `,
@@ -204,6 +214,7 @@ function showLogin() {
     elements.logoutBtn?.classList.add("hidden");
     elements.personaSelect?.classList.add("hidden");
     renderEmptyState();
+    updateDomainTransparencyUI();
 }
 
 function showApp() {
@@ -212,6 +223,7 @@ function showApp() {
     elements.logoutBtn?.classList.remove("hidden");
     renderPersonaSelect();
     renderEmptyState();
+    updateDomainTransparencyUI();
 }
 
 async function handleLogin(event) {
@@ -469,16 +481,17 @@ function processAttachmentFiles(fileList) {
 }
 
 async function queueAttachmentUpload(file) {
-    const placeholderId = addAttachmentPlaceholder(file);
+    const domainStatus = resolveUploadDomainStatus();
+    const placeholderId = addAttachmentPlaceholder(file, domainStatus);
     try {
-        await uploadAttachment(file, placeholderId);
+        await uploadAttachment(file, placeholderId, domainStatus);
     } catch (error) {
         updateAttachment(placeholderId, { status: "error", error: error.message || "upload_failed" });
         showError(elements.uploadError, error.message || "Не удалось загрузить файл");
     }
 }
 
-async function uploadAttachment(file, attachmentId) {
+async function uploadAttachment(file, attachmentId, domainStatus) {
     if (!state.token) {
         throw new Error("Нужна авторизация");
     }
@@ -488,7 +501,7 @@ async function uploadAttachment(file, attachmentId) {
     }
     const formData = new FormData();
     formData.append("file", file);
-    formData.append("data_domain_key", resolveDefaultDomainKey());
+    formData.append("data_domain_key", domainStatus?.selectedDomainKey || resolveDefaultDomainKey());
     if (sessionId) {
         formData.append("session_id", sessionId);
     }
@@ -511,6 +524,64 @@ function resolveDefaultDomainKey() {
     const accessible = getAccessibleDomainKeys();
     const selection = selectPersonaDomain(accessible, persona?.recommended_data_domain_key);
     return selection.domainKey;
+}
+
+function resolveUploadDomainStatus() {
+    const persona = getPersonaByKey(state.currentPersonaKey);
+    const accessible = getAccessibleDomainKeys();
+    const recommendedDomainKey = normalizeDomainKey(persona?.recommended_data_domain_key);
+    const selection = selectPersonaDomain(accessible, persona?.recommended_data_domain_key);
+    const selectedDomainKey = selection.domainKey || resolveFallbackDomainKey();
+    const isFallback =
+        Boolean(selection.showBanner) && Boolean(recommendedDomainKey) && normalizeDomainKey(selectedDomainKey) !== recommendedDomainKey;
+    const personaLabel = persona?.label || resolvePersonaLabel(state.currentPersonaKey) || "персона";
+    const bannerText = isFallback
+        ? `Персона «${personaLabel}» рекомендует домен «${recommendedDomainKey}», но у этого актора нет доступа. Файлы будут загружаться в «${selectedDomainKey}». Выдайте доступ в Admin → Data access bindings.`
+        : "";
+    return {
+        selectedDomainKey,
+        recommendedDomainKey,
+        isFallback,
+        bannerText,
+    };
+}
+
+function updateDomainTransparencyUI() {
+    const indicator = elements.activeDomainIndicator;
+    const banner = elements.domainFallbackBanner;
+    if (!indicator && !banner) {
+        return;
+    }
+    if (!state.token) {
+        if (indicator) {
+            indicator.textContent = "";
+            indicator.title = "";
+            indicator.classList.add("hidden");
+        }
+        if (banner) {
+            banner.textContent = "";
+            banner.classList.add("hidden");
+        }
+        return;
+    }
+    const status = resolveUploadDomainStatus();
+    if (indicator) {
+        const suffix = status.isFallback ? ` (fallback from ${status.recommendedDomainKey})` : "";
+        indicator.textContent = `Active domain: ${status.selectedDomainKey}${suffix}`;
+        indicator.title = status.isFallback
+            ? `Persona recommends ${status.recommendedDomainKey}, but your actor has no access. Grant in Admin → Data access bindings.`
+            : "";
+        indicator.classList.remove("hidden");
+    }
+    if (banner) {
+        if (status.isFallback) {
+            banner.textContent = status.bannerText;
+            banner.classList.remove("hidden");
+        } else {
+            banner.textContent = "";
+            banner.classList.add("hidden");
+        }
+    }
 }
 
 async function refreshConsole() {
@@ -547,6 +618,7 @@ function renderProfile() {
     elements.actorName.textContent = state.profile.display_name || state.profile.username;
     elements.actorName.classList.remove("hidden");
     renderPersonaSelect();
+    updateDomainTransparencyUI();
 }
 
 function renderPersonaSelect() {
@@ -566,7 +638,7 @@ function renderPersonaSelect() {
 function setCurrentPersonaKey(value) {
     state.currentPersonaKey = resolvePersonaKey(value || state.profile?.default_persona);
     renderPersonaSelect();
-    maybeWarnAboutPersonaDomain(state.currentPersonaKey);
+    updateDomainTransparencyUI();
 }
 
 function resolvePersonaKey(value) {
@@ -1111,11 +1183,19 @@ function renderEmptyState() {
     }
 }
 
-function addAttachmentPlaceholder(file) {
+function addAttachmentPlaceholder(file, domainStatus) {
+    const domainKey = domainStatus?.selectedDomainKey || resolveDefaultDomainKey();
+    const recommendedDomainKey = domainStatus?.recommendedDomainKey || "";
+    const isFallback = Boolean(domainStatus?.isFallback);
     const attachment = {
         id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
         name: file.name || file.filename || "file",
+        mimeType: file.type || "",
+        sizeBytes: Number.isFinite(file.size) ? file.size : 0,
         status: "uploading",
+        domainKey,
+        recommendedDomainKey,
+        isFallback,
     };
     state.attachments = [attachment, ...state.attachments];
     renderAttachments();
@@ -1138,7 +1218,7 @@ function renderAttachments() {
     }
     elements.attachments.innerHTML = "";
     state.attachments.forEach((attachment) => {
-        const chip = document.createElement("span");
+        const chip = document.createElement("div");
         chip.className = "attachment-chip";
         if (attachment.status === "uploading") {
             chip.classList.add("is-uploading");
@@ -1146,12 +1226,47 @@ function renderAttachments() {
         if (attachment.status === "error") {
             chip.classList.add("is-error");
         }
-        const label = document.createElement("span");
-        label.textContent = `${attachment.name} · ${describeAttachmentStatus(attachment)}`;
-        chip.appendChild(label);
+        const icon = document.createElement("div");
+        icon.className = "attachment-file-icon";
+        icon.innerHTML = icons.file;
+        chip.appendChild(icon);
+
+        const meta = document.createElement("div");
+        meta.className = "attachment-meta";
+
+        const name = document.createElement("div");
+        name.className = "attachment-name";
+        name.textContent = attachment.name || "file";
+        meta.appendChild(name);
+
+        const subtitle = document.createElement("div");
+        subtitle.className = "attachment-subtitle";
+        subtitle.textContent = `${describeAttachmentType(attachment)} · ${describeAttachmentStatus(attachment)}`;
+        meta.appendChild(subtitle);
+
+        const badges = document.createElement("div");
+        badges.className = "attachment-badges";
+
+        const domainBadge = document.createElement("span");
+        domainBadge.className = "attachment-domain-badge";
+        domainBadge.textContent = `domain: ${attachment.domainKey || "—"}`;
+        badges.appendChild(domainBadge);
+
+        if (attachment.isFallback) {
+            const fallbackBadge = document.createElement("span");
+            fallbackBadge.className = "attachment-fallback-badge";
+            fallbackBadge.textContent = "fallback";
+            fallbackBadge.title = attachment.recommendedDomainKey ? `fallback from ${attachment.recommendedDomainKey}` : "fallback";
+            badges.appendChild(fallbackBadge);
+        }
+
+        meta.appendChild(badges);
+        chip.appendChild(meta);
+
         if (attachment.status !== "uploading") {
             const removeBtn = document.createElement("button");
             removeBtn.type = "button";
+            removeBtn.className = "attachment-remove";
             removeBtn.textContent = "×";
             removeBtn.setAttribute("aria-label", "Удалить файл");
             removeBtn.addEventListener("click", () => removeAttachment(attachment.id));
@@ -1159,6 +1274,25 @@ function renderAttachments() {
         }
         elements.attachments.appendChild(chip);
     });
+}
+
+function describeAttachmentType(attachment) {
+    const mime = (attachment?.mimeType || "").toString().toLowerCase();
+    const name = (attachment?.name || "").toString().toLowerCase();
+    const ext = name.includes(".") ? name.split(".").pop() : "";
+    if (mime.includes("pdf") || ext === "pdf") {
+        return "PDF document";
+    }
+    if (mime.includes("msword") || ext === "doc") {
+        return "Word document";
+    }
+    if (mime.includes("officedocument.wordprocessingml") || ext === "docx") {
+        return "Word document";
+    }
+    if (mime.includes("text/") || ext === "txt" || ext === "md") {
+        return "Text document";
+    }
+    return "File";
 }
 
 function describeAttachmentStatus(attachment) {

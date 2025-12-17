@@ -65,18 +65,30 @@
                 </div>
                 <form id="chat-send-form" class="chat-composer">
                     <label for="chat-message-input" class="sr-only">Сообщение</label>
-                    <textarea
-                        id="chat-message-input"
-                        name="message"
-                        rows="3"
-                        placeholder="Напишите сообщение ассистенту"
-                    ></textarea>
-                    <div class="chat-composer-footer">
+                    <div id="domain-fallback-banner" class="chat-banner chat-banner-warning hidden"></div>
+                    <div class="chat-composer-box">
                         <div class="chat-attachments" id="chat-attachments"></div>
-                        <div class="chat-composer-controls">
-                            <input id="chat-file-input" type="file" class="sr-only" />
-                            <button id="chat-attach-btn" class="icon-button" type="button" aria-label="Прикрепить файл">📎</button>
-                            <button type="submit" class="btn">Отправить</button>
+                        <textarea
+                            id="chat-message-input"
+                            name="message"
+                            rows="3"
+                            placeholder="Напишите сообщение ассистенту"
+                        ></textarea>
+                        <div class="chat-composer-toolbar">
+                            <div class="chat-composer-toolbar-left">
+                                <input id="chat-file-input" type="file" class="sr-only" />
+                                <button id="chat-attach-btn" class="icon-button" type="button" aria-label="Прикрепить файл">📎</button>
+                                <span id="active-domain-indicator" class="chat-active-domain-indicator hidden"></span>
+                            </div>
+                            <button type="submit" class="chat-send-btn" aria-label="Отправить">
+                                <span class="sr-only">Отправить</span>
+                                <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                                    <path
+                                        d="M12 4l7 7-1.414 1.414L13 7.828V20h-2V7.828L6.414 12.414 5 11l7-7z"
+                                        fill="currentColor"
+                                    ></path>
+                                </svg>
+                            </button>
                         </div>
                     </div>
                     <div id="chat-upload-error" class="chat-banner chat-banner-error hidden"></div>

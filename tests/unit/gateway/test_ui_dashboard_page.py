@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import pytest
 
 from services.gateway import api as gateway_api
@@ -66,6 +67,55 @@ async def test_dashboard_page_renders_with_stubbed_data(monkeypatch: pytest.Monk
     assert "Последние файлы чата" in response.text
     assert 'data-ingest-modal-open' in response.text
     assert "/ingest/upload" in response.text
+
+
+def test_fetch_dashboard_metrics_includes_p95_overall_ms(monkeypatch: pytest.MonkeyPatch):
+    class StubQueueOverview:
+        queue_depth_total = 0
+        oldest_pending_age_seconds = None
+
+        def serialize_top_tenants(self):
+            return []
+
+    class StubResult:
+        def __init__(self, row):
+            self._row = row
+
+        def mappings(self):
+            return self
+
+        def first(self):
+            return self._row
+
+    class StubSession:
+        def __init__(self, row):
+            self._row = row
+
+        def execute(self, *_args, **_kwargs):
+            return StubResult(self._row)
+
+        def close(self):
+            return None
+
+    now = datetime(2025, 1, 1, tzinfo=timezone.utc)
+    row = {
+        "generated_at": now,
+        "ingest_1h": 1,
+        "quarantine_1h": 0,
+        "p95_ms": 123.0,
+        "p95_overall_ms": 456.0,
+        "decided_1h": 1,
+        "errors_1h": 0,
+    }
+
+    monkeypatch.setattr(gateway_api, "get_queue_overview", lambda *_args, **_kwargs: StubQueueOverview())
+    monkeypatch.setattr(gateway_api, "SessionLocal", lambda: StubSession(row))
+
+    metrics = gateway_api._fetch_dashboard_metrics()
+
+    assert metrics is not None
+    assert metrics["p95_ms"] == 123.0
+    assert metrics["p95_overall_ms"] == 456.0
 
 
 def test_get_llm_mode_from_env_helper(monkeypatch: pytest.MonkeyPatch):
