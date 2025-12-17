@@ -240,6 +240,15 @@ def _seed_chat_personas(store: InMemoryDB) -> None:
             "file_policy_key": None,
         },
         {
+            "key": "hr_assistant",
+            "label": "Ассистент по HR",
+            "description": "Поддерживает кадровые процессы и onboarding.",
+            "system_prompt": "Ты ведёшь кадровый документооборот и следишь за соблюдением процедур и конфиденциальности.",
+            "input_policy_key": None,
+            "output_policy_key": None,
+            "file_policy_key": None,
+        },
+        {
             "key": "security_analyst",
             "label": "Ассистент по безопасности",
             "description": "Фокус на расследованиях и логах.",
@@ -262,6 +271,7 @@ def _seed_data_domains(store: InMemoryDB) -> None:
         ("generic", "Default data domain"),
         ("accounting", "Accounting and finance data"),
         ("hr", "HR and staffing"),
+        ("security", "Security / incident response / secrets"),
     )
     for key, description in seeds:
         normalized_key = key.strip().lower()

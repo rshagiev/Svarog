@@ -67,3 +67,20 @@ def test_throttled_response_contains_trace(in_memory_db):
     assert payload["status"] == "throttled"
     assert payload["trace_id"] == response.headers["X-Trace-Id"]
     assert response.headers["Retry-After"] == "5"
+
+
+def test_serialize_persona_row_includes_recommended_domain():
+    row = {
+        "key": "hr_assistant",
+        "label": "Ассистент по HR",
+        "description": "demo",
+        "system_prompt": "prompt",
+        "input_policy_key": None,
+        "output_policy_key": None,
+        "file_policy_key": None,
+        "created_at": datetime.now(timezone.utc),
+    }
+
+    payload = gateway_api._serialize_persona_row(row)
+
+    assert payload["recommended_data_domain_key"] == "hr"

@@ -135,7 +135,11 @@ services:
       - postgres
       - toolgate
     healthcheck:
-      test: ["CMD-SHELL", "pgrep -f services.worker.main || exit 1"]
+      test:
+        [
+          "CMD-SHELL",
+          "python -c \"import pathlib, sys; sys.exit(0 if 'services.worker.main' in pathlib.Path('/proc/1/cmdline').read_text() else 1)\"",
+        ]
       interval: 10s
       timeout: 5s
       retries: 5

@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import base64
 import binascii
+import errno
+import filecmp
 import hashlib
 import hmac
 import json
 import os
+import shutil
 import unicodedata
 import uuid
 import xml.etree.ElementTree as ET
@@ -85,6 +88,12 @@ CHAT_FILE_VET_JOB_TYPE = os.getenv("CHAT_FILE_VET_JOB_TYPE", "chat_file_vet")
 CHAT_FILE_ANALYSIS_JOB_TYPE = os.getenv("CHAT_FILE_ANALYSIS_JOB_TYPE", "chat_file_analysis")
 CHAT_FILE_BLOCKED_MESSAGE = os.getenv("CHAT_FILE_BLOCKED_MESSAGE", "Файл заблокирован политиками")
 CHAT_FILE_PENDING_MESSAGE = os.getenv("CHAT_FILE_PENDING_MESSAGE", "Файл ещё проверяется, попробуйте позже")
+PERSONA_RECOMMENDED_DOMAIN_MAP: dict[str, str] = {
+    "generic": "generic",
+    "accounting_assistant": "accounting",
+    "hr_assistant": "hr",
+    "security_analyst": "security",
+}
 
 _TEXTUAL_MIME_PREFIXES = ("text/",)
 _TEXTUAL_MIME_EXACT = {
@@ -220,6 +229,7 @@ templates = Jinja2Templates(directory=str(_UI_DIR / "templates"))
 app.mount("/ui/static", StaticFiles(directory=str(_UI_DIR / "static")), name="ui_static")
 CHAT_UPLOAD_DIR = Path(os.getenv("CHAT_UPLOAD_DIR", "./data/chat_uploads")).resolve()
 CHAT_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+CHAT_UPLOAD_MAX_FILENAME_LENGTH = 255
 _pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 persona_store = PersonaStore(
     SessionLocal,
@@ -245,6 +255,10 @@ class PolicyActivationError(Exception):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+class ChatUploadPathError(ValueError):
+    """Raised when a computed upload path escapes CHAT_UPLOAD_DIR."""
 
 
 @dataclass
@@ -1183,6 +1197,16 @@ def _normalize_data_domain_key(value: str | None) -> str:
     return normalized or DEFAULT_DATA_DOMAIN_KEY
 
 
+def _recommended_domain_for_persona(persona_key: str | None) -> str | None:
+    if not persona_key:
+        return None
+    normalized_persona = _sanitize_persona_key(persona_key)
+    domain_key = PERSONA_RECOMMENDED_DOMAIN_MAP.get(normalized_persona)
+    if not domain_key:
+        return None
+    return _normalize_data_domain_key(domain_key)
+
+
 def _ensure_uuid(value: Any | None) -> uuid.UUID | None:
     if value is None:
         return None
@@ -1660,6 +1684,7 @@ def _serialize_data_domain_access(row: Mapping[str, Any]) -> dict[str, Any]:
         "id": str(row.get("id")),
         "actor_id": str(row.get("actor_id")),
         "actor_display_name": actor.get("display_name"),
+        "actor_username": row.get("actor_username"),
         "actor_type": actor.get("actor_type"),
         "data_domain_id": str(row.get("data_domain_id")),
         "data_domain_key": domain.get("key"),
@@ -1696,10 +1721,13 @@ def _get_data_access_row(session: Session, access_id: uuid.UUID) -> Mapping[str,
     row = session.execute(stmt).mappings().first()
     if not row:
         return None
-    actor_map = _load_actor_display_map(session, [_ensure_uuid(row.get("actor_id"))])
+    actor_uuid = _ensure_uuid(row.get("actor_id"))
+    actor_map = _load_actor_display_map(session, [actor_uuid])
+    username_map = _load_usernames_by_actor(session, [actor_uuid])
     domain_map = _load_domain_map(session, [_ensure_uuid(row.get("data_domain_id"))])
     enriched = dict(row)
-    enriched["actor"] = actor_map.get(_ensure_uuid(row.get("actor_id")))
+    enriched["actor"] = actor_map.get(actor_uuid)
+    enriched["actor_username"] = username_map.get(actor_uuid)
     enriched["domain"] = domain_map.get(_ensure_uuid(row.get("data_domain_id")))
     return enriched
 
@@ -2170,6 +2198,138 @@ def _fallback_actor_id(tenant_id: str, source: str) -> str:
     return f"{normalized_source}@{normalized_tenant}"
 
 
+def _sanitize_upload_filename(filename: str | None) -> str:
+    """
+    Keep uploads on a single path component, strip control chars, and cap length.
+    """
+    candidate = (filename or "upload.bin").replace("\x00", "")
+    name = Path(candidate).name  # drops any path components
+    if not name or name in {".", ".."}:
+        name = "upload.bin"
+    if len(name) > CHAT_UPLOAD_MAX_FILENAME_LENGTH:
+        suffix = Path(name).suffix
+        stem = Path(name).stem
+        room = CHAT_UPLOAD_MAX_FILENAME_LENGTH - len(suffix)
+        if room <= 0:
+            name = name[:CHAT_UPLOAD_MAX_FILENAME_LENGTH]
+        else:
+            name = f"{stem[:room]}{suffix}"
+    return name
+
+
+def _ensure_path_inside_chat_upload_dir(candidate: Path) -> None:
+    resolved = candidate.resolve()
+    try:
+        resolved.relative_to(CHAT_UPLOAD_DIR)
+    except ValueError as exc:
+        raise ChatUploadPathError(f"{candidate} escapes {CHAT_UPLOAD_DIR}") from exc
+
+
+def _chat_file_paths(domain_key: str, stored_name: str) -> tuple[Path, Path]:
+    normalized_domain = _normalize_data_domain_key(domain_key)
+    base = CHAT_UPLOAD_DIR / normalized_domain
+    quarantine = base / "quarantine" / stored_name
+    vetted = base / "vetted" / stored_name
+    _ensure_path_inside_chat_upload_dir(quarantine)
+    _ensure_path_inside_chat_upload_dir(vetted)
+    return quarantine, vetted
+
+
+def _move_chat_file(source: Path, destination: Path) -> None:
+    """
+    Move a file onto destination with idempotent semantics suitable for retries.
+    """
+    if source == destination:
+        logger.debug("chat_file_move_noop_same_path", path=str(source))
+        return
+    _ensure_path_inside_chat_upload_dir(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    source_exists = source.exists()
+    destination_exists = destination.exists()
+    if not source_exists and destination_exists:
+        logger.info(
+            "chat_file_move_target_already_present",
+            source=str(source),
+            destination=str(destination),
+        )
+        return
+    if not source_exists and not destination_exists:
+        logger.error(
+            "chat_file_move_missing",
+            source=str(source),
+            destination=str(destination),
+        )
+        raise FileNotFoundError(f"{source} is missing and {destination} does not exist")
+    if destination_exists:
+        try:
+            source_stat = source.stat()
+        except FileNotFoundError:
+            logger.warning(
+                "chat_file_move_source_disappeared",
+                source=str(source),
+                destination=str(destination),
+            )
+            raise FileNotFoundError(f"{source} disappeared during move")
+        dest_stat = destination.stat()
+        identical = False
+        if source_stat.st_size == dest_stat.st_size:
+            try:
+                identical = filecmp.cmp(source, destination, shallow=False)
+            except OSError:
+                identical = False
+        if identical:
+            logger.info(
+                "chat_file_move_duplicate_clean",
+                source=str(source),
+                destination=str(destination),
+            )
+            try:
+                source.unlink()
+            except FileNotFoundError:
+                pass
+            return
+        logger.error(
+            "chat_file_move_destination_conflict",
+            source=str(source),
+            destination=str(destination),
+            source_size=source_stat.st_size,
+            destination_size=dest_stat.st_size,
+        )
+        raise FileExistsError(f"{destination} already exists with different content")
+    try:
+        os.replace(source, destination)
+        logger.info(
+            "chat_file_move_completed",
+            source=str(source),
+            destination=str(destination),
+        )
+        return
+    except OSError as exc:
+        if exc.errno not in {errno.EXDEV, errno.EACCES, errno.EPERM, errno.ETXTBSY}:
+            logger.error(
+                "chat_file_move_failed",
+                source=str(source),
+                destination=str(destination),
+                error=str(exc),
+            )
+            raise
+        logger.warning(
+            "chat_file_move_fallback_copy",
+            source=str(source),
+            destination=str(destination),
+            error=str(exc),
+        )
+    shutil.copy2(source, destination)
+    try:
+        os.unlink(source)
+    except FileNotFoundError:
+        pass
+    logger.info(
+        "chat_file_move_copy_cleanup_completed",
+        source=str(source),
+        destination=str(destination),
+    )
+
 def _build_ingest_actor(payload: IngestRequest) -> ActorEnvelope:
     return build_actor_envelope(
         actor_id=payload.actor_id,
@@ -2624,10 +2784,14 @@ def _summarize_actor_domains(rows: list[dict[str, Any]]) -> list[dict[str, Any]]
             {
                 "actor_id": actor_id,
                 "actor_display_name": row.get("actor_display_name") or row.get("actor_id"),
+                "actor_username": row.get("actor_username"),
                 "actor_type": row.get("actor_type"),
                 "domains": [],
             },
         )
+        username = row.get("actor_username")
+        if username and not entry.get("actor_username"):
+            entry["actor_username"] = username
         domain_key = row.get("data_domain_key")
         if domain_key and domain_key not in entry["domains"]:
             entry["domains"].append(domain_key)
@@ -2841,12 +3005,16 @@ def _fetch_data_access_overview(limit: int = 10) -> list[dict[str, Any]]:
             .limit(limit)
         )
         rows = session.execute(stmt).mappings().all()
-        actor_map = _load_actor_display_map(session, [_ensure_uuid(row.get("actor_id")) for row in rows])
+        actor_ids = [_ensure_uuid(row.get("actor_id")) for row in rows]
+        actor_map = _load_actor_display_map(session, actor_ids)
+        username_map = _load_usernames_by_actor(session, actor_ids)
         domain_map = _load_domain_map(session, [_ensure_uuid(row.get("data_domain_id")) for row in rows])
         payload: list[dict[str, Any]] = []
         for row in rows:
             enriched = dict(row)
-            enriched["actor"] = actor_map.get(_ensure_uuid(row.get("actor_id")))
+            actor_uuid = _ensure_uuid(row.get("actor_id"))
+            enriched["actor"] = actor_map.get(actor_uuid)
+            enriched["actor_username"] = username_map.get(actor_uuid)
             enriched["domain"] = domain_map.get(_ensure_uuid(row.get("data_domain_id")))
             payload.append(_serialize_data_domain_access(enriched))
         return payload
@@ -3851,12 +4019,16 @@ async def admin_list_data_access(
         if domain_uuid:
             stmt = stmt.where(models.data_domain_access.c.data_domain_id == domain_uuid)
         rows = session.execute(stmt).mappings().all()
-        actor_map = _load_actor_display_map(session, [_ensure_uuid(row.get("actor_id")) for row in rows])
+        actor_ids = [_ensure_uuid(row.get("actor_id")) for row in rows]
+        actor_map = _load_actor_display_map(session, actor_ids)
+        username_map = _load_usernames_by_actor(session, actor_ids)
         domain_map = _load_domain_map(session, [_ensure_uuid(row.get("data_domain_id")) for row in rows])
         items: list[dict[str, Any]] = []
         for row in rows:
             enriched = dict(row)
-            enriched["actor"] = actor_map.get(_ensure_uuid(row.get("actor_id")))
+            actor_uuid = _ensure_uuid(row.get("actor_id"))
+            enriched["actor"] = actor_map.get(actor_uuid)
+            enriched["actor_username"] = username_map.get(actor_uuid)
             enriched["domain"] = domain_map.get(_ensure_uuid(row.get("data_domain_id")))
             items.append(_serialize_data_domain_access(enriched))
         return _admin_ok(items=items)
@@ -5421,6 +5593,7 @@ def _serialize_persona_row(row: Mapping[str, Any]) -> dict[str, Any]:
         "input_policy_key": row.get("input_policy_key"),
         "output_policy_key": row.get("output_policy_key"),
         "file_policy_key": row.get("file_policy_key"),
+        "recommended_data_domain_key": _recommended_domain_for_persona(row.get("key")),
         "created_at": _serialize_timestamp(row.get("created_at")),
         "session_count": row.get("session_count", 0),
     }
@@ -5993,6 +6166,7 @@ async def chat_profile(current_user: AuthenticatedUser = Depends(ensure_user)) -
             "input_policy_key": persona.input_policy_key,
             "output_policy_key": persona.output_policy_key,
             "file_policy_key": persona.file_policy_key,
+            "recommended_data_domain_key": _recommended_domain_for_persona(persona.key),
         }
         for persona in visible_personas
     ]
@@ -6028,7 +6202,7 @@ async def chat_upload(
 ) -> JSONResponse:
     if file is None:
         raise HTTPException(status_code=400, detail="file_required")
-    filename = Path(file.filename or "upload.bin").name
+    filename = _sanitize_upload_filename(file.filename)
     contents = await file.read()
     size_bytes = len(contents)
     if size_bytes == 0:
@@ -6036,8 +6210,11 @@ async def chat_upload(
     mime_type = file.content_type or mimetypes.guess_type(filename)[0] or "application/octet-stream"
     file_id = uuid.uuid4()
     stored_name = f"{file_id}_{filename}"
-    target_path = CHAT_UPLOAD_DIR / stored_name
     domain_key = _normalize_data_domain_key(data_domain_key_override or data_domain_key)
+    try:
+        quarantine_path, _ = _chat_file_paths(domain_key, stored_name)
+    except ChatUploadPathError as exc:
+        raise HTTPException(status_code=400, detail="invalid_data_domain") from exc
     upload_persona_key: str | None = None
     if session_id:
         try:
@@ -6055,9 +6232,10 @@ async def chat_upload(
         finally:
             session_check.close()
     try:
-        target_path.write_bytes(contents)
+        quarantine_path.parent.mkdir(parents=True, exist_ok=True)
+        quarantine_path.write_bytes(contents)
     except OSError as exc:
-        logger.error("chat_upload_write_failed", error=str(exc), path=str(target_path))
+        logger.error("chat_upload_write_failed", error=str(exc), path=str(quarantine_path))
         raise HTTPException(status_code=500, detail="upload_failed") from exc
     session: Session = SessionLocal()
     try:
@@ -6073,7 +6251,7 @@ async def chat_upload(
                 owner_actor_id=uuid.UUID(current_user.actor_id),
                 data_domain_id=domain_id,
                 original_name=filename,
-                stored_path=str(target_path),
+                stored_path=str(quarantine_path),
                 mime_type=mime_type,
                 size_bytes=size_bytes,
                 vet_status="uploaded",
@@ -6089,7 +6267,7 @@ async def chat_upload(
         session.commit()
     except Exception:
         session.rollback()
-        target_path.unlink(missing_ok=True)
+        quarantine_path.unlink(missing_ok=True)
         raise
     finally:
         session.close()
@@ -6097,7 +6275,7 @@ async def chat_upload(
         "chat_file_uploaded",
         user=current_user.username,
         file_id=str(file_id),
-        path=str(target_path),
+        path=str(quarantine_path),
         vet_status="uploaded",
         data_domain=domain_key,
         vet_trace_id=vet_trace_id,
@@ -6732,8 +6910,7 @@ async def chat_sessions_delete(
     return JSONResponse({"deleted": True})
 
 
-@app.post("/internal/tools/chat-file/load", dependencies=[Depends(ensure_internal_tool_token)])
-async def tool_chat_file_load(payload: ChatFileLoadRequest) -> dict[str, Any]:
+def _load_internal_chat_file(payload: ChatFileLoadRequest) -> dict[str, Any]:
     session: Session = SessionLocal()
     try:
         row = (
@@ -6763,9 +6940,15 @@ async def tool_chat_file_load(payload: ChatFileLoadRequest) -> dict[str, Any]:
             logger.warning("chat_tool_file_missing", file_id=str(payload.file_id), error=str(exc))
             return {"ok": False, "error": "file_missing", "status_code": 409}
         data["content_b64"] = base64.b64encode(content).decode("utf-8")
+    data["stored_path"] = row.get("stored_path")
     data["ok"] = True
     data["status_code"] = 200
     return data
+
+
+@app.post("/internal/tools/chat-file/load", dependencies=[Depends(ensure_internal_tool_token)])
+async def tool_chat_file_load(payload: ChatFileLoadRequest) -> dict[str, Any]:
+    return _load_internal_chat_file(payload)
 
 
 @app.patch("/chat/sessions/{session_id}")
@@ -6830,42 +7013,6 @@ async def chat_sessions_delete(
     return JSONResponse({"deleted": True})
 
 
-@app.post("/internal/tools/chat-file/load", dependencies=[Depends(ensure_internal_tool_token)])
-async def tool_chat_file_load(payload: ChatFileLoadRequest) -> dict[str, Any]:
-    session: Session = SessionLocal()
-    try:
-        row = (
-            session.execute(
-                sa.select(
-                    models.chat_files.c.id,
-                    models.chat_files.c.original_name,
-                    models.chat_files.c.mime_type,
-                    models.chat_files.c.size_bytes,
-                    models.chat_files.c.vet_status,
-                    models.chat_files.c.vet_reason,
-                    models.chat_files.c.stored_path,
-                ).where(models.chat_files.c.id == payload.file_id)
-            )
-            .mappings()
-            .first()
-        )
-    finally:
-        session.close()
-    if not row:
-        return {"ok": False, "error": "file_not_found", "status_code": 404}
-    data = _serialize_chat_file(row)
-    if payload.include_content:
-        try:
-            content = Path(row["stored_path"]).read_bytes()
-        except OSError as exc:
-            logger.warning("chat_tool_file_missing", file_id=str(payload.file_id), error=str(exc))
-            return {"ok": False, "error": "file_missing", "status_code": 409}
-        data["content_b64"] = base64.b64encode(content).decode("utf-8")
-    data["ok"] = True
-    data["status_code"] = 200
-    return data
-
-
 @app.post("/internal/tools/chat-file/vet", dependencies=[Depends(ensure_internal_tool_token)])
 async def tool_chat_file_vet(payload: ChatFileVetPayload) -> dict[str, Any]:
     persona_key, persona = _resolve_persona(payload.persona_key)
@@ -6909,18 +7056,88 @@ async def tool_chat_file_vet(payload: ChatFileVetPayload) -> dict[str, Any]:
         vet_status = "blocked"
         vet_reason = "ZW_SEQ"
     session: Session = SessionLocal()
+    move_error: OSError | None = None
+    moved_to: Path | None = None
+    domain_key: str | None = None
+    vet_trace_id: uuid.UUID | None = None
+    move_source_for_logging: Path | None = None
     try:
+        row = (
+            session.execute(
+                sa.select(
+                    models.chat_files.c.id,
+                    models.chat_files.c.stored_path,
+                    models.chat_files.c.data_domain_id,
+                    models.chat_files.c.vet_trace_id,
+                    models.chat_files.c.original_name,
+                    models.data_domains.c.key.label("data_domain_key"),
+                )
+                .select_from(
+                    models.chat_files.outerjoin(
+                        models.data_domains, models.chat_files.c.data_domain_id == models.data_domains.c.id
+                    )
+                )
+                .where(models.chat_files.c.id == payload.file_id)
+            )
+            .mappings()
+            .first()
+        )
+        if not row:
+            session.rollback()
+            return {"ok": False, "error": "file_not_found", "status_code": 404}
+        vet_trace_id = row.get("vet_trace_id")
+        domain_key = _normalize_data_domain_key(row.get("data_domain_key") or DEFAULT_DATA_DOMAIN_KEY)
+        current_path = Path(row["stored_path"])
+        stored_name = current_path.name
+        quarantine_path, vetted_path = _chat_file_paths(domain_key, stored_name)
+        move_source = current_path
+        recovery_used = False
+        needs_move = vet_status == "vetted_ok" and move_source != vetted_path
+        if vet_status == "vetted_ok" and move_source == vetted_path and not move_source.exists():
+            if quarantine_path.exists():
+                move_source = quarantine_path
+                needs_move = True
+                recovery_used = True
+                logger.warning(
+                    "chat_file_storage_recovering_mismatch",
+                    file_id=str(payload.file_id),
+                    stored_path=str(current_path),
+                    recovery_source=str(quarantine_path),
+                )
+            else:
+                move_error = FileNotFoundError(f"{move_source} missing for vetted file")
+                vet_status = "error"
+                vet_reason = vet_reason or "file_missing"
+        if vet_status == "vetted_ok" and needs_move:
+            move_source_for_logging = move_source
+            try:
+                _move_chat_file(move_source, vetted_path)
+                moved_to = vetted_path
+                if recovery_used:
+                    logger.info(
+                        "chat_file_storage_recovered",
+                        file_id=str(payload.file_id),
+                        source=str(move_source),
+                        destination=str(vetted_path),
+                    )
+            except OSError as exc:
+                move_error = exc
+                vet_status = "error"
+                vet_reason = vet_reason or "file_move_failed"
+        update_values = {
+            "vet_status": vet_status,
+            "vet_reason": vet_reason,
+            "vet_policy_key": policy_meta.get("policy_key"),
+            "vet_policy_version": policy_meta.get("policy_version"),
+            "vet_policy_version_id": policy_meta.get("policy_version_id"),
+            "vet_policy_source": policy_meta.get("policy_source"),
+        }
+        if vet_status == "vetted_ok":
+            update_values["stored_path"] = str(moved_to or vetted_path)
         result = session.execute(
             sa.update(models.chat_files)
             .where(models.chat_files.c.id == payload.file_id)
-            .values(
-                vet_status=vet_status,
-                vet_reason=vet_reason,
-                vet_policy_key=policy_meta.get("policy_key"),
-                vet_policy_version=policy_meta.get("policy_version"),
-                vet_policy_version_id=policy_meta.get("policy_version_id"),
-                vet_policy_source=policy_meta.get("policy_source"),
-            )
+            .values(**update_values)
         )
         if result.rowcount == 0:
             session.rollback()
@@ -6931,6 +7148,25 @@ async def tool_chat_file_vet(payload: ChatFileVetPayload) -> dict[str, Any]:
         raise
     finally:
         session.close()
+    if moved_to:
+        logger.info(
+            "chat_file_storage_moved",
+            file_id=str(payload.file_id),
+            data_domain=domain_key,
+            old_path=str(move_source_for_logging or current_path),
+            new_path=str(moved_to),
+            vet_trace_id=str(vet_trace_id) if vet_trace_id else None,
+        )
+    if move_error:
+        logger.error(
+            "chat_file_storage_move_failed",
+            file_id=str(payload.file_id),
+            data_domain=domain_key,
+            old_path=str(move_source_for_logging or current_path),
+            new_path=str(vetted_path),
+            error=str(move_error),
+            vet_trace_id=str(vet_trace_id) if vet_trace_id else None,
+        )
     logger.info(
         "chat_file_vet_completed",
         file_id=str(payload.file_id),
@@ -7226,6 +7462,7 @@ async def tool_chat_files_load(payload: ChatFilesLoadRequest) -> dict[str, Any]:
             logger.warning("chat_tool_file_missing", file_id=str(row["id"]), error=str(exc))
             return {"ok": False, "error": "file_missing", "status_code": 409}
         entry = _serialize_chat_file(row)
+        entry["stored_path"] = row.get("stored_path")
         entry["content_b64"] = base64.b64encode(content).decode("utf-8")
         files.append(entry)
     response = {

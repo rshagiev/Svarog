@@ -51,4 +51,3 @@ def downgrade() -> None:
             new_timeout_ms=_NEW_TIMEOUT_MS,
         )
     )
-

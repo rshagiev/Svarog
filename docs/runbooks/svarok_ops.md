@@ -57,6 +57,9 @@ curl -X POST "$GATEWAY_URL/admin/job-routes" \
 - `GET /admin/health` — быстрый ping (DB + количество записей в `tools`).
 - `/admin/actors|tool-permissions|job-routes` отдают списки с `limit`/`offset` (акторы) и фильтрами (`actor_id`, `tool_name`, `job_type`).
 - Аудит: `admin_*` события содержат `admin_actor`, объект и метаданные → попадут в существующие дашборды audit_log.
+- **Worker health.** UI `/ops` не пингует воркера напрямую — она тянет `GET /ops/queue` (см. `services/gateway/api.py::_fetch_ops_summary`), который отражает `pending/leased/oldest_pending_age_seconds`. Сервис считают healthy, пока в срезе присутствуют `leased > 0` и `oldest_pending` не растёт; если `pending`/`oldest_pending` замирают, оператор видит «усталый» воркер.
+- **Container healthcheck.** Docker health для `worker` использует `pgrep -f "services.worker.main"` (см. `services/worker/Dockerfile`). Если `pgrep` не найден или процесс умер, `docker ps` покажет `unhealthy`, а `docker logs compose-worker-1`/`docker inspect ... .State.Health.Log` подскажут причину.
+- **Regression smoke.** `scripts/vet_worker_smoke.sh` (таргет `make vet-worker-smoke`) создаёт временного пользователя через admin API, делает `POST /chat/upload`, ждёт `chat_history.files[].vet_status = vetted_ok`, а затем отправляет `POST /chat/send`. Скрипт падает с диагнозом (`last_status`, `last_trace_id`), если воркер не забрал job в течение `VET_SMOKE_TIMEOUT` или отправка вернёт `vet_pending`.
 
 ## Fallback и безопасность
 
@@ -123,6 +126,27 @@ curl -X POST "$GATEWAY_URL/admin/job-routes" \
 - **Troubleshooting.**
   - Если `/chat/send` отвечает `vet_pending`, дождитесь завершения `chat_file_vet` или ускорьте воркер.
   - Для ручной разблокировки измените `vet_status` и `vet_reason`, но обязательно задокументируйте операцию в `audit_log`.
+
+### Hygiene & Retention
+
+- **Директории.** Каждый домен хранит вложения в `CHAT_UPLOAD_DIR/<domain>/{quarantine,vetted}/`. Дополнительные системные каталоги начинаются с `_` (`_orphaned`, `_stale`) и не должны содержать активные файлы.
+- **Как долго держим quarantine.** Рабочее правило — не более 30 дней. Файлы со статусом `uploaded` или `blocked` старше лимита перемещаются в `CHAT_UPLOAD_DIR/_stale/<domain>/` для последующей ручной проверки.
+- **Скрипт обслуживания.** `scripts/prune_chat_uploads.py` показывает сводку и (опционально) перемещает файлы:
+  ```bash
+  # dry-run по умолчанию
+  python scripts/prune_chat_uploads.py --older-than-days 45
+
+  # переместить в _stale/<domain>/
+  python scripts/prune_chat_uploads.py --older-than-days 45 --apply
+  ```
+  Скрипт не удаляет файлы, а только выводит список и перемещает их под `_stale/`, чтобы ops успели выгрузить/проверить артефакты.
+- **Уборка rejected.** После ручного решения по `blocked`/`error` файлам перенесите их в `_stale` (или архивируйте) и обновите `vet_status` в БД, чтобы пользователи не видели “вечные” pending вложения.
+- **Документирование.** Каждую массовую уборку фиксируйте в `VerificationReport.md` или runbook (время, объём, команда). Это облегчает RCA, если пользователь запросит исторический файл.
+- **Команды для ops.**
+  - `make smoke` — быстрый smoke (vet worker без chaos + `demo_data_access_smoke`), занимает ≈3 c при запущенном dev-стеке.
+  - `make smoke-chaos` — тот же сценарий с `VET_SMOKE_CHAOS=1`; добавляет повторный вызов `/internal/tools/chat-file/vet` и занимает ≈5 c.
+  - `make prune-report` — dry-run `prune_chat_uploads.py`; дополнительные ключи пробрасывайте через `PRUNE_ARGS="--older-than-days 60"`.
+  - `PRUNE_CONFIRM=1 make prune-apply` — перемещает кандидатов в `_stale/`, без подтверждения команда не выполняется.
 
 ## Guarded text chat
 

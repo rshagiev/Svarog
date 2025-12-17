@@ -10,6 +10,7 @@ BUILD_TIME ?= $(shell date -u +"%Y-%m-%dT%H:%M:%SZ")
 -include $(ENV_FILE)
 HOST_DATABASE_URL ?= postgresql+psycopg://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@localhost:$(POSTGRES_PORT)/$(POSTGRES_DB)
 FAIL_JOB_B64 ?= $(shell python3 -c 'import base64,time;payload=f"system:fail-me-{int(time.time())}";print(base64.b64encode(payload.encode()).decode(), end="")')
+PRUNE_ARGS ?=
 
 install:
 	$(PYTHON) -m pip install --upgrade pip
@@ -110,10 +111,19 @@ seed-demo:
 	bash scripts/seed_demo.sh
 
 smoke:
-	$(MAKE) dev-up
-	$(MAKE) alembic-up
-	$(MAKE) seed-demo
-	curl -s http://localhost:8000/status
+	@bash -c 'set -euo pipefail; VET_SMOKE_CHAOS=0 bash scripts/vet_worker_smoke.sh'
+	@bash -c 'set -euo pipefail; bash scripts/demo_data_access_smoke.sh'
+
+smoke-chaos:
+	@bash -c 'set -euo pipefail; VET_SMOKE_CHAOS=1 bash scripts/vet_worker_smoke.sh'
+	@bash -c 'set -euo pipefail; bash scripts/demo_data_access_smoke.sh'
+
+prune-report:
+	python scripts/prune_chat_uploads.py $(PRUNE_ARGS)
+
+prune-apply:
+	@if [ "$${PRUNE_CONFIRM:-0}" != "1" ]; then echo "Set PRUNE_CONFIRM=1 to enable prune-apply"; exit 1; fi
+	python scripts/prune_chat_uploads.py --apply $(PRUNE_ARGS)
 
 demo-ui:
 	open http://localhost:8000/
@@ -130,6 +140,9 @@ demo-jobs:
 	@echo "👉 1) Откройте http://localhost:8000/jobs — задача уже в блоке Failed."
 	@echo "👉 2) Нажмите Requeue (или выполните: curl -X POST http://localhost:8002/jobs/<job_id>/requeue)."
 	@echo "👉 3) Обновите /jobs — запись уйдёт в Pending и worker автоматически доведёт её до completed."
+
+vet-worker-smoke:
+	bash scripts/vet_worker_smoke.sh
 
 dashboard-reload:
 	$(MAKE) dev-reload
@@ -170,4 +183,4 @@ docs-openapi-check:
 colima-clean:
 	scripts/colima_clean.sh
 
-.PHONY: install lint fmt fmt-check mypy alembic-init alembic-rev alembic-up alembic-down dev-up dev-down dev-reload gateway-hot gateway-cold ollama-ps ollama-stop ollama-serve-low star start stop db-local db-sanity migrate dump seed-demo smoke demo-ui demo-jobs dashboard-reload diag test test-all cov tag-demo docs-serve docs-build docs-lint docs-verify docs-openapi-check colima-clean
+.PHONY: install lint fmt fmt-check mypy alembic-init alembic-rev alembic-up alembic-down dev-up dev-down dev-reload gateway-hot gateway-cold ollama-ps ollama-stop ollama-serve-low star start stop db-local db-sanity migrate dump seed-demo smoke smoke-chaos prune-report prune-apply demo-ui demo-jobs vet-worker-smoke dashboard-reload diag test test-all cov tag-demo docs-serve docs-build docs-lint docs-verify docs-openapi-check colima-clean

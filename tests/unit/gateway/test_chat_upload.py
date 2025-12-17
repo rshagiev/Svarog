@@ -60,6 +60,8 @@ async def test_chat_upload_success(gateway_client, user_factory, tmp_path, monke
     assert stored["size_bytes"] == 5
     assert stored["vet_status"] == "uploaded"
     assert Path(stored["stored_path"]).exists()
+    assert "/quarantine/" in str(stored["stored_path"])
+    assert "/generic/" in str(stored["stored_path"])
     domain_row = (
         session.execute(
             sa.select(gateway_models.data_domains.c.id).where(gateway_models.data_domains.c.key == "generic")
@@ -115,6 +117,14 @@ async def test_chat_upload_sets_explicit_domain(
     finally:
         session.close()
     assert stored_domain == accounting_id
+    stored_path = (
+        session.execute(
+            sa.select(gateway_models.chat_files.c.stored_path).where(gateway_models.chat_files.c.id == file_uuid)
+        )
+        .scalars()
+        .first()
+    )
+    assert "/accounting/quarantine/" in str(stored_path)
 
 
 @pytest.mark.asyncio
@@ -244,3 +254,12 @@ async def test_chat_upload_vet_job_updates_status(
     assert row is not None
     assert row["vet_status"] == "vetted_ok"
     assert row["vet_reason"] is None
+    stored_path = (
+        session.execute(
+            sa.select(gateway_models.chat_files.c.stored_path).where(gateway_models.chat_files.c.id == file_uuid)
+        )
+        .scalars()
+        .first()
+    )
+    assert stored_path
+    assert "/vetted/" in str(stored_path)

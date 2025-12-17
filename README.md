@@ -33,7 +33,7 @@ PG-first монорепозиторий Сварок. Мини-стек: Python 
 | `SVAROK_UNSAFE_PUBLIC_OPS` | dev-only: открывает `/replay` и `/jobs/*` в Svarok (опасно) | (off) |
 | `SVAROK_AUTH_SECRET` | секрет для подписи пользовательских токенов (`/auth/login`) | `dev-auth-secret` |
 | `SVAROK_AUTH_TOKEN_TTL` | срок жизни bearer-токена в секундах | `86400` |
-| `CHAT_UPLOAD_DIR` | директория, куда gateway складывает вложения из `/chat/upload` | `./data/chat_uploads` (в docker dev-моде `./data` проброшена в контейнер, поэтому `mkdir -p data/chat_uploads` делаем один раз) |
+| `CHAT_UPLOAD_DIR` | корень для вложений `/chat/upload` (gateway) | `./data/chat_uploads`; файлы лежат в `/<domain>/quarantine/` до успешного vet и переезжают в `/<domain>/vetted/` |
 | `CHAT_TENANT_ID` | tenant_id, который передаётся в job `chat_message` | `demo` |
 | `CHAT_JOB_TYPE` | job_type для вызова TOOL-GATE из `/chat/send` | `chat_message` |
 | `GATEWAY_TOOLGATE_TIMEOUT` | таймаут HTTP-вызова TOOL-GATE в секундах | `10` |
@@ -112,7 +112,7 @@ curl -X POST http://localhost:8000/auth/login \
 - Web UI `/chat` использует тот же bearer-токен, что и API. Без токена ручка возвращает `401`.
 - Обновлённая Chat Console ведёт себя как обычный мессенджер: слева логин и список сессий, справа — история сообщений и поле ввода со скрепкой. В хедере есть селектор **Persona** — список подгружается из `chat_personas`, а выбранная роль определяет системный промт и override-политики, которые получают `tool_chat_llm` и guard-инструменты. Вся vet/policy-логика по-прежнему выполняется на бекенде, а доступ к ролям теперь ограничивается таблицей `persona_access`: если у пользователя есть биндинги, UI и backend разрешают только указанные ключи и возвращают `persona_access_denied` на остальные.
 - В колонке «Мои чаты» можно не только создавать новые диалоги, но и удалять те, что больше не нужны — UI сразу обновляет историю и активный тред.
-- `POST /chat/upload` сохраняет файл в `CHAT_UPLOAD_DIR`, создаёт запись в `chat_files` и сразу ставит задачу `chat_file_vet` (pipeline `file_vet_v1`). Пока vet не завершён, статус `vet_status=uploaded`.
+- `POST /chat/upload` сохраняет файл в `CHAT_UPLOAD_DIR/<domain>/quarantine/`, создаёт запись в `chat_files` и сразу ставит задачу `chat_file_vet` (pipeline `file_vet_v1`). После `vetted_ok` gateway перемещает файл в `.../<domain>/vetted/` и обновляет `stored_path`.
 - Статусы `chat_files`:
   - `uploaded` — файл ожидает пайплайна vetting.
   - `vetted_ok` — прошёл проверку, его можно отправлять в анализ.
@@ -282,7 +282,7 @@ curl -X POST http://localhost:8000/auth/login \
 
 ## Data Domains & Access Control
 
-- Миграция `20251122_0001_data_domains_and_access.py` добавляет справочник `data_domains` (`generic`, `accounting`, `hr`) и таблицу `data_domain_access` (actor ↔ domain, `effect=allow`). `chat_files` получила колонку `data_domain_id`.
+- Миграция `20251122_0001_data_domains_and_access.py` добавляет справочник `data_domains` (`generic`, `accounting`, `hr`, `security`) и таблицу `data_domain_access` (actor ↔ domain, `effect=allow`). `chat_files` получила колонку `data_domain_id`.
 - `/chat/upload` принимает `data_domain_key` (по умолчанию `generic`) и сохраняет домен вместе с файлом. `/chat/send` блокирует запуск пайплайна, если у актора нет `allow` на каждый домен вложений — ответ содержит `reason: "data_access_denied"`, а `audit_log` записывает `data_domain_access_denied`.
 - Admin/Ops:
   - `GET/POST /admin/data-domains` — список доменов, ключей и описаний.

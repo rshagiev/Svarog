@@ -37,19 +37,20 @@ async def test_admin_list_data_domains(gateway_client):
 
 @pytest.mark.asyncio
 async def test_admin_create_data_domain_and_conflict(gateway_client):
+    new_key = "legal_ops"
     response = await gateway_client.post(
         "/admin/data-domains",
         headers=ADMIN_HEADERS,
-        json={"key": "security", "description": "Security docs"},
+        json={"key": new_key, "description": "Legal ops docs"},
     )
     assert response.status_code == 200
     payload = response.json()
-    assert payload["domain"]["key"] == "security"
+    assert payload["domain"]["key"] == new_key
 
     duplicate = await gateway_client.post(
         "/admin/data-domains",
         headers=ADMIN_HEADERS,
-        json={"key": "security", "description": "Duplicate"},
+        json={"key": new_key, "description": "Duplicate"},
     )
     assert duplicate.status_code == 409
 

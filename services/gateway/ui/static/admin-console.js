@@ -6,6 +6,8 @@ const state = {
     users: [],
     audit: [],
     trace: null,
+    domains: [],
+    dataAccess: [],
 };
 
 const elements = {
@@ -20,6 +22,10 @@ const elements = {
     userForm: document.getElementById("admin-user-form"),
     userActorSelect: document.getElementById("admin-user-actor"),
     usersList: document.getElementById("admin-users-list"),
+    dataAccessForm: document.getElementById("admin-data-access-form"),
+    dataAccessActorSelect: document.getElementById("admin-data-access-actor"),
+    dataAccessDomainSelect: document.getElementById("admin-data-access-domain"),
+    dataAccessList: document.getElementById("admin-data-access-list"),
     auditList: document.getElementById("admin-audit-list"),
     auditRefresh: document.getElementById("admin-audit-refresh"),
     traceForm: document.getElementById("admin-trace-form"),
@@ -53,6 +59,7 @@ function bindEvents() {
     elements.logoutBtn?.addEventListener("click", handleLogout);
     elements.actorForm?.addEventListener("submit", handleActorCreate);
     elements.userForm?.addEventListener("submit", handleUserCreate);
+    elements.dataAccessForm?.addEventListener("submit", handleDataAccessGrant);
     elements.auditRefresh?.addEventListener("click", () => loadAuditLog());
     elements.traceForm?.addEventListener("submit", handleTraceLookup);
 }
@@ -84,9 +91,15 @@ function handleLogout() {
     state.users = [];
     state.audit = [];
     state.trace = null;
+    state.domains = [];
+    state.dataAccess = [];
     renderActors();
     renderUsers();
     renderAudit();
+    renderDataAccess();
+    renderActorSelect();
+    renderDataAccessActorSelect();
+    renderDataAccessDomainSelect();
     renderTrace(null);
     showLogin();
 }
@@ -104,7 +117,7 @@ function showLogin() {
 }
 
 function refreshAll() {
-    Promise.all([loadActors(), loadUsers(), loadAuditLog()]).catch((error) => {
+    Promise.all([loadActors(), loadUsers(), loadDomains(), loadDataAccess(), loadAuditLog()]).catch((error) => {
         pushAlert("error", error.message || "Не удалось загрузить данные");
     });
 }
@@ -114,12 +127,25 @@ async function loadActors() {
     state.actors = payload.items || [];
     renderActors();
     renderActorSelect();
+    renderDataAccessActorSelect();
 }
 
 async function loadUsers() {
     const payload = await apiRequest("/admin/users?limit=200");
     state.users = payload.items || [];
     renderUsers();
+}
+
+async function loadDomains() {
+    const payload = await apiRequest("/admin/data-domains");
+    state.domains = payload.items || [];
+    renderDataAccessDomainSelect();
+}
+
+async function loadDataAccess() {
+    const payload = await apiRequest("/admin/data-access?limit=200");
+    state.dataAccess = payload.items || [];
+    renderDataAccess();
 }
 
 async function refreshUsersWithAlert(context) {
@@ -138,6 +164,16 @@ async function refreshActorsWithAlert(context) {
     } catch (error) {
         console.error("Admin console: failed to refresh actors", error);
         const prefix = context || "Не удалось обновить список акторов";
+        pushAlert("error", `${prefix}: ${error.message || "request_failed"}`);
+    }
+}
+
+async function refreshDataAccessWithAlert(context) {
+    try {
+        await loadDataAccess();
+    } catch (error) {
+        console.error("Admin console: failed to refresh data access", error);
+        const prefix = context || "Не удалось обновить список назначений";
         pushAlert("error", `${prefix}: ${error.message || "request_failed"}`);
     }
 }
@@ -182,6 +218,7 @@ async function handleActorCreate(event) {
         state.actors.unshift(createdActor);
         renderActors();
         renderActorSelect();
+        renderDataAccessActorSelect();
     }
     await refreshActorsWithAlert("Не удалось обновить список акторов после создания");
 }
@@ -301,6 +338,55 @@ async function handleUserPasswordReset(user) {
     await refreshUsersWithAlert("Не удалось обновить список пользователей после обновления пароля");
 }
 
+async function handleDataAccessGrant(event) {
+    event.preventDefault();
+    if (!state.token) {
+        return pushAlert("error", "Укажите admin token");
+    }
+    const form = getFormFromEvent(event);
+    if (!form) {
+        return;
+    }
+    const formData = new FormData(form);
+    const actorId = (formData.get("actor_id") || "").toString();
+    const domainId = (formData.get("data_domain_id") || "").toString();
+    if (!actorId || !domainId) {
+        pushAlert("error", "Выберите актор и комнату");
+        return;
+    }
+    try {
+        await apiRequest("/admin/data-access", {
+            method: "POST",
+            body: { actor_id: actorId, data_domain_id: domainId, effect: "allow" },
+        });
+        form.reset();
+        renderDataAccessActorSelect();
+        pushAlert("success", "Доступ выдан");
+    } catch (error) {
+        pushAlert("error", error.message || "Не удалось выдать доступ");
+        return;
+    }
+    await refreshDataAccessWithAlert("Не удалось обновить список назначений после выдачи доступа");
+}
+
+async function handleDataAccessRevoke(binding) {
+    if (!binding?.id) {
+        pushAlert("error", "Неизвестное назначение");
+        return;
+    }
+    if (!confirm("Отозвать доступ?")) {
+        return;
+    }
+    try {
+        await apiRequest(`/admin/data-access/${binding.id}`, { method: "DELETE" });
+        pushAlert("info", "Доступ отозван");
+    } catch (error) {
+        pushAlert("error", error.message || "Не удалось отозвать доступ");
+        return;
+    }
+    await refreshDataAccessWithAlert("Не удалось обновить список назначений после отзыва");
+}
+
 async function handleTraceLookup(event) {
     event.preventDefault();
     const form = getFormFromEvent(event);
@@ -379,6 +465,91 @@ function renderActorSelect() {
     elements.userActorSelect.appendChild(fragment);
 }
 
+function renderDataAccessActorSelect() {
+    if (!elements.dataAccessActorSelect) return;
+    const fragment = document.createDocumentFragment();
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = "Выберите актор";
+    fragment.appendChild(placeholder);
+    state.actors.forEach((actor) => {
+        const option = document.createElement("option");
+        option.value = actor.actor_id;
+        option.textContent = `${actor.display_name || actor.actor_id} · ${actor.actor_type}`;
+        fragment.appendChild(option);
+    });
+    elements.dataAccessActorSelect.innerHTML = "";
+    elements.dataAccessActorSelect.appendChild(fragment);
+}
+
+function renderDataAccessDomainSelect() {
+    if (!elements.dataAccessDomainSelect) return;
+    const fragment = document.createDocumentFragment();
+    const placeholder = document.createElement("option");
+    placeholder.value = "";
+    placeholder.textContent = "Выберите комнату";
+    fragment.appendChild(placeholder);
+    state.domains.forEach((domain) => {
+        const option = document.createElement("option");
+        option.value = domain.id;
+        option.textContent = formatDomainLabel(domain.key, domain.description, domain.id);
+        fragment.appendChild(option);
+    });
+    elements.dataAccessDomainSelect.innerHTML = "";
+    elements.dataAccessDomainSelect.appendChild(fragment);
+}
+
+function formatDomainLabel(key, description, fallback) {
+    if (key && description) {
+        return `${key} · ${description}`;
+    }
+    if (key) {
+        return key;
+    }
+    if (description) {
+        return description;
+    }
+    return fallback || "—";
+}
+
+function renderDataAccess() {
+    if (!elements.dataAccessList) return;
+    if (!state.dataAccess.length) {
+        elements.dataAccessList.innerHTML = '<p class="placeholder">Назначения отсутствуют.</p>';
+        return;
+    }
+    const table = document.createElement("table");
+    table.className = "admin-table";
+    table.innerHTML = `
+        <thead>
+            <tr><th>Actor</th><th>Domain</th><th>Effect</th><th>Создан</th><th>Действия</th></tr>
+        </thead>
+    `;
+    const tbody = document.createElement("tbody");
+    state.dataAccess.forEach((item) => {
+        const row = document.createElement("tr");
+        row.innerHTML = `
+            <td>${item.actor_display_name || item.actor_username || item.actor_id}</td>
+            <td>${formatDomainLabel(item.data_domain_key, item.data_domain_description, item.data_domain_id)}</td>
+            <td>${item.effect}</td>
+            <td>${formatTimestamp(item.created_at)}</td>
+        `;
+        const actionsCell = document.createElement("td");
+        actionsCell.className = "admin-actions-cell";
+        const revokeBtn = document.createElement("button");
+        revokeBtn.type = "button";
+        revokeBtn.className = "btn ghost small";
+        revokeBtn.textContent = "Revoke";
+        revokeBtn.addEventListener("click", () => handleDataAccessRevoke(item));
+        actionsCell.appendChild(revokeBtn);
+        row.appendChild(actionsCell);
+        tbody.appendChild(row);
+    });
+    table.appendChild(tbody);
+    elements.dataAccessList.innerHTML = "";
+    elements.dataAccessList.appendChild(table);
+}
+
 function removeActorFromState(actorId) {
     if (!actorId) {
         return;
@@ -388,6 +559,7 @@ function removeActorFromState(actorId) {
         state.actors = nextActors;
         renderActors();
         renderActorSelect();
+        renderDataAccessActorSelect();
     }
 }
 

@@ -76,7 +76,10 @@
         <div class="actor-domain-grid">
             {% for entry in data_domain_access_summary %}
                 <article class="actor-domain-card">
-                    <strong>{{ entry.actor_display_name }}</strong>
+                    <strong>{{ entry.actor_display_name or entry.actor_username or entry.actor_id }}</strong>
+                    {% if entry.actor_username %}
+                        <div class="muted mono">username: {{ entry.actor_username }}</div>
+                    {% endif %}
                     <div class="muted mono">{{ entry.actor_id }}</div>
                     <div class="muted">{{ entry.actor_type }}</div>
                     <div class="chat-domain-badges">
@@ -367,7 +370,7 @@
     <div class="panel-header">
         <div>
             <h2>Data domains</h2>
-            <p class="muted">Домен описывает класс данных (generic/accounting/hr). Доступ выдаётся точечно и проверяется в chat/file потоках.</p>
+            <p class="muted">Домен описывает класс данных (generic/accounting/hr/security). Доступ выдаётся точечно и проверяется в chat/file потоках.</p>
         </div>
         <div class="panel-actions">
             <span class="muted mono">GET /admin/data-domains</span>
@@ -422,7 +425,10 @@
             {% for binding in data_domain_access %}
                 <tr>
                     <td>
-                        <strong>{{ binding.actor_display_name or binding.actor_id }}</strong>
+                        <strong>{{ binding.actor_display_name or binding.actor_username or binding.actor_id }}</strong>
+                        {% if binding.actor_username %}
+                            <div class="muted mono">username: {{ binding.actor_username }}</div>
+                        {% endif %}
                         <div class="muted mono">{{ binding.actor_id }}</div>
                         <div class="muted">{{ binding.actor_type or "—" }}</div>
                     </td>
@@ -474,6 +480,9 @@
                     <strong>{{ persona.label }}</strong>
                     <div class="muted mono">{{ persona.key }}</div>
                     <div class="muted">{{ persona.description or "—" }}</div>
+                    {% if persona.recommended_data_domain_key %}
+                    <div class="muted small">Recommended data domain: {{ persona.recommended_data_domain_key }}</div>
+                    {% endif %}
                     <div class="muted small">Sessions: {{ persona.session_count }}</div>
                 </td>
                 <td class="persona-policies">

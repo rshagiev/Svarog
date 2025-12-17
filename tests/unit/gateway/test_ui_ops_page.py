@@ -60,6 +60,7 @@ def _stub_data_domain_overviews(monkeypatch: pytest.MonkeyPatch) -> None:
                 "id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
                 "actor_id": "11111111-1111-1111-1111-111111111111",
                 "actor_display_name": "Demo User",
+                "actor_username": "demo-user",
                 "actor_type": "human",
                 "data_domain_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
                 "data_domain_key": "accounting",
@@ -127,8 +128,20 @@ async def test_ops_page_renders_summary(
 
 def test_summarize_actor_domains_handles_duplicates():
     rows = [
-        {"actor_id": "actor-1", "actor_display_name": "Demo", "actor_type": "human", "data_domain_key": "generic"},
-        {"actor_id": "actor-1", "actor_display_name": "Demo", "actor_type": "human", "data_domain_key": "accounting"},
+        {
+            "actor_id": "actor-1",
+            "actor_display_name": "Demo",
+            "actor_username": "demo-user",
+            "actor_type": "human",
+            "data_domain_key": "generic",
+        },
+        {
+            "actor_id": "actor-1",
+            "actor_display_name": "Demo",
+            "actor_username": "demo-user",
+            "actor_type": "human",
+            "data_domain_key": "accounting",
+        },
         {"actor_id": None, "data_domain_key": "ignored"},
     ]
 
@@ -136,6 +149,7 @@ def test_summarize_actor_domains_handles_duplicates():
 
     assert len(summary) == 1
     assert summary[0]["actor_id"] == "actor-1"
+    assert summary[0]["actor_username"] == "demo-user"
     assert set(summary[0]["domains"]) == {"generic", "accounting"}
 
 
@@ -219,6 +233,42 @@ async def test_ops_page_contains_chat_audit_panel(gateway_client, svarok_stub):
     assert 'id="chat-audit-form"' in response.text
     assert 'name="actor_id"' in response.text
     assert 'id="chat-audit-table-body"' in response.text
+
+
+@pytest.mark.asyncio
+async def test_ops_page_shows_persona_recommended_domain_hint(gateway_client, svarok_stub, monkeypatch):
+    summary_payload = {
+        "counts": {"pending": 0, "leased": 0, "failed": 0, "failed_poison": 0, "completed": 0},
+        "queue_depth_total": 0,
+        "oldest_pending_age_seconds": 0,
+        "top_tenants": [],
+        "tenant": None,
+    }
+    svarok_stub.enqueue("GET", "/ops/queue", StubResponse(payload=summary_payload))
+    monkeypatch.setattr(
+        gateway_api,
+        "_fetch_personas_overview",
+        lambda: [
+            {
+                "key": "hr_assistant",
+                "label": "Ассистент по HR",
+                "description": "HR help",
+                "system_prompt": "strict hr tone",
+                "system_prompt_preview": "strict hr tone",
+                "input_policy_key": None,
+                "output_policy_key": None,
+                "file_policy_key": None,
+                "created_at": "2025-12-16T00:00:00Z",
+                "session_count": 0,
+                "recommended_data_domain_key": "hr",
+            }
+        ],
+    )
+
+    response = await gateway_client.get("/ops", headers=OPS_HEADERS)
+
+    assert response.status_code == 200, response.text
+    assert "Recommended data domain: hr" in response.text
 
 
 @pytest.mark.asyncio

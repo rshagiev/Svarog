@@ -1,0 +1,62 @@
+{
+  "before_grant": {
+    "banner": "Готово Вы в системе\nДомен недоступен Персона «Ассистент по бухгалтерии» рекомендует домен «accounting», но доступ выдаётся актору через Admin → Data access bindings. Используем «generic».",
+    "screenshot": "artifacts/chat-fallback-before.png",
+    "upload": {
+      "ok": true,
+      "file_id": "64c47967-dc42-4f15-9421-335a29389f64",
+      "vet_status": "uploaded",
+      "data_domain_key": "generic",
+      "file": {
+        "file_id": "64c47967-dc42-4f15-9421-335a29389f64",
+        "original_name": "beforejc_uf3_r.txt",
+        "mime_type": "text/plain",
+        "size_bytes": 15,
+        "vet_status": "uploaded",
+        "vet_reason": null,
+        "data_domain_key": "generic",
+        "vet_trace_id": "3ef179f2-b465-4f36-9532-0f718fd9ccd4"
+      }
+    },
+    "send": {
+      "blocked": false,
+      "reason": null,
+      "message": "Сообщение: fallback before grant\n\nАнализ файлов:\nbeforejc_uf3_r.txt: UI smoke before",
+      "persona_key": "accounting_assistant",
+      "persona_label": "Ассистент по бухгалтерии",
+      "trace_id": "fd6052af-66ff-4182-9742-b19e349a146e",
+      "ok": true,
+      "chat_session_id": "0285d669-8fec-44a5-aa3f-5747c3a05f39"
+    }
+  },
+  "after_grant": {
+    "banner": "",
+    "screenshot": "artifacts/chat-after-grant.png",
+    "upload": {
+      "ok": true,
+      "file_id": "f6eb1d75-f165-4e1a-ab1d-663d3235e826",
+      "vet_status": "uploaded",
+      "data_domain_key": "accounting",
+      "file": {
+        "file_id": "f6eb1d75-f165-4e1a-ab1d-663d3235e826",
+        "original_name": "after25msxvj4.txt",
+        "mime_type": "text/plain",
+        "size_bytes": 14,
+        "vet_status": "uploaded",
+        "vet_reason": null,
+        "data_domain_key": "accounting",
+        "vet_trace_id": "0a32df7c-9b44-47e1-922a-812966a4ec50"
+      }
+    },
+    "send": {
+      "blocked": false,
+      "reason": null,
+      "message": "Сообщение: after grant ok\n\nАнализ файлов:\nafter25msxvj4.txt: UI smoke after",
+      "persona_key": "accounting_assistant",
+      "persona_label": "Ассистент по бухгалтерии",
+      "trace_id": "0701bbd8-80e4-4b0a-add5-b272adb47774",
+      "ok": true,
+      "chat_session_id": "ea840546-e75a-4429-a8d7-22d0b25bf84d"
+    }
+  }
+}

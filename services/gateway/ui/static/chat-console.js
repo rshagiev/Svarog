@@ -1,5 +1,6 @@
 import { marked } from "./vendor/marked.esm.js";
 import DOMPurify from "./vendor/purify.es.js";
+import { normalizeDomainKey, selectPersonaDomain } from "./chat-domain-helper.mjs";
 
 const TOKEN_KEY = "svarokChatToken";
 const DEFAULT_PERSONA_KEY = "default";
@@ -65,6 +66,7 @@ const state = {
     currentPersonaKey: DEFAULT_PERSONA_KEY,
     historyPollTimer: null,
     historyPollInFlight: false,
+    personaDomainHints: new Set(),
 };
 
 const elements = {
@@ -425,7 +427,12 @@ async function handleSend(event) {
             });
         }
     } catch (error) {
-        showError(elements.sendError, error.message || "Не удалось отправить сообщение");
+        const hint = describeDataDomainHint(error);
+        const message = hint || error?.message || "Не удалось отправить сообщение";
+        showError(elements.sendError, message);
+        if (hint) {
+            addBanner("warning", "Нет доступа к домену", hint);
+        }
     }
 }
 
@@ -500,8 +507,10 @@ async function uploadAttachment(file, attachmentId) {
 }
 
 function resolveDefaultDomainKey() {
-    const primaryDomain = state.profile?.domains?.[0]?.key;
-    return primaryDomain || "generic";
+    const persona = getPersonaByKey(state.currentPersonaKey);
+    const accessible = getAccessibleDomainKeys();
+    const selection = selectPersonaDomain(accessible, persona?.recommended_data_domain_key);
+    return selection.domainKey;
 }
 
 async function refreshConsole() {
@@ -557,6 +566,7 @@ function renderPersonaSelect() {
 function setCurrentPersonaKey(value) {
     state.currentPersonaKey = resolvePersonaKey(value || state.profile?.default_persona);
     renderPersonaSelect();
+    maybeWarnAboutPersonaDomain(state.currentPersonaKey);
 }
 
 function resolvePersonaKey(value) {
@@ -571,19 +581,82 @@ function resolvePersonaKey(value) {
     return DEFAULT_PERSONA_KEY;
 }
 
+function getPersonaByKey(key) {
+    if (!key) {
+        return null;
+    }
+    return state.personas.find((entry) => entry.key === key) || null;
+}
+
 function resolvePersonaLabel(key) {
-    const persona = state.personas.find((entry) => entry.key === key);
+    const persona = getPersonaByKey(key);
     if (persona) {
         return persona.label;
     }
     switch (key) {
         case "accounting_assistant":
             return "Бухгалтерия";
+        case "hr_assistant":
+            return "HR-ассистент";
         case "security_analyst":
             return "Безопасность";
         default:
             return "Ассистент";
     }
+}
+
+function getAccessibleDomains() {
+    const domains = Array.isArray(state.profile?.domains) ? state.profile.domains : [];
+    return domains.filter((domain) => domain && domain.key);
+}
+
+function getAccessibleDomainKeys() {
+    return getAccessibleDomains()
+        .map((domain) => normalizeDomainKey(domain.key))
+        .filter(Boolean);
+}
+
+function hasDomainAccess(domainKey) {
+    if (!domainKey) {
+        return false;
+    }
+    const normalized = normalizeDomainKey(domainKey);
+    return getAccessibleDomainKeys().includes(normalized);
+}
+
+function resolveFallbackDomainKey() {
+    const accessible = getAccessibleDomainKeys();
+    if (accessible.length > 0) {
+        return accessible[0];
+    }
+    return "generic";
+}
+
+function maybeWarnAboutPersonaDomain(personaKey) {
+    if (!personaKey || !state.profile || !state.personaDomainHints) {
+        return;
+    }
+    if (state.personaDomainHints.has(personaKey)) {
+        return;
+    }
+    const persona = getPersonaByKey(personaKey);
+    if (!persona) {
+        return;
+    }
+    const accessible = getAccessibleDomainKeys();
+    const selection = selectPersonaDomain(accessible, persona.recommended_data_domain_key);
+    if (!selection.showBanner) {
+        return;
+    }
+    state.personaDomainHints.add(personaKey);
+    const fallback = selection.domainKey || resolveFallbackDomainKey();
+    const personaLabel = persona.label || "персона";
+    const missingKey = selection.missingKey || persona.recommended_data_domain_key || "указанному домену";
+    addBanner(
+        "info",
+        "Домен недоступен",
+        `Персона «${personaLabel}» рекомендует домен «${missingKey}», но доступ выдаётся актору через Admin → Data access bindings. Используем «${fallback}».`
+    );
 }
 
 async function initializeSessions() {
@@ -1293,6 +1366,24 @@ function clearToken() {
 
 function openReplay(traceId) {
     window.open(`/replay/${traceId}`, "_blank");
+}
+
+function describeDataDomainHint(error) {
+    const payload = error?.payload;
+    if (!payload) {
+        return null;
+    }
+    const reason = payload.reason || payload.error;
+    if (reason !== "data_access_denied") {
+        return null;
+    }
+    const domains = Array.isArray(payload.domains) ? payload.domains.filter(Boolean) : [];
+    const domainLabel = domains.length ? domains.join(", ") : "указанному домену";
+    const hint = `Доступ к домену ${domainLabel} не выдан этому actor. Выдайте в Admin → Data access bindings.`;
+    if (error?.message && error.message !== reason) {
+        return `${error.message}. ${hint}`;
+    }
+    return hint;
 }
 
 function describeBanner(code, reason) {

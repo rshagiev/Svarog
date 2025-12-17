@@ -17,10 +17,14 @@ async def test_file_vet_pipeline_marks_file_ok(
     chat_file_factory,
     user_factory,
     tmp_path,
+    monkeypatch,
 ) -> None:
     owner = user_factory(username="vet-ok", password="secret")
     file_path = tmp_path / "report.txt"
     file_path.write_text("safe content")
+    uploads_dir = tmp_path / "uploads-vet-ok"
+    uploads_dir.mkdir()
+    monkeypatch.setattr(gateway_api, "CHAT_UPLOAD_DIR", uploads_dir)
     file_id = chat_file_factory(
         owner_actor_id=uuid.UUID(owner["actor_id"]),
         stored_path=str(file_path),
@@ -56,6 +60,19 @@ async def test_file_vet_pipeline_marks_file_ok(
     finally:
         session.close()
     assert row == "vetted_ok"
+    session = gateway_api.SessionLocal()
+    try:
+        stored_path = (
+            session.execute(
+                sa.select(gateway_models.chat_files.c.stored_path).where(gateway_models.chat_files.c.id == file_id)
+            )
+            .scalars()
+            .first()
+        )
+    finally:
+        session.close()
+    assert stored_path
+    assert "/vetted/" in str(stored_path)
 
 
 @pytest.mark.asyncio
@@ -64,10 +81,14 @@ async def test_file_vet_pipeline_blocks_malicious(
     chat_file_factory,
     user_factory,
     tmp_path,
+    monkeypatch,
 ) -> None:
     owner = user_factory(username="vet-block", password="secret")
     file_path = tmp_path / "bad.txt"
     file_path.write_text("detected malware payload")
+    uploads_dir = tmp_path / "uploads-vet-block"
+    uploads_dir.mkdir()
+    monkeypatch.setattr(gateway_api, "CHAT_UPLOAD_DIR", uploads_dir)
     file_id = chat_file_factory(
         owner_actor_id=uuid.UUID(owner["actor_id"]),
         stored_path=str(file_path),
