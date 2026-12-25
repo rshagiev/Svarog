@@ -1,6 +1,16 @@
-# Сварок (G1)
+# Svarog / Сварок (G1)
 
-PG-first монорепозиторий Сварок. Мини-стек: Python 3.11, FastAPI, SQLAlchemy 2.x, Alembic, psycopg3, structlog, Prometheus, pytest, ruff, black, mypy.
+**A PostgreSQL-first orchestration backend prototype.**
+
+Durable jobs, worker leases, gateway services and operational visibility in one monorepo. Designed for local development and verification, not presented as a production service.
+
+[Dev workflow](#dev-workflow) · [Configuration](#переменные-окружения)
+
+- **Jobs:** tenant and global pending-queue limits, worker leases and heartbeats.
+- **Services:** FastAPI gateway, Leshiy and Svarok, backed by PostgreSQL 16.
+- **Operations:** health and build diagnostics, migrations and structured logs.
+
+Мини-стек: Python 3.11, FastAPI, SQLAlchemy 2.x, Alembic, psycopg3, structlog, Prometheus, pytest, ruff, black, mypy.
 
 ## Dev workflow
 
